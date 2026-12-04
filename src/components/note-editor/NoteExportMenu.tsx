@@ -155,8 +155,8 @@ function ExportOutcome({ outcome, onWord }: { outcome: Outcome; onWord: () => vo
       {outcome.missing > 0 ? (
         <p data-tone="warning">
           {outcome.missing === 1
-            ? t("One character is not in the PDF's fonts and prints as a question mark.")
-            : t("{count} characters are not in the PDF's fonts and print as question marks.", {
+            ? t("One character has no font on this device and prints as an empty box.")
+            : t("{count} characters have no font on this device and print as empty boxes.", {
                 count: outcome.missing,
               })}{" "}
           <button type="button" className="note-export-word" onClick={onWord}>

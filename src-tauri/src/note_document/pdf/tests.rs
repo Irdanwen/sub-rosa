@@ -1,3 +1,4 @@
+use super::fonts::Fonts;
 use super::*;
 use crate::note_document::assets::NoAssets;
 use crate::note_document::read::read;
@@ -189,6 +190,55 @@ fn an_empty_note_is_one_page() {
     assert_eq!(load(&written.bytes).get_pages().len(), 1);
 }
 
+#[test]
+fn without_fallback_fonts_every_character_outside_the_base_fonts_is_a_box() {
+    let blocks = read(&sample::multilingual());
+    let written = write_with(&blocks, &options(Paper::A4), &NoAssets, Fonts::none());
+    assert!(written.missing > 100, "{}", written.missing);
+    let document = load(&written.bytes);
+    assert_eq!(document.get_pages().len(), written.pages);
+}
+
+/// The system's own fonts print every script of the sample, its emoji as
+/// pictures, and the text can still be found in the file.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_system_fonts_print_every_script_and_emoji() {
+    let blocks = read(&sample::multilingual());
+    let written = write(&blocks, &options(Paper::A4), &NoAssets);
+    assert_eq!(written.missing, 0);
+    let document = load(&written.bytes);
+    let mut type0 = 0;
+    let mut emoji = 0;
+    for object in document.objects.values() {
+        let dictionary = match object {
+            pdf_extract::Object::Stream(stream) => &stream.dict,
+            pdf_extract::Object::Dictionary(dictionary) => dictionary,
+            _ => continue,
+        };
+        let subtype = dictionary.get(b"Subtype").and_then(|v| v.as_name()).ok();
+        if subtype == Some(&b"Type0"[..]) {
+            type0 += 1;
+        }
+        if subtype == Some(&b"Image"[..]) && dictionary.get(b"SMask").is_ok() {
+            emoji += 1;
+        }
+    }
+    assert!(type0 >= 4, "{type0} embedded faces");
+    assert!(emoji >= 8, "{emoji} emoji pictures");
+    let text = pdf_extract::extract_text_from_mem(&written.bytes).unwrap();
+    for word in [
+        "Καλημέρα",
+        "Привет",
+        "你好",
+        "안녕하세요",
+        "こんにちは",
+        "∀x",
+    ] {
+        assert!(text.contains(word), "{word} is not in the text: {text}");
+    }
+}
+
 /// Writes the long note as PDF and Word, A4 and Letter, into
 /// `SUBROSA_EXPORT_SAMPLE_DIR`, for a person (or a word processor) to open.
 #[test]
@@ -207,4 +257,39 @@ fn export_sample() {
             crate::note_document::word::write(&blocks, &options(paper), &sample::assets()).unwrap();
         std::fs::write(dir.join(format!("note-{name}.docx")), word).unwrap();
     }
+    let multilingual = read(&sample::multilingual());
+    let written = write(&multilingual, &options(Paper::A4), &NoAssets);
+    std::fs::write(dir.join("multilingual-a4.pdf"), &written.bytes).unwrap();
+    let word =
+        crate::note_document::word::write(&multilingual, &options(Paper::A4), &NoAssets).unwrap();
+    std::fs::write(dir.join("multilingual-a4.docx"), word).unwrap();
+    // Size and time, base fonts only (the first pass) against the system's
+    // fallback fonts.
+    let mut report = String::new();
+    let assets = sample::assets();
+    for (name, blocks) in [("long", &blocks), ("multilingual", &multilingual)] {
+        for (fonts, label) in [(false, "base fonts only"), (true, "system fallback")] {
+            let runs = 5;
+            let start = std::time::Instant::now();
+            let mut size = 0;
+            let mut missing = 0;
+            let mut pages = 0;
+            for _ in 0..runs {
+                let fallback = if fonts {
+                    Fonts::system()
+                } else {
+                    Fonts::none()
+                };
+                let written = write_with(blocks, &options(Paper::A4), &assets, fallback);
+                size = written.bytes.len();
+                missing = written.missing;
+                pages = written.pages;
+            }
+            let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
+            report.push_str(&format!(
+                "{name} ({pages} pages): {label}: {size} bytes, {missing} missing, {each:.0} ms\n"
+            ));
+        }
+    }
+    std::fs::write(dir.join("measures.txt"), report).unwrap();
 }

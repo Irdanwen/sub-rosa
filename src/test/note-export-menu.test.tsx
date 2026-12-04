@@ -84,7 +84,7 @@ describe("the menu", () => {
     render(<NoteExportMenu onExport={onExport} />);
     await user.click(screen.getByRole("button", { name: "Export" }));
     await user.click(screen.getByRole("menuitem", { name: "Export as PDF" }));
-    expect(await screen.findByText(/4 characters are not in the PDF's fonts/)).toBeTruthy();
+    expect(await screen.findByText(/4 characters have no font on this device/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Export as Word document" }));
     await waitFor(() => expect(onExport).toHaveBeenLastCalledWith("docx", expect.any(String)));
     expect(await screen.findByText("Saved to /a.docx")).toBeTruthy();

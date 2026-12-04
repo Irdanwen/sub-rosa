@@ -3027,8 +3027,11 @@ Tout est côté fork, rien dans `june-api/`.
 - `src-tauri/src/note_document/` : `read.rs` (portage de `markdownToDoc`,
   tenu par `tests/fixtures/note-markdown-v1.json` que
   `src/test/note-document-conformance.test.ts` écrit avec
-  `SUBROSA_WRITE_NOTE_FIXTURE=1`), `pdf/` (mise en page native, polices
-  standard WinAnsi), `word.rs` (styles, numérotation, champ TOC),
+  `SUBROSA_WRITE_NOTE_FIXTURE=1`), `pdf/` (mise en page native ; polices
+  standard WinAnsi pour le texte occidental, `pdf/fonts.rs` pour le reste :
+  polices système découvertes à l'exécution, mises en forme par rustybuzz,
+  réordonnées par unicode-bidi, sous-ensembles embarqués par subsetter, emoji
+  couleur en images ; addendum de l'ADR-0176), `word.rs` (styles, numérotation, champ TOC),
   `assets.rs` (images de note par id), `export.rs` (commande partagée
   `note_export_document`, déplacée de `research/export.rs`), `sample.rs`
   (note de 38 pages pour les tests ;

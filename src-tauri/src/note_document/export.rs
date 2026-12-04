@@ -119,7 +119,7 @@ pub struct ExportDocumentResult {
     pub path: Option<String>,
     pub bytes: u64,
     pub shared: bool,
-    /// Characters the PDF printed as `?` or left out.
+    /// Characters no font on this device holds, printed as empty boxes.
     pub missing_characters: usize,
 }
 
@@ -234,13 +234,14 @@ mod tests {
     #[test]
     fn the_pdf_counts_what_its_fonts_cannot_hold() {
         let options = Options::default();
+        // Two unassigned code points: no font anywhere holds them.
         let rendered = render(
-            &note("", "日本語 and café"),
+            &note("", "\u{0378}\u{0379} and café"),
             DocumentFormat::Pdf,
             &options,
             &NoAssets,
         )
         .unwrap();
-        assert_eq!(rendered.missing, 3);
+        assert_eq!(rendered.missing, 2);
     }
 }

@@ -222,7 +222,7 @@ fn normalize(value: &Value) -> Value {
 fn the_reader_builds_the_tree_the_editor_builds() {
     let fixture: Value = serde_json::from_str(FIXTURE).expect("the fixture is JSON");
     let cases = fixture["cases"].as_array().expect("cases");
-    assert!(cases.len() > 200, "the corpus is all there");
+    assert!(cases.len() >= 300, "the corpus is all there");
     let mut failures = Vec::new();
     for case in cases {
         let markdown = case["markdown"].as_str().expect("markdown");

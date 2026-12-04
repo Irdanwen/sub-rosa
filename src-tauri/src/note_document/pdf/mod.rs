@@ -8,6 +8,7 @@
 //! annotation for every link and contents entry, and an outline of the
 //! headings that a reader shows as its sidebar.
 
+pub mod fonts;
 pub mod layout;
 pub mod paginate;
 pub mod text;
@@ -15,8 +16,9 @@ pub mod text;
 use std::collections::HashMap;
 use std::io::Write;
 
+use fonts::{Embedded, Fonts};
 use layout::{compose, Draw, Layout, Target, MUTED, RULE};
-use text::{encode, Font, Line};
+use text::{Font, Line, Style, BOX};
 
 use super::assets::{AssetSource, PdfPixels};
 use super::{headings, plain, Block, Options};
@@ -75,6 +77,97 @@ fn deflate(bytes: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap_or_default()
 }
 
+/// What drawing a fallback piece needs: the faces embedded, by face id,
+/// and the colour emoji.
+struct Faces<'a> {
+    embedded: HashMap<usize, &'a Embedded>,
+    fonts: &'a Fonts,
+}
+
+/// Empty boxes, one per character no font holds, from `x`.
+fn boxes(out: &mut String, x: f32, y: f32, count: usize, style: &Style) {
+    let size = style.size;
+    for index in 0..count {
+        out.push_str(&format!(
+            "{} RG 0.5 w {:.2} {:.2} {:.2} {:.2} re S\n",
+            colour(style.colour),
+            x + index as f32 * BOX * size + size * 0.08,
+            y - size * 0.02,
+            BOX * size - size * 0.16,
+            size * 0.72
+        ));
+    }
+}
+
+/// A piece set in a fallback face: glyph ids through the embedded subset,
+/// or a colour font's pictures, or boxes where neither can be drawn.
+fn fallback_ops(out: &mut String, x: f32, y: f32, piece: &text::Piece, faces: &Faces) {
+    let style = &piece.style;
+    let size = style.size;
+    let Some(face) = &style.face else {
+        return;
+    };
+    let glyphs: Vec<u16> = piece
+        .bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect();
+    if face.0.bitmap {
+        let mut cursor = x;
+        for glyph in glyphs {
+            match faces.fonts.emoji_of(face.0.id, glyph) {
+                Some(index) => {
+                    let emoji = &faces.fonts.emoji[index];
+                    out.push_str(&format!(
+                        "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /Em{} Do Q\n",
+                        emoji.w * size,
+                        emoji.h * size,
+                        cursor + emoji.x * size,
+                        y + emoji.y * size,
+                        index + 1
+                    ));
+                }
+                None => boxes(out, cursor, y, 1, style),
+            }
+            cursor += face.0.advance(glyph) * size;
+        }
+        return;
+    }
+    let Some(embedded) = faces.embedded.get(&face.0.id) else {
+        boxes(out, x, y, glyphs.len(), style);
+        return;
+    };
+    let mut hex = String::with_capacity(glyphs.len() * 4 + 2);
+    hex.push('<');
+    for glyph in &glyphs {
+        hex.push_str(&format!(
+            "{:04X}",
+            embedded.remap.get(glyph).copied().unwrap_or(0)
+        ));
+    }
+    hex.push('>');
+    // A fallback face has one weight and no slant: bold is drawn with a
+    // thin outline, italic with a slant, as a word processor does.
+    let bold = matches!(style.font, Font::Bold | Font::BoldItalic);
+    let italic = matches!(style.font, Font::Italic | Font::BoldItalic);
+    let weight = if bold {
+        format!("2 Tr {} RG {:.2} w ", colour(style.colour), size * 0.035)
+    } else {
+        String::new()
+    };
+    let position = if italic {
+        format!("1 0 0.2 1 {x:.2} {y:.2} Tm")
+    } else {
+        format!("{x:.2} {y:.2} Td")
+    };
+    out.push_str(&format!(
+        // Saved and restored: the outline mode would outlive the text.
+        "q BT /G{} {size:.2} Tf {} rg {weight}{position} {hex} Tj ET Q\n",
+        face.0.id,
+        colour(style.colour),
+    ));
+}
+
 /// Draws a line of text: grounds first (highlights, code), then the runs,
 /// then strikes. Answers the link areas it holds.
 fn text_ops(
@@ -83,6 +176,7 @@ fn text_ops(
     baseline: f32,
     line: &Line,
     page_height: f32,
+    faces: &Faces,
 ) -> Vec<(f32, f32, f32, f32, String)> {
     let y = page_height - baseline;
     let mut links: Vec<(f32, f32, f32, f32, String)> = Vec::new();
@@ -112,13 +206,19 @@ fn text_ops(
             continue;
         }
         let size = piece.style.size;
-        out.push_str(&format!(
-            "BT /{} {size:.2} Tf {} rg {:.2} {y:.2} Td {} Tj ET\n",
-            piece.style.font.resource(),
-            colour(piece.style.colour),
-            x + piece.x,
-            pdf_string(&piece.bytes)
-        ));
+        if piece.style.missing {
+            boxes(out, x + piece.x, y, piece.bytes.len(), &piece.style);
+        } else if piece.style.face.is_some() {
+            fallback_ops(out, x + piece.x, y, piece, faces);
+        } else {
+            out.push_str(&format!(
+                "BT /{} {size:.2} Tf {} rg {:.2} {y:.2} Td {} Tj ET\n",
+                piece.style.font.resource(),
+                colour(piece.style.colour),
+                x + piece.x,
+                pdf_string(&piece.bytes)
+            ));
+        }
         let width = piece.width();
         if piece.style.strike {
             out.push_str(&format!(
@@ -146,13 +246,132 @@ fn text_ops(
     links
 }
 
+/// A subset's name prefix: six capitals, distinct per face.
+fn subset_tag(id: usize) -> String {
+    let mut n = id;
+    let mut tag = String::from("SR");
+    for _ in 0..4 {
+        tag.push(char::from(b'A' + (n % 26) as u8));
+        n /= 26;
+    }
+    tag
+}
+
+/// The map a reader uses to copy and search a fallback face's text.
+fn to_unicode(glyphs: &[(u16, f32, String)]) -> String {
+    let entries: Vec<String> = glyphs
+        .iter()
+        .filter(|(_, _, text)| !text.is_empty())
+        .map(|(glyph, _, text)| {
+            let units: String = text
+                .encode_utf16()
+                .map(|unit| format!("{unit:04X}"))
+                .collect();
+            format!("<{glyph:04X}> <{units}>")
+        })
+        .collect();
+    let mut out = String::from(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+    );
+    for chunk in entries.chunks(100) {
+        out.push_str(&format!(
+            "{} beginbfchar\n{}\nendbfchar\n",
+            chunk.len(),
+            chunk.join("\n")
+        ));
+    }
+    out.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    out
+}
+
+/// A fallback face as a Type 0 font over its subset.
+fn embed_font(objects: &mut Objects, face: &Embedded) -> usize {
+    let base = format!("{}+{}", subset_tag(face.id), face.name);
+    let file = if face.cff {
+        objects.add(Objects::stream(
+            "/Subtype /OpenType /Filter /FlateDecode",
+            &deflate(&face.program),
+        ))
+    } else {
+        objects.add(Objects::stream(
+            &format!("/Length1 {} /Filter /FlateDecode", face.program.len()),
+            &deflate(&face.program),
+        ))
+    };
+    let descriptor = objects.add(format!(
+        "<< /Type /FontDescriptor /FontName /{base} /Flags 4 /FontBBox [{:.0} {:.0} {:.0} {:.0}] /ItalicAngle 0 /Ascent {:.0} /Descent {:.0} /CapHeight {:.0} /StemV 80 /{} {file} 0 R >>",
+        face.bbox[0],
+        face.bbox[1],
+        face.bbox[2],
+        face.bbox[3],
+        face.ascent,
+        face.descent,
+        face.cap_height,
+        if face.cff { "FontFile3" } else { "FontFile2" }
+    ));
+    let mut glyphs = face.glyphs.clone();
+    glyphs.sort_by_key(|(glyph, _, _)| *glyph);
+    let widths: String = glyphs
+        .iter()
+        .map(|(glyph, width, _)| format!("{glyph} [{width:.0}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let descendant = objects.add(format!(
+        "<< /Type /Font /Subtype /{} /BaseFont /{base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {descriptor} 0 R /DW 0 /W [{widths}]{} >>",
+        if face.cff { "CIDFontType0" } else { "CIDFontType2" },
+        if face.cff { "" } else { " /CIDToGIDMap /Identity" }
+    ));
+    let cmap = objects.add(Objects::stream(
+        "/Filter /FlateDecode",
+        &deflate(to_unicode(&glyphs).as_bytes()),
+    ));
+    objects.add(format!(
+        "<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{descendant} 0 R] /ToUnicode {cmap} 0 R >>"
+    ))
+}
+
+/// A picture as an image object (and its mask when it has one).
+fn image_object(objects: &mut Objects, picture: &super::assets::PdfPicture) -> usize {
+    let (w, h) = (picture.width, picture.height);
+    match &picture.data {
+        PdfPixels::Jpeg(data, components) => objects.add(Objects::stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /{} /BitsPerComponent 8 /Filter /DCTDecode",
+                if *components == 1 { "DeviceGray" } else { "DeviceRGB" }
+            ),
+            data,
+        )),
+        PdfPixels::Flate { rgb, alpha } => {
+            let mask = objects.add(Objects::stream(
+                &format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"),
+                alpha,
+            ));
+            objects.add(Objects::stream(
+                &format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask {mask} 0 R"),
+                rgb,
+            ))
+        }
+    }
+}
+
 enum Annotation {
     Uri(f32, f32, f32, f32, String),
     Anchor(f32, f32, f32, f32, usize),
 }
 
-/// The blocks as a PDF.
+/// The blocks as a PDF, with the system's fonts for what the base fonts
+/// cannot print.
 pub fn write(blocks: &[Block], options: &Options, assets: &dyn AssetSource) -> Written {
+    write_with(blocks, options, assets, Fonts::system())
+}
+
+/// The blocks as a PDF, with these fallback fonts.
+pub fn write_with(
+    blocks: &[Block],
+    options: &Options,
+    assets: &dyn AssetSource,
+    fonts: Fonts,
+) -> Written {
     let (page_width, page_height) = options.paper.points();
     let text_width = page_width - 2.0 * MARGIN_X;
     let text_height = page_height - MARGIN_TOP - MARGIN_BOTTOM;
@@ -164,7 +383,7 @@ pub fn write(blocks: &[Block], options: &Options, assets: &dyn AssetSource) -> W
         Some((Block::Heading(1, content), rest)) if plain(content).trim() == title => rest,
         _ => blocks,
     };
-    let mut layout = Layout::new(options, assets, text_height, headings(rest));
+    let mut layout = Layout::new(options, assets, text_height, headings(rest), fonts);
     let mut items = Vec::new();
     if !title.is_empty() {
         layout.title(title, &mut items, MARGIN_X, text_width);
@@ -172,6 +391,8 @@ pub fn write(blocks: &[Block], options: &Options, assets: &dyn AssetSource) -> W
     layout.blocks(rest, MARGIN_X, text_width, &mut items);
     let (pages, anchors) = paginate::paginate(items, text_height);
     let count = pages.len().max(1);
+    let header = layout.header_line(title, text_width);
+    let embedded = layout.fonts.embed();
 
     let mut objects = Objects { bodies: Vec::new() };
     let catalog = objects.reserve();
@@ -195,41 +416,47 @@ pub fn write(blocks: &[Block], options: &Options, assets: &dyn AssetSource) -> W
         pdf_text_string("Sub Rosa"),
         pdf_text_string("Sub Rosa")
     ));
-    let mut images = Vec::new();
-    for picture in &layout.pictures {
-        let (w, h) = (picture.width, picture.height);
-        let id = match &picture.data {
-            PdfPixels::Jpeg(data, components) => objects.add(Objects::stream(
-                &format!(
-                    "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /{} /BitsPerComponent 8 /Filter /DCTDecode",
-                    if *components == 1 { "DeviceGray" } else { "DeviceRGB" }
-                ),
-                data,
-            )),
-            PdfPixels::Flate { rgb, alpha } => {
-                let mask = objects.add(Objects::stream(
-                    &format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode"),
-                    alpha,
-                ));
-                objects.add(Objects::stream(
-                    &format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask {mask} 0 R"),
-                    rgb,
-                ))
-            }
-        };
-        images.push(id);
-    }
+    let images: Vec<usize> = layout
+        .pictures
+        .iter()
+        .map(|picture| image_object(&mut objects, picture))
+        .collect();
+    let emoji: Vec<usize> = layout
+        .fonts
+        .emoji
+        .iter()
+        .map(|emoji| image_object(&mut objects, &emoji.picture))
+        .collect();
+    let fallback: Vec<(usize, usize)> = embedded
+        .iter()
+        .map(|face| (face.id, embed_font(&mut objects, face)))
+        .collect();
     let font_refs: String = fonts
         .iter()
         .map(|(font, id)| format!("/{} {id} 0 R", font.resource()))
+        .chain(
+            fallback
+                .iter()
+                .map(|(face, id)| format!("/G{face} {id} 0 R")),
+        )
         .collect::<Vec<_>>()
         .join(" ");
     let image_refs: String = images
         .iter()
         .enumerate()
         .map(|(index, id)| format!("/Im{} {id} 0 R", index + 1))
+        .chain(
+            emoji
+                .iter()
+                .enumerate()
+                .map(|(index, id)| format!("/Em{} {id} 0 R", index + 1)),
+        )
         .collect::<Vec<_>>()
         .join(" ");
+    let faces = Faces {
+        embedded: embedded.iter().map(|face| (face.id, face)).collect(),
+        fonts: &layout.fonts,
+    };
     objects.set(
         resources,
         format!("<< /Font << {font_refs} >> /XObject << {image_refs} >> >>"),
@@ -245,7 +472,6 @@ pub fn write(blocks: &[Block], options: &Options, assets: &dyn AssetSource) -> W
         ))
     };
 
-    let header = encode(title, &mut 0);
     for (number, page) in pages.iter().enumerate() {
         let placed: Vec<(&layout::Item, f32)> =
             page.items.iter().map(|(item, y)| (item, *y)).collect();
@@ -282,7 +508,8 @@ pub fn write(blocks: &[Block], options: &Options, assets: &dyn AssetSource) -> W
                     if dashed { " [] 0 d" } else { "" }
                 )),
                 Draw::Text { x, baseline, line } => {
-                    for (x1, y1, x2, y2, url) in text_ops(&mut ops, x, baseline, &line, page_height)
+                    for (x1, y1, x2, y2, url) in
+                        text_ops(&mut ops, x, baseline, &line, page_height, &faces)
                     {
                         annotations.push(Annotation::Uri(x1, y1, x2, y2, url));
                     }
@@ -360,17 +587,15 @@ pub fn write(blocks: &[Block], options: &Options, assets: &dyn AssetSource) -> W
             }
         }
         // The running header from the second page, and the page number.
-        if number > 0 && !header.is_empty() {
-            let mut shown = header.clone();
-            while Font::Regular.width(&shown, 8.0) > page_width - 2.0 * MARGIN_X && shown.len() > 1
-            {
-                shown.pop();
-            }
+        if let Some(header) = header.as_ref().filter(|_| number > 0) {
+            let x = if header.rtl() {
+                page_width - MARGIN_X - header.width
+            } else {
+                MARGIN_X
+            };
+            text_ops(&mut ops, x, MARGIN_TOP - 26.0, header, page_height, &faces);
             ops.push_str(&format!(
-                "BT /F1 8 Tf {} rg {MARGIN_X:.2} {:.2} Td {} Tj ET\n{} RG 0.5 w {MARGIN_X:.2} {:.2} m {:.2} {:.2} l S\n",
-                colour(MUTED),
-                page_height - MARGIN_TOP + 26.0,
-                pdf_string(&shown),
+                "{} RG 0.5 w {MARGIN_X:.2} {:.2} m {:.2} {:.2} l S\n",
                 colour(RULE),
                 page_height - MARGIN_TOP + 18.0,
                 page_width - MARGIN_X,
@@ -456,7 +681,7 @@ pub fn write(blocks: &[Block], options: &Options, assets: &dyn AssetSource) -> W
         ),
     );
 
-    let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut out: Vec<u8> = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = Vec::with_capacity(objects.bodies.len());
     for (index, body) in objects.bodies.iter().enumerate() {
         offsets.push(out.len());

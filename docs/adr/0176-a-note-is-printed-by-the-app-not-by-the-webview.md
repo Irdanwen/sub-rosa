@@ -40,7 +40,7 @@ every shell** (`src-tauri/src/note_document/`).
    editor's tree. It is a rule-for-rule port of `markdownToDoc`
    (`src/lib/note-markdown.ts`), held to it by a conformance fixture: the
    TypeScript test (`note-document-conformance.test.ts`) writes what the
-   editor builds for a hand corpus and 200 generated documents into
+   editor builds for a hand corpus and 300 generated documents into
    `src-tauri/tests/fixtures/note-markdown-v1.json`, and the Rust test
    compares its own tree, normalized the same way, case by case. A change
    to the vocabulary fails one side until the fixture is rewritten
@@ -99,3 +99,39 @@ every shell** (`src-tauri/src/note_document/`).
   reader, then both writers.
 - `export_note_markdown` (desktop only) is gone: Markdown is the third
   format of the same command.
+
+## Addendum 2026-12-04: the PDF prints what the base fonts cannot in the system's fonts
+
+The first consequence above (`?` for anything outside WinAnsi, the way out
+deferred) did not hold: emoji, Greek, Cyrillic, Arabic and CJK are in
+everyone's notes. It is superseded as follows.
+
+- **Western text is unchanged.** A paragraph the base fonts can print takes
+  the same path as before and writes the same bytes; the 38-page sample is
+  258,417 bytes before and after.
+- **Everything else is printed in the system's own fonts**, found at run
+  time and never downloaded: Helvetica, Arial Hebrew or SF Hebrew, Geeza Pro
+  or SF Arabic, PingFang, Hiragino, Apple SD Gothic Neo, Apple Symbols and
+  Apple Color Emoji on macOS and iOS; Segoe UI, Segoe UI Emoji, Yu Gothic,
+  Microsoft YaHei, Malgun Gothic on Windows; Noto on Android and Linux. A curated chain per script is tried
+  first, then any Noto face installed. Shipping a font was the rejected
+  alternative: several megabytes per script in every installer, for a file
+  the system already has.
+- **Only the glyphs used are embedded** (`subsetter`), as a Type 0 font with
+  Identity-H, its widths and a ToUnicode map, so the text stays selectable
+  and searchable. Shaping is `rustybuzz` (Arabic joining, Indic and Hangul
+  clusters, emoji sequences); the multilingual sample grows from 6,863 to
+  175,445 bytes, most of it the emoji pictures.
+- **Right to left reads right.** Each paragraph's levels come from
+  `unicode-bidi`; each line is reordered visually (rule L2) after wrapping,
+  mirrored brackets included, and a line whose base direction is right to
+  left is right-aligned. Full bidirectional justification is not attempted.
+- **Colour emoji are pictures.** A bitmap colour font (sbix, CBDT) gives each
+  glyph's PNG at 96 pixels per em, placed as an image at the glyph's box.
+  A colour font without bitmaps (COLR, SVG only) is used for its outlines,
+  in one colour.
+- **A character no font holds prints as an empty box**, 0.6 em wide, never a
+  `?`. The command still counts them and the menu says so and offers Word.
+- Bold and italic in a fallback face are drawn (outline stroke, slant) rather
+  than looked up, so a face need not exist in four weights.
+

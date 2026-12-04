@@ -20,7 +20,7 @@ export type NoteExportResult = {
   path?: string | null;
   bytes: number;
   shared: boolean;
-  /** Characters the PDF's fonts could not hold (printed as `?`). */
+  /** Characters no font on this device holds (printed as empty boxes). */
   missingCharacters?: number;
 };
 

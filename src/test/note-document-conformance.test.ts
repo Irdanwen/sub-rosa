@@ -219,7 +219,7 @@ function generated(seed: number): string {
   return Array.from({ length: count }, () => block(random, 0)).join(random() < 0.2 ? "\n" : "\n\n");
 }
 
-const SEEDS = 200;
+const SEEDS = 300;
 
 function corpus() {
   const sources = [...HAND];

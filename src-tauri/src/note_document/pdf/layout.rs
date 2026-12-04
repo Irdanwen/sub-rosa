@@ -10,7 +10,8 @@
 
 use std::collections::HashMap;
 
-use super::text::{encode, wrap, Font, Line, Style};
+use super::fonts::Fonts;
+use super::text::{wrap, Font, Line, Style};
 use crate::note_document::assets::{for_pdf, AssetSource, PdfPicture};
 use crate::note_document::{
     plain, read::js_trim, safe_link, Block, CalloutKind, Cell, CellAlign, Inline, ListItem, Options,
@@ -208,6 +209,8 @@ pub struct Layout<'a> {
     pub headings: Vec<(u8, String)>,
     next_heading: usize,
     pub missing: usize,
+    /// The fallback faces of this file.
+    pub fonts: Fonts,
 }
 
 fn wash(colour: [f32; 3], share: f32) -> [f32; 3] {
@@ -231,6 +234,7 @@ impl<'a> Layout<'a> {
         assets: &'a dyn AssetSource,
         page_height: f32,
         headings: Vec<(u8, String)>,
+        fonts: Fonts,
     ) -> Self {
         Self {
             options,
@@ -242,14 +246,43 @@ impl<'a> Layout<'a> {
             headings,
             next_heading: 0,
             missing: 0,
+            fonts,
         }
     }
 
+    /// One text in one style, as runs.
+    pub fn text(&mut self, text: &str, style: &Style) -> Vec<(Vec<u8>, Style)> {
+        let shaped = self.fonts.paragraph(&[(text.to_string(), style.clone())]);
+        self.missing += shaped.missing;
+        shaped.runs
+    }
+
+    /// The running header: the title on one line, cut at the column.
+    /// Its missing characters were counted with the title.
+    pub fn header_line(&mut self, title: &str, width: f32) -> Option<Line> {
+        if title.is_empty() {
+            return None;
+        }
+        let style = Style::plain(Font::Regular, 8.0, MUTED);
+        let runs = self.fonts.paragraph(&[(title.to_string(), style)]).runs;
+        wrap(&runs, width).into_iter().next()
+    }
+
+    /// The width a text takes in a style, without counting what is missing.
+    fn measure(&mut self, text: &str, style: &Style) -> f32 {
+        self.fonts
+            .paragraph(&[(text.to_string(), style.clone())])
+            .runs
+            .iter()
+            .map(|(bytes, style)| style.width(bytes))
+            .sum()
+    }
+
     fn runs(&mut self, content: &[Inline], base: &Style) -> Vec<(Vec<u8>, Style)> {
-        let mut out = Vec::new();
+        let mut parts: Vec<(String, Style)> = Vec::new();
         for inline in content {
             match inline {
-                Inline::Break => out.push((b"\n".to_vec(), base.clone())),
+                Inline::Break => parts.push(("\n".to_string(), base.clone())),
                 Inline::Text(text, marks) => {
                     let mut style = base.clone();
                     style.font = if marks.code {
@@ -270,18 +303,15 @@ impl<'a> Layout<'a> {
                         style.link = Some(url.to_string());
                         style.colour = LINK;
                     }
-                    let mut bytes = encode(text, &mut self.missing);
                     // A tab or a newline inside a run is a space on paper.
-                    for byte in &mut bytes {
-                        if *byte == b'\n' {
-                            *byte = b' ';
-                        }
-                    }
-                    out.push((bytes, style));
+                    let text = text.replace(['\n', '\t'], " ");
+                    parts.push((text, style));
                 }
             }
         }
-        out
+        let shaped = self.fonts.paragraph(&parts);
+        self.missing += shaped.missing;
+        shaped.runs
     }
 
     /// Lines of styled text as items, one per line.
@@ -298,7 +328,12 @@ impl<'a> Layout<'a> {
             .into_iter()
             .map(|line| {
                 let mut item = Item::new(height, &frame.decor);
-                let x = centred.map_or(x, |width| x + (width - line.width).max(0.0) / 2.0);
+                let x = match centred {
+                    Some(width) => x + (width - line.width).max(0.0) / 2.0,
+                    // A right-to-left paragraph sits against the right edge.
+                    None if line.rtl() => x + (frame.x + frame.width - x - line.width).max(0.0),
+                    None => x,
+                };
                 item.draws.push(Draw::Text {
                     x,
                     baseline: height * 0.5 + size * 0.33,
@@ -339,7 +374,7 @@ impl<'a> Layout<'a> {
             quoted: false,
         };
         let style = Style::plain(Font::Bold, 22.0, [0.067, 0.094, 0.153]);
-        let runs = vec![(encode(title, &mut self.missing), style.clone())];
+        let runs = self.text(title, &style);
         let lines = wrap(&runs, width);
         out.extend(self.lines(lines, x, 22.0, &frame, None));
         let mut rule = Item::new(14.0, &[]);
@@ -428,7 +463,7 @@ impl<'a> Layout<'a> {
             Block::Callout(kind, children) => self.callout(*kind, children, frame, out),
             Block::Details(summary, children) => {
                 let style = Style::plain(Font::Bold, BODY, TEXT);
-                let runs = vec![(encode(summary, &mut self.missing), style.clone())];
+                let runs = self.text(summary, &style);
                 let mut lines = self.lines(wrap(&runs, frame.width), frame.x, BODY, frame, None);
                 for line in &mut lines {
                     line.keep_with_next = true;
@@ -507,41 +542,28 @@ impl<'a> Layout<'a> {
         let id = self.decor(frame.x, frame.width, Some(CODE_GROUND), None);
         let inner = frame.inside(id, 8.0, 8.0);
         let size = 8.6;
-        let style = Style::plain(Font::Mono, size, TEXT);
-        let per_line = ((inner.width / (0.6 * size)).floor() as usize).max(1);
+        let mut style = Style::plain(Font::Mono, size, TEXT);
+        style.keep_spaces = true;
         let mut opening = pad(6.0, &inner.decor);
         opening.keep_with_next = true;
         out.push(opening);
         let first = out.len();
         for source in text.split('\n') {
-            let bytes = encode(&source.replace('\t', "    "), &mut self.missing);
-            let pieces: Vec<&[u8]> = if bytes.is_empty() {
-                vec![&[][..]]
-            } else {
-                bytes.chunks(per_line).collect()
-            };
-            for piece in pieces {
-                let mut line = Line::default();
-                if !piece.is_empty() {
-                    line.pieces.push(super::text::Piece {
-                        x: 0.0,
-                        bytes: piece.to_vec(),
-                        style: style.clone(),
-                    });
-                    line.width = style.font.width(piece, size);
-                }
-                out.extend(
-                    self.lines(vec![line], inner.x, size, &inner, None)
-                        .into_iter()
-                        .map(|mut item| {
-                            item.height = size * 1.4;
-                            if let Some(Draw::Text { baseline, .. }) = item.draws.first_mut() {
-                                *baseline = size * 1.4 * 0.5 + size * 0.3;
-                            }
-                            item
-                        }),
-                );
-            }
+            // Kept spaces: indentation reads as written, and a line too long
+            // for the column breaks where it must.
+            let runs = self.text(&source.replace('\t', "    "), &style);
+            let lines = wrap(&runs, inner.width);
+            out.extend(
+                self.lines(lines, inner.x, size, &inner, None)
+                    .into_iter()
+                    .map(|mut item| {
+                        item.height = size * 1.4;
+                        if let Some(Draw::Text { baseline, .. }) = item.draws.first_mut() {
+                            *baseline = size * 1.4 * 0.5 + size * 0.3;
+                        }
+                        item
+                    }),
+            );
         }
         // A short block stays whole; a long one leaves at least two lines
         // on each side of a page break.
@@ -648,21 +670,21 @@ impl<'a> Layout<'a> {
     fn column_widths(&mut self, rows: &[Vec<Cell>], columns: usize, width: f32) -> Vec<f32> {
         let mut natural = vec![24.0f32; columns];
         let mut least = vec![24.0f32; columns];
-        let mut missing = 0;
         for (index, row) in rows.iter().enumerate() {
             let font = if index == 0 {
                 Font::Bold
             } else {
                 Font::Regular
             };
+            let style = Style::plain(font, TABLE_TEXT, TEXT);
             for (column, cell) in row.iter().enumerate().take(columns) {
-                let text = encode(&plain(&cell.content), &mut missing);
-                let full = font.width(&text, TABLE_TEXT) + 2.0 * CELL_PAD;
-                let word = text
-                    .split(|byte| *byte == b' ')
-                    .map(|word| font.width(word, TABLE_TEXT))
-                    .fold(0.0, f32::max)
-                    + 2.0 * CELL_PAD;
+                let text = plain(&cell.content);
+                let full = self.measure(&text, &style) + 2.0 * CELL_PAD;
+                let mut word = 0.0f32;
+                for part in text.split(' ') {
+                    word = word.max(self.measure(part, &style));
+                }
+                let word = word + 2.0 * CELL_PAD;
                 natural[column] = natural[column].max(full.min(width));
                 least[column] = least[column].max(word.min(width / columns as f32));
             }
@@ -794,7 +816,7 @@ impl<'a> Layout<'a> {
 
     fn caption(&mut self, text: &str, frame: &Frame, out: &mut Vec<Item>) {
         let style = Style::plain(Font::Italic, 9.0, MUTED);
-        let runs = vec![(encode(text, &mut self.missing), style)];
+        let runs = self.text(text, &style);
         let lines = wrap(&runs, frame.width);
         out.extend(self.lines(lines, frame.x, 9.0, frame, Some(frame.width)));
     }
@@ -832,7 +854,7 @@ impl<'a> Layout<'a> {
                 format!("{alt} ({})", self.options.labels.missing_image)
             };
             let style = Style::plain(Font::Italic, 9.0, MUTED);
-            let runs = vec![(encode(&label, &mut self.missing), style)];
+            let runs = self.text(&label, &style);
             if let Some(line) = wrap(&runs, w - 16.0).into_iter().next() {
                 item.draws.push(Draw::Text {
                     x: x + (w - line.width).max(0.0) / 2.0,
@@ -889,7 +911,7 @@ impl<'a> Layout<'a> {
         out.push(pad(8.0, &inner.decor));
         let label = self.options.labels.callout(kind).to_string();
         let style = Style::plain(Font::Bold, 9.5, tint);
-        let runs = vec![(encode(&label, &mut self.missing), style)];
+        let runs = self.text(&label, &style);
         let mut lines = self.lines(wrap(&runs, inner.width), inner.x, 9.5, &inner, None);
         for line in &mut lines {
             line.keep_with_next = true;
@@ -967,7 +989,7 @@ impl<'a> Layout<'a> {
     fn toc(&mut self, frame: &Frame, out: &mut Vec<Item>) {
         let title = Style::plain(Font::Bold, 13.0, [0.067, 0.094, 0.153]);
         let label = self.options.labels.contents.clone();
-        let runs = vec![(encode(&label, &mut self.missing), title)];
+        let runs = self.text(&label, &title);
         let mut lines = self.lines(wrap(&runs, frame.width), frame.x, 13.0, frame, None);
         for line in &mut lines {
             line.keep_with_next = true;
@@ -983,7 +1005,7 @@ impl<'a> Layout<'a> {
                 Font::Regular
             };
             let style = Style::plain(font, BODY, TEXT);
-            let runs = vec![(encode(&text, &mut self.missing), style.clone())];
+            let runs = self.text(&text, &style);
             let width = frame.width - indent - number_room;
             let lines = wrap(&runs, width);
             let count = lines.len();
@@ -1027,13 +1049,10 @@ impl<'a> Layout<'a> {
             .unwrap_or(href)
             .to_string();
         let inner = frame.width - 20.0;
-        let host_runs = vec![(
-            encode(&host, &mut self.missing),
-            Style::plain(Font::Bold, 10.0, TEXT),
-        )];
+        let host_runs = self.text(&host, &Style::plain(Font::Bold, 10.0, TEXT));
         let mut link_style = Style::plain(Font::Regular, 8.5, LINK);
         link_style.link = Some(href.to_string());
-        let url_runs = vec![(encode(href, &mut self.missing), link_style)];
+        let url_runs = self.text(href, &link_style);
         let mut lines: Vec<(Line, f32)> = wrap(&host_runs, inner)
             .into_iter()
             .map(|line| (line, 10.0))

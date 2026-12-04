@@ -1,14 +1,15 @@
 //! Type for the PDF: the base fonts, their widths, and lines cut to a column.
 //!
-//! The file uses the PDF base fonts (Helvetica in four faces, Courier), which
-//! every reader ships, so nothing is embedded and a thirty-page note stays
-//! small. Their WinAnsi encoding covers English, French and the other
-//! Western European languages; a character outside it is counted, printed
-//! as `?` (or left out when it is a pictograph), and the count goes back to
-//! the person, who is offered the Word file, which keeps every character
-//! (ADR-0176).
+//! The base fonts (Helvetica in four faces, Courier) print what WinAnsi
+//! holds, which every reader ships, so nothing is embedded for a note in a
+//! Western European language. A run outside it carries a fallback face from
+//! [`super::fonts`] and holds that face's glyph ids, two bytes each; a run
+//! of characters no font holds holds one byte per empty box. A line is cut
+//! in reading order and then put in visual order, so a right-to-left run
+//! reads right to left (ADR-0176).
 
-use crate::conversation_export::pdf::{win_ansi, HELVETICA, HELVETICA_BOLD};
+use super::fonts::FaceRef;
+use crate::conversation_export::pdf::{HELVETICA, HELVETICA_BOLD};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Font {
@@ -82,25 +83,6 @@ impl Font {
     }
 }
 
-/// Text in the fonts' encoding, and how many characters it could not hold.
-pub fn encode(text: &str, missing: &mut usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    for c in text.chars() {
-        match win_ansi(c) {
-            Some(b'?') if c != '?' => {
-                *missing += 1;
-                out.push(b'?');
-            }
-            Some(byte) => out.push(byte),
-            None if !c.is_control() && !matches!(c, '\u{200B}'..='\u{200D}' | '\u{FE0F}') => {
-                *missing += 1;
-            }
-            None => {}
-        }
-    }
-    out
-}
-
 /// What a run of text looks like.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
@@ -112,6 +94,16 @@ pub struct Style {
     /// A code span: a grey ground behind it.
     pub code: bool,
     pub link: Option<String>,
+    /// A fallback face: the bytes are its glyph ids, two each.
+    pub face: Option<FaceRef>,
+    /// Characters no font holds: one byte per empty box.
+    pub missing: bool,
+    /// The bidirectional embedding level; odd reads right to left.
+    pub level: u8,
+    /// Code: spaces are kept as they are, and a line breaks anywhere.
+    pub keep_spaces: bool,
+    /// A script that breaks between any two characters (Chinese, Japanese).
+    pub breakable: bool,
 }
 
 impl Style {
@@ -124,9 +116,43 @@ impl Style {
             strike: false,
             code: false,
             link: None,
+            face: None,
+            missing: false,
+            level: 0,
+            keep_spaces: false,
+            breakable: false,
+        }
+    }
+
+    /// Bytes per character unit: a glyph id is two.
+    pub fn unit(&self) -> usize {
+        if self.face.is_some() {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The width of `bytes` in this style.
+    pub fn width(&self, bytes: &[u8]) -> f32 {
+        if self.missing {
+            return bytes.len() as f32 * BOX * self.size;
+        }
+        match &self.face {
+            Some(face) => {
+                bytes
+                    .chunks_exact(2)
+                    .map(|pair| face.0.advance(u16::from_be_bytes([pair[0], pair[1]])))
+                    .sum::<f32>()
+                    * self.size
+            }
+            None => self.font.width(bytes, self.size),
         }
     }
 }
+
+/// The width of an empty box, at size 1.
+pub const BOX: f32 = 0.6;
 
 /// A piece of a line: encoded text in one style, at `x` from the line start.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,7 +164,7 @@ pub struct Piece {
 
 impl Piece {
     pub fn width(&self) -> f32 {
-        self.style.font.width(&self.bytes, self.style.size)
+        self.style.width(&self.bytes)
     }
 }
 
@@ -168,6 +194,18 @@ fn tokens(runs: &[(Vec<u8>, Style)]) -> Vec<Token> {
             out.push(Token::Break);
             continue;
         }
+        if style.face.is_some() || style.missing || style.keep_spaces {
+            if style.breakable {
+                // Each glyph may start a line.
+                for glyph in bytes.chunks(style.unit()) {
+                    word.push((glyph.to_vec(), style.clone()));
+                    out.push(Token::Word(std::mem::take(&mut word)));
+                }
+            } else {
+                word.push((bytes.clone(), style.clone()));
+            }
+            continue;
+        }
         let mut current: Vec<u8> = Vec::new();
         for byte in bytes {
             if *byte == b' ' {
@@ -193,10 +231,7 @@ fn tokens(runs: &[(Vec<u8>, Style)]) -> Vec<Token> {
 }
 
 fn word_width(parts: &[(Vec<u8>, Style)]) -> f32 {
-    parts
-        .iter()
-        .map(|(bytes, style)| style.font.width(bytes, style.size))
-        .sum()
+    parts.iter().map(|(bytes, style)| style.width(bytes)).sum()
 }
 
 impl Line {
@@ -204,7 +239,7 @@ impl Line {
         if bytes.is_empty() {
             return;
         }
-        let width = style.font.width(bytes, style.size);
+        let width = style.width(bytes);
         match self.pieces.last_mut() {
             Some(last)
                 if last.style == *style && (last.x + last.width() - self.width).abs() < 0.01 =>
@@ -222,7 +257,10 @@ impl Line {
 
     fn trim_end(&mut self) {
         while let Some(last) = self.pieces.last_mut() {
-            while last.bytes.last() == Some(&b' ') {
+            while last.style.face.is_none()
+                && !last.style.missing
+                && last.bytes.last() == Some(&b' ')
+            {
                 last.bytes.pop();
             }
             if last.bytes.is_empty() {
@@ -257,7 +295,7 @@ pub fn wrap(runs: &[(Vec<u8>, Style)], width: f32) -> Vec<Line> {
             Token::Word(parts) => {
                 let space = pending_space
                     .as_ref()
-                    .map_or(0.0, |style| style.font.width(b" ", style.size));
+                    .map_or(0.0, |style| style.width(b" "));
                 let needed = word_width(&parts);
                 if !line.pieces.is_empty() && line.width + space + needed > width {
                     line.trim_end();
@@ -272,18 +310,17 @@ pub fn wrap(runs: &[(Vec<u8>, Style)], width: f32) -> Vec<Line> {
                     let mut rest: &[u8] = &bytes;
                     while !rest.is_empty() {
                         let room = width - line.width;
+                        let unit = style.unit();
                         let mut take = 0;
-                        while take < rest.len()
-                            && style.font.width(&rest[..=take], style.size) <= room
-                        {
-                            take += 1;
+                        while take < rest.len() && style.width(&rest[..take + unit]) <= room {
+                            take += unit;
                         }
                         if take == rest.len() {
                             line.push(rest, &style);
                             break;
                         }
                         if take == 0 && line.pieces.is_empty() {
-                            take = 1;
+                            take = unit;
                         }
                         line.push(&rest[..take], &style);
                         rest = &rest[take..];
@@ -298,7 +335,64 @@ pub fn wrap(runs: &[(Vec<u8>, Style)], width: f32) -> Vec<Line> {
     if !line.pieces.is_empty() || lines.is_empty() {
         lines.push(line);
     }
+    for line in &mut lines {
+        line.reorder();
+    }
     lines
+}
+
+impl Line {
+    /// Whether the line belongs to a right-to-left paragraph: its lowest
+    /// level is odd.
+    pub fn rtl(&self) -> bool {
+        self.pieces
+            .iter()
+            .map(|piece| piece.style.level)
+            .min()
+            .is_some_and(|level| level % 2 == 1)
+    }
+
+    /// Pieces from reading order to visual order (rule L2 of the
+    /// bidirectional algorithm): from the highest level down to the lowest
+    /// odd one, every run at that level or above is reversed. A piece is
+    /// already in visual order inside.
+    fn reorder(&mut self) {
+        let Some(highest) = self.pieces.iter().map(|piece| piece.style.level).max() else {
+            return;
+        };
+        if highest == 0 {
+            return;
+        }
+        let lowest_odd = self
+            .pieces
+            .iter()
+            .map(|piece| piece.style.level)
+            .filter(|level| level % 2 == 1)
+            .min()
+            .unwrap_or(highest);
+        let mut level = highest;
+        while level >= lowest_odd && level > 0 {
+            let mut index = 0;
+            while index < self.pieces.len() {
+                if self.pieces[index].style.level >= level {
+                    let start = index;
+                    while index < self.pieces.len() && self.pieces[index].style.level >= level {
+                        index += 1;
+                    }
+                    self.pieces[start..index].reverse();
+                } else {
+                    index += 1;
+                }
+            }
+            level -= 1;
+        }
+        let mut x = 0.0;
+        for piece in &mut self.pieces {
+            piece.x = x;
+            x += piece.width();
+        }
+        self.width = x;
+    }
 }
 
 #[cfg(test)]
@@ -364,14 +458,5 @@ mod tests {
         );
         assert_eq!(texts(&lines), vec!["aaaa", "bold"]);
         assert_eq!(lines[1].pieces[1].style, bold);
-    }
-
-    #[test]
-    fn what_the_fonts_cannot_hold_is_counted() {
-        let mut missing = 0;
-        assert_eq!(encode("café €", &mut missing), b"caf\xe9 \x80".to_vec());
-        assert_eq!(missing, 0);
-        assert_eq!(encode("日本 ok? 🙂", &mut missing), b"?? ok? ".to_vec());
-        assert_eq!(missing, 3);
     }
 }
