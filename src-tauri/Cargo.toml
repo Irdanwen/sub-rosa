@@ -84,6 +84,10 @@ encoding_rs = "0.8"
 # zip 9 too from 2.14.1, so the tree carries a single zip.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 pdf-extract = "0.12.1"
+# Deflates the pictures and page contents of an exported note's PDF
+# (ADR-0176). Already in the lockfile through zip and png, so no new crate is
+# fetched.
+flate2 = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "cookies"] }
 # Pure-Rust FFT for the echo-rejection similarity gate (GCC-PHAT lag estimation).
 rustfft = "6.2"

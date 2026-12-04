@@ -4552,6 +4552,7 @@ dependencies = [
  "dotenvy",
  "ed25519-dalek 3.0.0",
  "encoding_rs",
+ "flate2",
  "hound",
  "hpke 0.14.1",
  "image",

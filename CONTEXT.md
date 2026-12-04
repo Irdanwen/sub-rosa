@@ -246,6 +246,13 @@ A link given a line of its own, `<https://…>`, shown as a card with its host.
 Nothing is fetched to fill it.
 _Avoid_: embed, preview, unfurl (all promise a fetch that does not happen).
 
+**Note export** (export de la note):
+The note written as a file: PDF, Word document or Markdown, on A4 or US
+Letter paper, laid out and written by the app on every shell (ADR-0176). The
+PDF's side panel of headings is its **bookmarks**.
+_Avoid_: print (nothing goes through a print dialog), outline (the PDF term
+for bookmarks, and the table of contents' _Avoid_).
+
 ### Imports (fork)
 
 **Import**:

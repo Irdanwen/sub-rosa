@@ -980,16 +980,18 @@ liste exacte des passages envoyés sous la réponse
 
 ## Export Markdown et Rapports sur iPhone (2026-09-04)
 
-- `src-tauri/src/note_export.rs` : `export_note_markdown` (desktop seulement,
-  allowlisté dans `tests/shared_commands.rs`) ; dialogue natif en Rust,
-  `note_markdown` (titre en H1 + corps édité sinon généré),
-  `suggested_file_name`. Binding : `src/lib/note-export.ts`.
+- `src-tauri/src/note_export.rs` : `note_markdown` (titre en H1 + corps
+  édité sinon généré), `safe_file_stem`, `suggested_file_name`. Depuis
+  2026-12-04 (ADR-0176), la commande `export_note_markdown` a disparu :
+  l'export passe par `note_document::export::note_export_document`
+  (Markdown, PDF, Word ; les deux listes de commandes). Binding :
+  `src/lib/note-export.ts`.
 - `src-tauri/src/diagnostics.rs` : `diagnostics_report_text` (partagé) ;
   binding `src/lib/diagnostics-report.ts` ; écran `ReportsScreen`
   (`mobile/screens/SectionScreen.tsx`), section `reports` dans `nav.ts`,
   ligne dans `SettingsScreen`, route dans `MobileApp`.
 - `src/app/tab-meta.tsx` : `tabMeta` + `agentSessionTabTitle` sortis de
-  `App.tsx` (cliquet de taille) ; `NoteEditor` reçoit `onExportMarkdown`.
+  `App.tsx` (cliquet de taille) ; `NoteEditor` reçoit `onExport` (format, papier).
 
 ## L'agent desktop cherche comme « Ask » (2026-09-04)
 
@@ -3017,3 +3019,24 @@ jail pour lui ; le runtime démarre dans sa propre session.
 - Jetons OAuth MCP : chaque côté se connecte dans son propre home ; aucune copie du home partagé vers celui du jail.
 - La copie des conversations au partage ne bloque jamais un démarrage : un échec est journalisé, dit dans l'avis, et réessayé tant que le home sandboxé n'a pas de base à lui.
 - Conflit attendu à la fusion de `feat/code-p1-checks`, qui crée aussi `sandbox_profile.rs` (refus nommés) : garder l'inversion de ce lot et y reporter la section des toolchains.
+
+## Export PDF et Word des notes (2026-12-04, ADR-0176)
+
+Tout est côté fork, rien dans `june-api/`.
+
+- `src-tauri/src/note_document/` : `read.rs` (portage de `markdownToDoc`,
+  tenu par `tests/fixtures/note-markdown-v1.json` que
+  `src/test/note-document-conformance.test.ts` écrit avec
+  `SUBROSA_WRITE_NOTE_FIXTURE=1`), `pdf/` (mise en page native, polices
+  standard WinAnsi), `word.rs` (styles, numérotation, champ TOC),
+  `assets.rs` (images de note par id), `export.rs` (commande partagée
+  `note_export_document`, déplacée de `research/export.rs`), `sample.rs`
+  (note de 38 pages pour les tests ;
+  `SUBROSA_EXPORT_SAMPLE_DIR=… cargo test --lib export_sample -- --ignored`).
+- `crate::docx` reste l'écrivain de `make_document` (gabarit web ADR-0090) ;
+  `markdown_to_docx` n'est plus appelé par le rapport de recherche.
+- Front : `src/lib/note-export.ts` (papier préféré, libellés traduits),
+  `NoteExportMenu.tsx` (PDF, Word, Markdown, papier, résultat),
+  `NoteDetailScreen.tsx` (feuille Exporter sur téléphone),
+  `src/styles/note-export.css`. `src/lib/note-pdf.ts` (impression webview)
+  est supprimé.

@@ -1,0 +1,101 @@
+---
+status: accepted
+date: 2026-12-04
+---
+
+# ADR-0176: A note is printed by the app, not by the webview
+
+Extends [ADR-0037](0037-the-note-body-round-trips-through-a-document-not-the-dom.md)
+(the markdown seam) to the files a note exports as, and
+[ADR-0171](0171-a-note-image-is-a-file-the-notes-cite-by-content.md) (note
+pictures) to those files. Narrows [ADR-0089](0089-deep-research-is-one-rust-engine-of-durable-steps-and-study-mode-rides-the-prompt-seams.md):
+the research report exports through the same writers as any note. No
+migration.
+
+## Context
+
+A note's body now holds pictures, callouts, columns, collapsible sections,
+page breaks, a contents list, tables, tasks, code and link cards. Exporting
+it had two paths, both short of that:
+
+- **PDF was `window.print()`** on the desktop webview, with print CSS. The
+  layout was the browser's: no running header, no page numbers the app
+  controls, a contents list without pages, no bookmarks, and the result
+  depended on the print dialog the person filled in. On the phone there was
+  no PDF at all: WKWebView and the Android WebView do not print to a file
+  the app can share.
+- **Word was `crate::docx`**, written for the assistant's `make_document`
+  tool and the research report: headings, lists, tables and links from
+  Markdown. It knew none of the note's own blocks. It also cannot grow: the
+  browser writes the same files with a TypeScript port held to it part by
+  part ([ADR-0090](0090-office-files-are-written-by-the-app-and-code-mode-reviews-from-a-recorded-start.md),
+  `documents-fixtures.json`).
+
+## Decision
+
+**The app writes both files itself, in Rust, from the note's markdown, on
+every shell** (`src-tauri/src/note_document/`).
+
+1. **One reader.** `note_document::read` turns the markdown into the
+   editor's tree. It is a rule-for-rule port of `markdownToDoc`
+   (`src/lib/note-markdown.ts`), held to it by a conformance fixture: the
+   TypeScript test (`note-document-conformance.test.ts`) writes what the
+   editor builds for a hand corpus and 200 generated documents into
+   `src-tauri/tests/fixtures/note-markdown-v1.json`, and the Rust test
+   compares its own tree, normalized the same way, case by case. A change
+   to the vocabulary fails one side until the fixture is rewritten
+   (`SUBROSA_WRITE_NOTE_FIXTURE=1`).
+2. **PDF is laid out natively** (`note_document::pdf`): A4 or Letter, the
+   running title from page two, "page / pages" on every page, headings kept
+   with what follows, a table's header repeated on each page, short code
+   blocks kept whole, pictures that never split, a contents list with the
+   page each heading landed on and links to it, the outline (bookmarks),
+   clickable links, and the note's pictures (JPEG passed through, other
+   formats re-encoded, transparency as a soft mask). Fonts are the
+   standard Helvetica and Courier, in WinAnsi, not embedded.
+3. **Word is Word's own structure** (`note_document::word`): named styles
+   (Title, Heading 1 to 3, Quote, Code, Caption), real numbered and bulleted
+   lists through the numbering part, tables with a repeating header row,
+   pictures embedded once, a callout as a tinted one-cell table with its
+   label, columns as a borderless table, a collapsible section as a ruled
+   box, a real page break, a contents field (`TOC \o "1-3" \h \z \u`,
+   marked dirty so the word processor fills in the pages), header and
+   footer with the page fields, A4 or Letter.
+4. **`crate::docx` stays the assistant's writer** for `make_document`, small
+   enough for its TypeScript port. The research report, a note, uses
+   `note_document`.
+5. **One command, `note_export_document`, on both shells.** The webview sends
+   the note id, the format, the paper and the words the file prints in the
+   reader's language (the contents heading, the callout labels, the missing
+   picture caption); Rust reads the note and its pictures and delivers
+   through the conversation export's path (the save dialog opened in Rust on
+   the desktop, the share sheet on the phone). No path crosses IPC.
+
+## Why not the webview's print
+
+- **The phone.** No webview the app ships can print to a file it can share.
+  A native layout is the only way the phone exports a PDF at all.
+- **The pages are the app's to know.** A contents list with page numbers,
+  links to them and an outline need the page each heading lands on. Print
+  CSS cannot say it; a layout the app runs can.
+- **The same file everywhere.** The print path depended on the engine, the
+  dialog and the paper the person picked there. The native file is the
+  same on macOS, Windows, iOS and Android, and a test can open it.
+
+## Consequences
+
+- **Characters outside Western European scripts** (CJK, Arabic, Cyrillic,
+  Greek, emoji) are not in the standard fonts. The PDF prints them as `?`
+  (or leaves out a pictograph), and the command returns how many; the menu
+  says so and offers the Word file, which keeps every character. Embedding
+  and subsetting a Unicode font is the way out, deferred: it means shipping
+  a font of several megabytes and a TrueType subsetter.
+- **The Word contents list has no page numbers until the word processor
+  updates the field.** Word offers to on opening; a reader that never
+  updates fields shows the entries without numbers.
+- **The reader is a second implementation of the markdown seam.** The
+  fixture keeps it honest; it does not make it free. A new block means a
+  converter row and a corpus entry in TypeScript (ADR-0037), then the Rust
+  reader, then both writers.
+- `export_note_markdown` (desktop only) is gone: Markdown is the third
+  format of the same command.
