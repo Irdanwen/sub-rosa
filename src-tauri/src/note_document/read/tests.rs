@@ -127,9 +127,14 @@ fn block_json(block: &Block) -> Value {
                 })
                 .collect(),
         ),
-        Block::Image { asset, alt, width } => node(
+        Block::Image {
+            asset,
+            job,
+            alt,
+            width,
+        } => node(
             "noteImage",
-            Some(json!({ "asset": asset, "alt": alt, "width": width })),
+            Some(json!({ "asset": asset, "job": job, "alt": alt, "width": width })),
             Vec::new(),
         ),
         Block::Callout(kind, children) => node(

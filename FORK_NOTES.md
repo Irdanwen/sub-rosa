@@ -3042,7 +3042,8 @@ Tout est côté fork, rien dans `june-api/`.
   polices système découvertes à l'exécution, mises en forme par rustybuzz,
   réordonnées par unicode-bidi, sous-ensembles embarqués par subsetter, emoji
   couleur en images ; addendum de l'ADR-0176), `word.rs` (styles, numérotation, champ TOC),
-  `assets.rs` (images de note par id), `export.rs` (commande partagée
+  `assets.rs` (images de note par id ; une image encore en cours,
+  `note-job:`, s'imprime comme un cadre avec son prompt), `export.rs` (commande partagée
   `note_export_document`, déplacée de `research/export.rs`), `sample.rs`
   (note de 38 pages pour les tests ;
   `SUBROSA_EXPORT_SAMPLE_DIR=… cargo test --lib export_sample -- --ignored`).

@@ -263,6 +263,22 @@ fn export_sample() {
     let word =
         crate::note_document::word::write(&multilingual, &options(Paper::A4), &NoAssets).unwrap();
     std::fs::write(dir.join("multilingual-a4.docx"), word).unwrap();
+    // The pictures of a note as the editor inserts them (a photo, a
+    // diagram), one made from a passage (WebP, its prompt as caption) and
+    // one still being made.
+    let pictures = read(&format!(
+        "# Pictures\n\nInserted in the editor:\n\n![The team at the offsite](note-asset:{}){{width=70%}}\n\n\
+![Funnel](note-asset:{})\n\nMade from a passage:\n\n![A sticker of a lighthouse](note-asset:{}){{width=40%}}\n\n\
+Still being made:\n\n![A lighthouse at dusk, wide shot](note-job:4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f){{width=60%}}\n\nAfter the pictures.",
+        sample::PHOTO,
+        sample::DIAGRAM,
+        sample::STICKER
+    ));
+    let written = write(&pictures, &options(Paper::A4), &sample::assets());
+    std::fs::write(dir.join("pictures-a4.pdf"), &written.bytes).unwrap();
+    let word = crate::note_document::word::write(&pictures, &options(Paper::A4), &sample::assets())
+        .unwrap();
+    std::fs::write(dir.join("pictures-a4.docx"), word).unwrap();
     // Size and time, base fonts only (the first pass) against the system's
     // fallback fonts.
     let mut report = String::new();
@@ -292,4 +308,14 @@ fn export_sample() {
         }
     }
     std::fs::write(dir.join("measures.txt"), report).unwrap();
+}
+
+#[test]
+fn a_picture_still_being_made_prints_its_prompt_and_says_so() {
+    let note = "Before\n\n![A lighthouse at dusk](note-job:4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f){width=60%}\n\nAfter";
+    let written = write(&read(note), &Options::default(), &NoAssets);
+    let text = pdf_extract::extract_text_from_mem(&written.bytes).unwrap();
+    assert!(text.contains("A lighthouse at dusk (This image is still being made)"));
+    assert!(!text.contains("not on this device"));
+    assert_eq!(written.missing, 0);
 }

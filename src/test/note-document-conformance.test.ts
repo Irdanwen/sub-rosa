@@ -57,6 +57,8 @@ const HAND = [
   "![a](note-asset:abc.png){width=5%}\n![b](note-asset:abc.png){width=250%}",
   "![cap \\[x\\]](note-asset:3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.png){width=60%}",
   "![cap](note-asset:abc.png) and text after",
+  "![a lighthouse at dusk](note-job:4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f){width=60%}",
+  "![bad](note-job:../x)",
   "> [!note]\n> lower-case kind",
   "> [!NOTE]",
   "> [!WARNING]\n> - a list\n> - in a callout\n>\n> | t | u |\n> | - | - |\n> | 1 | 2 |",
@@ -179,7 +181,7 @@ function block(random: () => number, depth: number): string {
     case 6:
       return "---";
     case 7:
-      return `![${pick(random, WORDS)}](note-asset:${pick(random, ["a1.png", "b-2.jpg", "c_3.webp"])})${random() < 0.5 ? `{width=${Math.floor(random() * 120)}%}` : ""}`;
+      return `![${pick(random, WORDS)}](note-${pick(random, ["asset", "asset", "job"])}:${pick(random, ["a1.png", "b-2.jpg", "c_3.webp"])})${random() < 0.5 ? `{width=${Math.floor(random() * 120)}%}` : ""}`;
     case 8:
       return pick(random, [
         "<!-- pagebreak -->",

@@ -456,8 +456,13 @@ impl<'a> Layout<'a> {
                 self.table(rows, frame, out);
                 out.push(gap(10.0, &decor));
             }
-            Block::Image { asset, alt, width } => {
-                self.image(asset, alt, *width, frame, out);
+            Block::Image {
+                asset,
+                job,
+                alt,
+                width,
+            } => {
+                self.image(asset, !job.is_empty(), alt, *width, frame, out);
                 out.push(gap(8.0, &decor));
             }
             Block::Callout(kind, children) => self.callout(*kind, children, frame, out),
@@ -824,6 +829,7 @@ impl<'a> Layout<'a> {
     fn image(
         &mut self,
         asset: &str,
+        pending: bool,
         alt: &str,
         width: Option<u32>,
         frame: &Frame,
@@ -848,10 +854,16 @@ impl<'a> Layout<'a> {
                 dashed(x, 2.0, x, 54.0),
                 dashed(x + w, 2.0, x + w, 54.0),
             ]);
-            let label = if alt.is_empty() {
-                self.options.labels.missing_image.clone()
+            let labels = &self.options.labels;
+            let missing = if pending {
+                &labels.pending_image
             } else {
-                format!("{alt} ({})", self.options.labels.missing_image)
+                &labels.missing_image
+            };
+            let label = if alt.is_empty() {
+                missing.clone()
+            } else {
+                format!("{alt} ({missing})")
             };
             let style = Style::plain(Font::Italic, 9.0, MUTED);
             let runs = self.text(&label, &style);

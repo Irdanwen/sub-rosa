@@ -140,9 +140,11 @@ pub enum Block {
     /// The first row is the header.
     Table(Vec<Vec<Cell>>),
     /// A picture of the note (ADR-0171), by id; a width in percent of the
-    /// text column, or its own.
+    /// text column, or its own. A picture still being made (ADR-0177) has
+    /// no asset yet, only the job that will become one.
     Image {
         asset: String,
+        job: String,
         alt: String,
         width: Option<u32>,
     },
@@ -254,6 +256,8 @@ pub struct Labels {
     pub caution: String,
     /// "This image is not on this device yet"
     pub missing_image: String,
+    /// "This image is still being made"
+    pub pending_image: String,
 }
 
 impl Default for Labels {
@@ -266,6 +270,7 @@ impl Default for Labels {
             warning: "Warning".into(),
             caution: "Caution".into(),
             missing_image: "This image is not on this device yet".into(),
+            pending_image: "This image is still being made".into(),
         }
     }
 }

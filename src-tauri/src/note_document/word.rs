@@ -247,7 +247,12 @@ impl Writer<'_> {
                 self.table(rows, place, out);
                 return true;
             }
-            Block::Image { asset, alt, width } => self.image(asset, alt, *width, place, out),
+            Block::Image {
+                asset,
+                job,
+                alt,
+                width,
+            } => self.image(asset, !job.is_empty(), alt, *width, place, out),
             Block::Callout(kind, children) => {
                 self.callout(*kind, children, place, out);
                 return true;
@@ -513,13 +518,19 @@ impl Writer<'_> {
     fn image(
         &mut self,
         asset: &str,
+        pending: bool,
         alt: &str,
         width: Option<u32>,
         place: Place,
         out: &mut String,
     ) {
         let Some(index) = self.picture(asset) else {
-            let mut text = self.options.labels.missing_image.clone();
+            let labels = &self.options.labels;
+            let mut text = if pending {
+                labels.pending_image.clone()
+            } else {
+                labels.missing_image.clone()
+            };
             if !alt.trim().is_empty() {
                 text = format!("{} ({})", alt.trim(), text);
             }

@@ -44,7 +44,7 @@ static TABLE_ROW: LazyLock<Regex> = LazyLock::new(|| re(r"^ {0,3}\|"));
 static TABLE_DELIMITER_CELL: LazyLock<Regex> = LazyLock::new(|| re(r"^:?-+:?$"));
 static NOTE_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"^ {0,3}!\[((?:\\.|[^\\\]])*)\]\(note-asset:([A-Za-z0-9._-]+)\)(?:\{width=([0-9]{1,3})%\})?\s*$",
+        r"^ {0,3}!\[((?:\\.|[^\\\]])*)\]\(note-(asset|job):([A-Za-z0-9._-]+)\)(?:\{width=([0-9]{1,3})%\})?\s*$",
     )
 });
 static CALLOUT_MARKER: LazyLock<Regex> =
@@ -459,13 +459,24 @@ fn container_close(line: &str) -> bool {
 fn parse_extended_block(lines: &[&str], index: usize) -> Option<(Block, usize)> {
     let line = lines[index];
     if let Some(image) = NOTE_IMAGE.captures(line) {
+        let pending = &image[2] == "job";
         let width = image
-            .get(3)
+            .get(4)
             .and_then(|width| width.as_str().parse::<f64>().ok())
             .map(|width| width.round().clamp(10.0, 100.0) as u32);
         return Some((
             Block::Image {
-                asset: image[2].to_string(),
+                // A picture being made is cited by its job (ADR-0177).
+                asset: if pending {
+                    String::new()
+                } else {
+                    image[3].to_string()
+                },
+                job: if pending {
+                    image[3].to_string()
+                } else {
+                    String::new()
+                },
                 alt: unescape_caption(&image[1]),
                 width,
             },

@@ -84,6 +84,7 @@ export function exportLabels() {
     warning: t("Warning"),
     caution: t("Caution"),
     missingImage: t("This image is not on this device yet"),
+    pendingImage: t("This image is still being made"),
   };
 }
 

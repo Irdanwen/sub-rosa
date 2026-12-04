@@ -135,3 +135,13 @@ fn nothing_the_note_holds_breaks_the_file() {
     assert!(!document.contains("javascript:"));
     assert!(document.contains("&lt;tag&gt; &amp;"));
 }
+
+#[test]
+fn a_picture_still_being_made_says_so_in_the_word_file() {
+    let note = "![A lighthouse at dusk](note-job:4c1d2e3f-5a6b-4c7d-8e9f-0a1b2c3d4e5f)";
+    let bytes = write(&read(note), &Options::default(), &NoAssets).unwrap();
+    assert_valid_package(&bytes);
+    let document = part(&bytes, "word/document.xml");
+    assert!(document.contains("A lighthouse at dusk (This image is still being made)"));
+    assert!(!document.contains("<a:blip"));
+}

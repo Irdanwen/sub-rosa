@@ -135,3 +135,14 @@ everyone's notes. It is superseded as follows.
 - Bold and italic in a fallback face are drawn (outline stroke, slant) rather
   than looked up, so a face need not exist in four weights.
 
+
+## Addendum 2026-12-04: a picture still being made
+
+A note may cite a picture that is still being made as
+`![prompt](note-job:<id>)` ([ADR-0177](0177-a-picture-being-made-is-written-in-the-note.md)).
+The reader keeps it as an image with a job and no asset, as the editor does,
+and both writers print its place as they print a missing picture: a dashed
+frame in the PDF, a caption in Word, with the prompt and "This image is
+still being made" in the reader's language. The export never waits for the
+render and never spends anything: what the file holds is what the note held
+when it was exported.

@@ -49,7 +49,16 @@ describe("the request", () => {
       request: { noteId: "n1", format: "pdf", paper: "letter", labels: exportLabels() },
     });
     expect(Object.keys(exportLabels()).sort()).toEqual(
-      ["caution", "contents", "important", "missingImage", "note", "tip", "warning"].sort(),
+      [
+        "caution",
+        "contents",
+        "important",
+        "missingImage",
+        "note",
+        "pendingImage",
+        "tip",
+        "warning",
+      ].sort(),
     );
   });
 });
