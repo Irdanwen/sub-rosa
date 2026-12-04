@@ -4,7 +4,10 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { NotePreview } from "../components/note-editor/NotePreview";
 import { WordProcessorToggle } from "../components/note-editor/WordProcessorToggle";
+import { observeNoteIllustrations } from "../lib/note-illustration";
 import "../styles/app.css";
+// The app loads it for every window (main.tsx): the Studio veil a note waits under.
+import "../styles/studio.css";
 
 // A fake backend, so the revision surface can be driven without a sidecar and
 // without a paid call. It speaks enough of the Tauri bridge for `listen` and
@@ -44,6 +47,8 @@ function emit(eventName: string, payload: unknown) {
       return handler;
     }
     if (cmd === "plugin:event|unlisten" || cmd === "cancel_note_rewrite") return;
+    const illustration = await illustrationCommand(cmd, args);
+    if (illustration !== UNHANDLED) return illustration;
     // Pictures: every route keeps "the" lab picture, after a beat, so the
     // placeholder can be seen.
     if (
@@ -75,7 +80,152 @@ function emit(eventName: string, payload: unknown) {
   },
 };
 
-const SEED = [
+/* ---- Pictures made for the note (C3) ------------------------------------ */
+// `?illustrate=fail` refuses the render with a 402 once it is queued,
+// `?illustrate=slow` never finishes it; otherwise it lands after a few
+// seconds as the real picture the trial made (`note-lab-assets`). `?c3=wait`,
+// `fail`, `elsewhere` and `offer` open on a short note in that state.
+
+const UNHANDLED = Symbol("unhandled");
+const LAB_RENDER = "5d1c9a7e-2b3f-5a40-8c6d-7e8f9a0b1c2d.jpg";
+const params = new URLSearchParams(window.location.search);
+const outcome = params.get("illustrate") ?? "ok";
+type LabJob = Record<string, unknown> & { id: string; status: string };
+const jobs = new Map<string, LabJob>();
+
+function labJob(id: string, status: string, extra: Record<string, unknown> = {}): LabJob {
+  return {
+    id,
+    kind: "image",
+    model: "gpt-image-2-5-flare",
+    prompt: "Une peinture à l'huile impressionniste d'un phare de pointe dans la brume du matin",
+    extension: "webp",
+    status,
+    source: "note:lab",
+    clientContext: { aspectRatio: "16:9" },
+    createdAt: new Date(Date.now() - 9000).toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...extra,
+  };
+}
+
+function setJob(job: LabJob) {
+  jobs.set(job.id, job);
+  emit("june://media-job", job);
+}
+
+const scene = params.get("c3");
+if (scene === "wait") jobs.set("lab-wait", labJob("lab-wait", "processing"));
+if (scene === "fail") {
+  jobs.set(
+    "lab-fail",
+    labJob("lab-fail", "failed", { error: "Payment required", errorStatus: 402 }),
+  );
+}
+if (scene === "offer") {
+  jobs.set(
+    "lab-offer",
+    labJob("lab-offer", "completed", {
+      clientContext: { replace: "3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.jpg" },
+      artifactFileName: "lab-render.webp",
+      artifactPath: "/lab/lab-render.webp",
+    }),
+  );
+}
+
+const LAB_CATALOG = {
+  backend: "carpe-diem",
+  priceMultiplier: 0.55,
+  models: [
+    {
+      id: "gpt-image-2-5-flare",
+      name: "GPT Image 2.5 Flare",
+      mediaType: "image",
+      offline: false,
+      costCredits: 3.85,
+      constraints: { aspectRatios: ["1:1", "16:9", "3:2", "2:3", "9:16"] },
+    },
+    {
+      id: "z-image-turbo",
+      name: "Z Image Turbo",
+      mediaType: "image",
+      offline: false,
+      costCredits: 0.55,
+    },
+    {
+      id: "llama-3.2-3b",
+      name: "Llama 3.2 3B",
+      mediaType: "text",
+      offline: false,
+      privacy: "private",
+    },
+  ],
+};
+
+// The prompt llama-3.2-3b wrote from the passage below in the trial.
+const LAB_DRAFT =
+  "Une peinture à l'huile sur toile, réalisée dans un style impressionniste, représente un phare de pointe, entouré d'une galerie, avec un bateau à voile à l'horizon. La lanterne du phare est peinte en rouge et brille dans la brume matinale qui monte de la baie.";
+
+async function illustrationCommand(cmd: string, args: Record<string, unknown>) {
+  if (cmd === "carpe_diem_media_catalog") return LAB_CATALOG;
+  if (cmd === "carpe_diem_media_request") {
+    await new Promise((r) => setTimeout(r, 1400));
+    return { status: 200, ok: true, json: { choices: [{ message: { content: LAB_DRAFT } }] } };
+  }
+  if (cmd === "media_job_list") return [...jobs.values()];
+  if (cmd === "media_job_dismiss") {
+    jobs.delete(String(args.id));
+    return null;
+  }
+  if (cmd === "media_job_queue") {
+    const request = args.request as Record<string, unknown>;
+    const id = String(request.jobId);
+    const job = labJob(id, "queued", {
+      model: request.model,
+      prompt: request.prompt,
+      clientContext: request.clientContext,
+      createdAt: new Date().toISOString(),
+    });
+    jobs.set(id, job);
+    setTimeout(() => setJob({ ...job, status: "processing" }), 800);
+    if (outcome === "fail") {
+      setTimeout(
+        () => setJob({ ...job, status: "failed", error: "Payment required", errorStatus: 402 }),
+        2500,
+      );
+    } else if (outcome !== "slow") {
+      setTimeout(
+        () =>
+          setJob({
+            ...job,
+            status: "completed",
+            artifactFileName: "lab-render.webp",
+            artifactPath: "/lab/lab-render.webp",
+          }),
+        5000,
+      );
+    }
+    return job;
+  }
+  if (cmd === "note_asset_import_artifact" && args.fileName === "lab-render.webp") {
+    return { id: LAB_RENDER, width: 560, height: 315 };
+  }
+  // The gallery's own index: nothing to keep in a lab.
+  if (cmd.startsWith("studio_") || cmd.startsWith("artifact")) return null;
+  return UNHANDLED;
+}
+
+const C3_SEED: Record<string, string> = {
+  wait: "Réunion du chantier, jeudi matin.\n\n![](note-job:lab-wait)",
+  fail: "Réunion du chantier, jeudi matin.\n\n![](note-job:lab-fail)",
+  elsewhere: "Réunion du chantier, jeudi matin.\n\n![](note-job:lab-elsewhere)",
+  offer:
+    "Le phare, avant les travaux.\n\n![Le phare](note-asset:3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.jpg){width=60%}",
+  passage:
+    "Réunion du chantier, jeudi matin. Le phare de la pointe est enfin dégagé de ses échafaudages ; la lanterne a été repeinte en rouge et la brume du matin montait de la baie pendant qu'on faisait le tour de la galerie.\n\nSuite de la note.",
+};
+
+const SEED_FULL = [
   "# Séance avec Sébastien Lopez des TPG",
   "",
   "Pour la modification de l'armoire au carrefour Vernier. Du texte avec du **gras**, de l'*italique*, du `code`, un [lien](https://example.com) et du ==surligné==.",
@@ -145,6 +295,8 @@ const SEED = [
   "![Photo prise depuis le téléphone](note-asset:a1b2c3d4-e5f6-5789-8abc-def012345678.jpg){width=50%}",
 ].join("\n");
 
+const SEED = (scene && C3_SEED[scene]) || SEED_FULL;
+
 function Lab() {
   const [markdown, setMarkdown] = useState(SEED);
   const [saved, setSaved] = useState(SEED);
@@ -187,4 +339,5 @@ function Lab() {
   );
 }
 
+observeNoteIllustrations();
 createRoot(document.getElementById("root") as HTMLElement).render(<Lab />);

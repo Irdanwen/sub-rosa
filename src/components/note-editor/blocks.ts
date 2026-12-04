@@ -36,6 +36,8 @@ export const NoteImage = Node.create({
   addAttributes() {
     return {
       asset: { default: "" },
+      /** The generation this picture is waiting on, while it has no file. */
+      job: { default: "" },
       alt: { default: "" },
       width: {
         default: null,
@@ -49,6 +51,7 @@ export const NoteImage = Node.create({
         tag: "figure[data-note-image]",
         getAttrs: (element) => ({
           asset: element.getAttribute("data-note-image") ?? "",
+          job: element.getAttribute("data-note-job") ?? "",
           alt: element.querySelector("img")?.getAttribute("alt") ?? "",
         }),
       },
@@ -60,6 +63,7 @@ export const NoteImage = Node.create({
       "figure",
       {
         "data-note-image": node.attrs.asset,
+        ...(node.attrs.job ? { "data-note-job": node.attrs.job } : {}),
         ...(width === null ? {} : { "data-width": String(width) }),
       },
       ["img", { alt: node.attrs.alt }],

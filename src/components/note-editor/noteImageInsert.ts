@@ -41,6 +41,30 @@ export const NOTE_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 export type NoteMediaHost = {
   onError: (message: string) => void;
   openGallery: (pos: number) => void;
+  /** The note this editor shows, for the pictures made for it. */
+  noteId?: string;
+  /** Open the window that makes a picture for the note (ADR-0177). */
+  openIllustrate?: (request: IllustrateRequest) => void;
+};
+
+/**
+ * What the person asked a picture for. `prompt` opens on an empty field,
+ * `passage` on a prompt written from the passage, `replace` beside a picture
+ * already in the note, `again` on a waiting picture whose render failed.
+ */
+export type IllustrateRequest = {
+  kind: "prompt" | "passage" | "replace" | "again";
+  /** Where the picture goes, for `prompt` and `passage`. */
+  pos: number;
+  passage?: string;
+  /** What the field opens with. */
+  prompt?: string;
+  /** The file of the picture a replacement would take the place of. */
+  replace?: string;
+  /** The waiting picture that names the new job instead of a new one. */
+  swapJob?: string;
+  model?: string;
+  aspectRatio?: string;
 };
 
 const hosts = new WeakMap<Editor, NoteMediaHost>();
@@ -251,6 +275,101 @@ export function insertImageFromFile(editor: Editor, pos?: number) {
 /** A copy of a gallery picture, named by its file. */
 export function insertImageFromGallery(editor: Editor, fileName: string, pos?: number) {
   return insertNoteImage(editor, () => importNoteAssetFromGallery(fileName), pos);
+}
+
+/* ---- Pictures made for the note (ADR-0177) ---------------------------- */
+
+/** The note an editor shows, once its host has said. */
+export function noteIdOf(editor: Editor): string | undefined {
+  return hosts.get(editor)?.noteId;
+}
+
+/** Marks a transaction that placed, landed, re-pointed or removed a picture
+ * made for the note: the host writes the note at once when it is not being
+ * typed in, because the wait has to be in the file to survive. */
+export const ILLUSTRATION_META = "noteIllustration";
+
+/** Ask the host to open the window that makes a picture. */
+export function requestIllustration(editor: Editor, request: IllustrateRequest) {
+  hosts.get(editor)?.openIllustrate?.(request);
+}
+
+/** The selection's text, or the line the caret is on, and where a picture of
+ * it goes: after the passage, never inside it. */
+export function passageAtSelection(editor: Editor): { passage: string; pos: number } {
+  const { from, to, $from } = editor.state.selection;
+  const passage =
+    from === to
+      ? $from.parent.textContent
+      : editor.state.doc.textBetween(from, to, "\n", " ").trim();
+  return { passage, pos: to };
+}
+
+/** A waiting picture where the person asked for one; undo takes it away. */
+export function insertPendingImage(editor: Editor, pos: number, job: string) {
+  if (editor.isDestroyed) return false;
+  const at = holdPosition(editor.state, Math.min(Math.max(pos, 0), editor.state.doc.content.size));
+  const node = editor.schema.nodes.noteImage.create({ asset: "", job, alt: "", width: null });
+  const tr = placeImage(editor.state, at, node);
+  if (!tr) return false;
+  editor.view.dispatch(tr.scrollIntoView().setMeta(ILLUSTRATION_META, true));
+  return true;
+}
+
+/** Every picture waiting on `job`, with `attrs` applied, kept out of undo:
+ * the picture arriving is not something the person did. */
+function rewritePending(editor: Editor, job: string, attrs: Record<string, unknown>) {
+  if (editor.isDestroyed || !job) return 0;
+  const tr = editor.state.tr;
+  let count = 0;
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name !== "noteImage" || node.attrs.job !== job) return;
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...attrs });
+    count += 1;
+  });
+  if (count) {
+    editor.view.dispatch(tr.setMeta("addToHistory", false).setMeta(ILLUSTRATION_META, true));
+  }
+  return count;
+}
+
+/** The render landed: its file takes the place of the wait. */
+export function landPendingImages(editor: Editor, job: string, asset: string) {
+  return rewritePending(editor, job, { asset, job: "" });
+}
+
+/** Asked again: the wait now names the new job. */
+export function swapPendingJob(editor: Editor, from: string, to: string) {
+  return rewritePending(editor, from, { job: to });
+}
+
+/** The person chose the offered picture: one step of undo, written at once
+ * (the press was on the offer, not in the text, so no blur will write it). */
+export function acceptReplacement(editor: Editor, pos: number | undefined, asset: string) {
+  if (editor.isDestroyed || pos === undefined) return false;
+  const node = editor.state.doc.nodeAt(pos);
+  if (node?.type.name !== "noteImage") return false;
+  editor.view.dispatch(
+    editor.state.tr
+      .setNodeMarkup(pos, undefined, { ...node.attrs, asset, job: "" })
+      .setMeta(ILLUSTRATION_META, true),
+  );
+  return true;
+}
+
+/** Removed by the person, from the failure's own button. */
+export function removePendingImages(editor: Editor, job: string) {
+  if (editor.isDestroyed || !job) return 0;
+  const tr = editor.state.tr;
+  const found: { pos: number; size: number }[] = [];
+  tr.doc.descendants((node, pos) => {
+    if (node.type.name === "noteImage" && node.attrs.job === job) {
+      found.push({ pos, size: node.nodeSize });
+    }
+  });
+  for (const { pos, size } of found.reverse()) tr.delete(pos, pos + size);
+  if (found.length) editor.view.dispatch(tr.setMeta(ILLUSTRATION_META, true));
+  return found.length;
 }
 
 /** Ask the host to open the gallery for the spot at `pos`. */

@@ -408,3 +408,10 @@
   color: var(--destructive);
   font-size: var(--fs-xs);
 }
+
+/* Between the rewrites and what is not one: a picture of the passage. */
+.rewrite-menu-divider {
+  height: 1px;
+  margin: var(--sp-1) var(--sp-2);
+  background: var(--border);
+}
