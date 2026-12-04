@@ -169,6 +169,12 @@ pub struct Controlled {
 #[allow(async_fn_in_trait)]
 pub trait Effects: Sync {
     fn price(&self, model: &str) -> Option<Price>;
+    /// What the operator declares of a model's privacy now. The default
+    /// declares nothing, so a confidential team asks no seat of an effect
+    /// that did not say (it fails closed).
+    fn privacy(&self, _model: &str) -> Option<String> {
+        None
+    }
     /// Asks the window to make a turn: `Ok` once it is handed over.
     fn emit(&self, turn: &TurnRequest) -> Result<(), String>;
     /// The tree before the builder's code, taken for this card.
@@ -1115,6 +1121,16 @@ async fn seats<E: Effects>(
     if models.is_empty() {
         return Flow::Stop("The roster has no verdict seat.".into());
     }
+    // A confidential team's seats are all private or none is asked, and
+    // nothing is reserved for a question that would not be sent.
+    let private_only = row.composition == roles::CONFIDENTIAL;
+    if private_only {
+        for model in &models {
+            if !roles::declared_private(fx.privacy(model).as_deref()) {
+                return Flow::Stop(verdict::not_private_sentence(model));
+            }
+        }
+    }
     let mut prices = Vec::with_capacity(models.len());
     for model in &models {
         let Some(price) = fx.price(model) else {
@@ -1140,10 +1156,11 @@ async fn seats<E: Effects>(
             failing: String::new(),
             report: Value::Null,
         });
-    let case = match fx.case(work, &controlled).await {
+    let mut case = match fx.case(work, &controlled).await {
         Ok(case) => case,
         Err(why) => return Flow::Stop(format!("The evidence could not be gathered: {why}")),
     };
+    case.private_only = private_only;
     let estimates = verdict::estimates(&prices, case.chars());
     let wanted = verdict::reservation(&estimates);
     let line = match ledger::intend(

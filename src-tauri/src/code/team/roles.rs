@@ -37,6 +37,10 @@
 //!   the check author are never on the builder's family, the objection
 //!   never on the check author's.
 //!
+//!   And in the `confidential` composition, a candidate the frozen table of
+//!   the operator's declarations ([`PRIVACY_TABLE`]) knows as not private:
+//!   a fallback never lowers the confidentiality (audit of 2026-12-04, M1).
+//!
 //! A family shared between seats that no constraint forbids is allowed and
 //! reported ([`Roster::reused_families`]), as `council::seats` does.
 
@@ -55,6 +59,103 @@ pub const SHIPPED: &str = include_str!("roles.json");
 pub const MAX_MODEL_CHARS: usize = 256;
 /// The longest prompt block a role may carry.
 pub const MAX_PROMPT_CHARS: usize = 4000;
+
+/// The composition that never runs on a model the operator does not declare
+/// private.
+pub const CONFIDENTIAL: &str = "confidential";
+
+/// What the operator declared of every text model on 2026-12-04 (its public
+/// catalog: `privacy`, and whether the model is `optimizedForCode`). It is
+/// the closest list of what a candidate of the shipped file is: the file is
+/// refused when [`CONFIDENTIAL`] names a candidate this table knows as not
+/// private, and a test holds every candidate of the file to it.
+pub const PRIVACY_TABLE: &str = include_str!("privacy.json");
+
+/// Whether what the operator declares of a model is private: `e2ee` or
+/// `private`, nothing else and nothing unknown.
+#[must_use]
+pub fn declared_private(privacy: Option<&str>) -> bool {
+    matches!(privacy, Some("e2ee" | "private"))
+}
+
+/// What the operator serves now: each text model's id and what it declares
+/// of its privacy. Empty when the catalog could not be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Catalog {
+    served: BTreeMap<String, Option<String>>,
+}
+
+impl Catalog {
+    #[must_use]
+    pub fn new(models: impl IntoIterator<Item = (String, Option<String>)>) -> Self {
+        Self {
+            served: models.into_iter().collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.served.is_empty()
+    }
+
+    #[must_use]
+    pub fn serves(&self, model: &str) -> bool {
+        self.served.contains_key(model)
+    }
+
+    /// Whether the operator declares `model` private. A model it does not
+    /// serve, or declares nothing of, is not.
+    #[must_use]
+    pub fn is_private(&self, model: &str) -> bool {
+        declared_private(self.served.get(model).and_then(Option::as_deref))
+    }
+
+    /// What the operator declares of `model`.
+    #[must_use]
+    pub fn privacy_of(&self, model: &str) -> Option<&str> {
+        self.served.get(model).and_then(Option::as_deref)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivacyEntry {
+    privacy: String,
+    code: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivacyFile {
+    version: u32,
+    #[serde(rename = "checkedAt")]
+    _checked_at: String,
+    #[serde(rename = "source")]
+    _source: String,
+    models: BTreeMap<String, PrivacyEntry>,
+}
+
+static PRIVACY: LazyLock<BTreeMap<String, PrivacyEntry>> = LazyLock::new(|| {
+    serde_json::from_str::<PrivacyFile>(PRIVACY_TABLE)
+        .ok()
+        .filter(|file| file.version == 1)
+        .map(|file| file.models)
+        .unwrap_or_default()
+});
+
+/// What the frozen table says the operator declares of `model`; `None` for a
+/// model the table does not know.
+#[must_use]
+pub fn tabled_privacy(model: &str) -> Option<&'static str> {
+    PRIVACY.get(model).map(|entry| entry.privacy.as_str())
+}
+
+/// Whether the frozen table says `model` is optimized for code; `None` for a
+/// model it does not know.
+#[must_use]
+pub fn tabled_for_code(model: &str) -> Option<bool> {
+    PRIVACY.get(model).map(|entry| entry.code)
+}
 
 /// The roles, a closed list.
 pub const ROLE_IDS: &[&str] = &["lead", "builder", "check_author", "objection", "verdict"];
@@ -275,8 +376,9 @@ impl Roles {
         &self,
         composition: &str,
         pins: &BTreeMap<String, String>,
-        catalog: &[String],
+        catalog: &Catalog,
     ) -> Result<Roster, AppError> {
+        let confidential = composition == CONFIDENTIAL;
         let Some(found) = self.composition(composition) else {
             return Err(AppError::new(
                 "code_team_composition_unknown",
@@ -338,11 +440,15 @@ impl Roles {
                     // served it stays, and a pin that shares its family is
                     // refused below, as it always was. A fallback that would
                     // share a forbidden family is skipped.
+                    // In the confidential composition a candidate the operator
+                    // does not declare private is passed over, the first one
+                    // included: a fallback never lowers the confidentiality.
                     let chosen = std::iter::once(first)
                         .chain(later)
                         .enumerate()
                         .find(|(position, model)| {
-                            catalog.iter().any(|id| id == *model)
+                            catalog.serves(model)
+                                && (!confidential || catalog.is_private(model))
                                 && (*position == 0 || !self.clashes(role, model, &models, &pinned))
                         })
                         .map(|(_, model)| model.clone());
@@ -365,19 +471,77 @@ impl Roles {
         check_composition(self, &candidate)?;
         if !catalog.is_empty() {
             for (role, seats) in &candidate.models {
-                for model in seats {
-                    if !catalog.iter().any(|id| id == model) {
-                        let mut error = AppError::new(
-                            "code_team_model_unavailable",
-                            "This seat's model is not in the catalog any more.",
-                        );
-                        error.details = Some(serde_json::json!({"role": role, "model": model}));
+                for (index, model) in seats.iter().enumerate() {
+                    // A seat whose served candidates are none private says so,
+                    // even when its first candidate is not served at all.
+                    let only_not_private = || {
+                        found
+                            .models
+                            .get(role)
+                            .and_then(|firsts| firsts.get(index))
+                            .into_iter()
+                            .chain(
+                                found
+                                    .fallbacks
+                                    .get(role)
+                                    .and_then(|lists| lists.get(index))
+                                    .into_iter()
+                                    .flatten(),
+                            )
+                            .any(|name| catalog.serves(name) && !catalog.is_private(name))
+                    };
+                    let reason = if !catalog.serves(model) {
+                        if confidential
+                            && !pinned.contains(&(role.clone(), index))
+                            && only_not_private()
+                        {
+                            Some("not_private")
+                        } else {
+                            Some("not_served")
+                        }
+                    } else if confidential && !catalog.is_private(model) {
+                        Some("not_private")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
+                        let mut error = if reason == "not_private" {
+                            AppError::new(
+                                "code_team_model_unavailable",
+                                "No model the operator declares private is served for this seat, and this team is confidential.",
+                            )
+                        } else {
+                            AppError::new(
+                                "code_team_model_unavailable",
+                                "This seat's model is not in the catalog any more.",
+                            )
+                        };
+                        error.details = Some(serde_json::json!({
+                            "role": role,
+                            "model": model,
+                            "reason": reason,
+                        }));
                         return Err(error);
                     }
                 }
             }
         }
-        Ok(Roster::of(candidate))
+        let mut roster = Roster::of(candidate);
+        // A seat that runs a fallback says which model it stands in for.
+        for seat in &mut roster.seats {
+            let Some((role, index)) = parse_slot(&seat.slot) else {
+                continue;
+            };
+            if pinned.contains(&(role.to_string(), index)) {
+                continue;
+            }
+            if let Some(first) = found.models.get(role).and_then(|seats| seats.get(index)) {
+                if *first != seat.model {
+                    seat.planned = Some(first.clone());
+                }
+            }
+        }
+        Ok(roster)
     }
 }
 
@@ -403,6 +567,13 @@ pub struct Seat {
     pub role: String,
     pub model: String,
     pub family: String,
+    /// The model the shipped file seats first, when this seat runs another
+    /// one because the operator no longer serves (or no longer declares
+    /// private) the first: the surface says it, with both names (audit of
+    /// 2026-12-04, B5). `None` for a seat on its first candidate, and for a
+    /// pinned one, which is never replaced.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned: Option<String>,
 }
 
 impl Roster {
@@ -418,6 +589,7 @@ impl Roster {
                     role: (*role).to_string(),
                     model: model.clone(),
                     family: family_of(model).unwrap_or(UNKNOWN_FAMILY).to_string(),
+                    planned: None,
                 });
             }
         }
@@ -449,6 +621,7 @@ impl Roster {
                 role: role.clone(),
                 model: model.clone(),
                 family: family_of(model).unwrap_or(UNKNOWN_FAMILY).to_string(),
+                planned: None,
             })
             .collect();
         Self {
@@ -616,6 +789,34 @@ pub fn validate(roles: &Roles) -> Result<(), AppError> {
     }
     for composition in &roles.compositions {
         check_composition(roles, composition)?;
+        check_confidentiality(composition)?;
+    }
+    Ok(())
+}
+
+/// The confidential composition never names, first candidate or fallback, a
+/// model the frozen table knows the operator does not declare private. A
+/// model the table does not know passes here: the run holds it to the live
+/// catalog (the roster, the executor and the verdict seats).
+fn check_confidentiality(composition: &Composition) -> Result<(), AppError> {
+    if composition.id != CONFIDENTIAL {
+        return Ok(());
+    }
+    for role in ROLE_IDS {
+        for model in composition.candidates_of(role) {
+            if tabled_privacy(model).is_some_and(|privacy| !declared_private(Some(privacy))) {
+                let mut error = AppError::new(
+                    "code_team_roles_invalid",
+                    "The confidential team names a model the operator does not declare private: no fallback may lower the confidentiality.",
+                );
+                error.details = Some(serde_json::json!({
+                    "composition": composition.id,
+                    "seat": role,
+                    "model": model,
+                }));
+                return Err(error);
+            }
+        }
     }
     Ok(())
 }

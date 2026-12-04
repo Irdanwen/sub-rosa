@@ -166,7 +166,14 @@ export type TeamPreview = {
   cards: number;
 };
 
-export type TeamRosterSeat = { slot: string; role: string; model: string; family: string };
+export type TeamRosterSeat = {
+  slot: string;
+  role: string;
+  model: string;
+  family: string;
+  /** The model the team ships this seat on, when the seat runs another one. */
+  planned?: string;
+};
 export type TeamRoster = {
   composition: string;
   seats: TeamRosterSeat[];

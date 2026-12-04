@@ -15,7 +15,11 @@ fn unique(name: &str) -> String {
 fn roster(composition: &str) -> Roster {
     roles()
         .unwrap()
-        .roster(composition, &BTreeMap::new(), &[])
+        .roster(
+            composition,
+            &BTreeMap::new(),
+            &crate::code::team::roles::Catalog::default(),
+        )
         .unwrap()
 }
 

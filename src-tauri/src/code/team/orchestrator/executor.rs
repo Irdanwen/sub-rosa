@@ -141,10 +141,9 @@ fn held(policy: &Policy<'_>, turn: &TurnRequest) -> Result<(), String> {
             turn.model, turn.role
         ));
     }
-    if policy.composition == "confidential"
-        && !matches!(
+    if policy.composition == crate::code::team::roles::CONFIDENTIAL
+        && !crate::code::team::roles::declared_private(
             (policy.privacy)(crate::code::guard::priced_model(&turn.model)).as_deref(),
-            Some("e2ee" | "private")
         )
     {
         return Err(format!(

@@ -45,6 +45,10 @@ pub struct Judged {
 pub struct Case {
     pub system: String,
     pub user: String,
+    /// The team is confidential: a seat is asked only if the operator
+    /// declares its model private (set by the loop, which knows the
+    /// composition).
+    pub private_only: bool,
 }
 
 impl Case {
@@ -52,6 +56,31 @@ impl Case {
     pub fn chars(&self) -> usize {
         self.system.len() + self.user.len()
     }
+}
+
+/// The sentence a confidential team's seat is refused with when the operator
+/// does not declare its model private.
+#[must_use]
+pub fn not_private_sentence(model: &str) -> String {
+    format!("{model} is not declared private by the operator, and this team is confidential.")
+}
+
+/// Whether `model` may be asked `case`: any model, unless the team is
+/// confidential, then only one the operator declares private. Asked before
+/// each call, never once for all.
+///
+/// # Errors
+///
+/// The sentence of the refusal.
+pub fn held_private(
+    case: &Case,
+    model: &str,
+    privacy: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<(), String> {
+    if case.private_only && !crate::code::team::roles::declared_private(privacy(model).as_deref()) {
+        return Err(not_private_sentence(model));
+    }
+    Ok(())
 }
 
 /// The most each seat may cost for this call, at its own price.

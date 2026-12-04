@@ -55,6 +55,8 @@ mod tests_pass2;
 #[cfg(test)]
 mod tests_pass3;
 #[cfg(test)]
+mod tests_pass4;
+#[cfg(test)]
 mod tests_support;
 
 use serde::Serialize;

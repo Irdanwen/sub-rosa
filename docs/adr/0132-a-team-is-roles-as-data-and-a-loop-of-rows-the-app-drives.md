@@ -805,3 +805,70 @@ team started until the person pinned models themselves.
   `pnpm website:models`, which needs a Carpe Diem key. The two withdrawn ids
   stay in the family table, so an old pin still reads as what it was. The tests
   that cited them as the shipped models now cite `kimi-k3`.
+
+## Addendum 2026-12-04: a fallback never lowers the confidentiality (C7.7 pass 4)
+
+The audit of pass 3 scored 9.0 and found one medium defect, latent with today's
+catalog: nothing guaranteed that the confidential composition could not fall back
+on a model the operator does not declare private. `Roles::parse` accepted a
+`claude-opus-5` (anonymized) fallback, `roster` knew no privacy, and only the
+session seats (lead, builder, check author) were held to it at each turn
+(`executor::held`). The seats of the verdict were asked with no barrier.
+
+- **`roster` receives the privacy of every served model** (`roles::Catalog`: the
+  id and what the operator declares, read from the same call that gives the
+  ids). In the `confidential` composition a candidate that is not declared
+  `private` or `e2ee` is passed over, the first one included, and the next
+  candidate is tried. A candidate is private only if the operator says so:
+  a model with no declaration is not. Where no candidate is served and private
+  the seat is `code_team_model_unavailable`, and its details say why: `reason`
+  is `not_private` when a candidate is served but none is private, `not_served`
+  when none is served. A pin is held to the same rule in this composition (a pin
+  on a model that is not private is refused when it is saved, where the turn
+  would have refused it later). An unreadable catalog (empty) stays what it was:
+  no seat is judged, and the barriers of the run below hold.
+- **The file is held to it.** `PRIVACY_TABLE` (`privacy.json`) freezes what the
+  operator declared of every text model on 2026-12-04 (privacy and whether the
+  model is optimized for code). `Roles::parse` refuses a file whose confidential
+  composition names, first candidate or fallback, a model that table knows as
+  not private (`code_team_roles_invalid`, with the seat and the model). A model
+  the table does not know passes the file and is held by the live catalog: the
+  table can only be older than the catalog, never stricter. A test holds every
+  candidate of the shipped file to the table: all private, all known.
+- **The seats of the verdict have the barrier of the session seats.** Before
+  anything is reserved, `drive::seats` stops the loop (`Flow::Stop`) if one seat
+  of a confidential team is not declared private by the effects
+  (`Effects::privacy`, whose default declares nothing: an effect that says
+  nothing is held closed). The case the seats are sent carries `private_only`,
+  and the app's `judge` asks `verdict::held_private` BEFORE EACH CALL, so a model
+  that lost its declaration between the reservation and the call is not asked. The
+  objection seat is not asked by the loop today (C7.3, pass 5): when it is, it
+  goes through the same function.
+- **The surface says a seat was replaced (B5).** A `Seat` of the roster carries
+  `planned`, the model the shipped file seats first, when the seat runs a
+  fallback; never for a pinned seat. The start of a team shows it in the six
+  languages: "<model> takes this seat: <planned> is not served any more."
+- **Why the order of the checks of `power` changed (B6).** A seat's candidates
+  are tried in order, and the check author is the seat that writes the tests
+  every other seat is judged by. Its first candidate, `openai-gpt-53-codex`
+  (anonymized, optimized for code), fell back on `openai-gpt-55` then
+  `openai-gpt-54`, which the operator does not mark as optimized for code. At
+  equal privacy a model made for code now comes first: `qwen-3-8-max`
+  (anonymized, optimized for code, 1.38 / 4.13 dollars per million tokens, the
+  cheapest of the three), then the two generalists. It keeps the constraints:
+  not the builder's family (kimi), not the objection's (claude). A test holds
+  the order: no model optimized for code comes after a generalist in that list.
+- **Low defects.** B1: the audit's tests that kill A4, A6 and A8 (the last verdict
+  seat's fallback, `any` read as `all` when the pin is on one seat, a list of
+  fallbacks longer than the seats) and the shapes of a verbatim path (`V1`) are in
+  the suite; the last one is pure, so the PC runs it. B2: past ten ignored
+  files the sentence says "and N more". B3: `Sent::Dirty` names every flagged
+  path the merge touches (`ls-files -v`: a lower-case tag is `assume-unchanged`,
+  `S` is `skip-worktree`), with the ones git quotes, and never a flagged file the
+  task does not touch. B4: the help of `--model` and its refusal give `kimi-k3`,
+  which the operator serves, and a test reads the example against the table.
+- **Not done, said.** `privacy.json` is a copy of the public catalog of one day:
+  it is not regenerated by a script (the website's snapshot is, and needs a key),
+  and a model added since is "unknown" to the file check. The objection seat has no
+  call to hold. A pin that was saved before this change on a model that is not
+  private is refused at the next roster, not erased.

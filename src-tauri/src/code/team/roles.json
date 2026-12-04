@@ -184,6 +184,7 @@
         ],
         "check_author": [
           [
+            "qwen-3-8-max",
             "openai-gpt-55",
             "openai-gpt-54"
           ]

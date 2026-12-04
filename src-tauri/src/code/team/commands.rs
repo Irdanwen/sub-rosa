@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager};
 use super::cards::{self, Author, Card, LogEntry, LogKind};
 use super::orchestrator;
 use super::pins::{self, SETTINGS_FILE};
-use super::roles::{Roles, Roster};
+use super::roles::{Catalog, Roles, Roster};
 use crate::domain::types::AppError;
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, AppError> {
@@ -25,11 +25,12 @@ pub fn code_team_roles() -> Result<Roles, AppError> {
     super::guard::roles().cloned()
 }
 
-/// The text models the operator serves now; empty when that cannot be read.
-async fn catalog() -> Vec<String> {
+/// The text models the operator serves now, with what it declares of their
+/// privacy; empty when that cannot be read.
+async fn catalog() -> Catalog {
     crate::june_api::list_models("text")
         .await
-        .map(|models| models.into_iter().map(|model| model.id).collect())
+        .map(|models| Catalog::new(models.into_iter().map(|model| (model.id, model.privacy))))
         .unwrap_or_default()
 }
 

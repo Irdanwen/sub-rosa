@@ -162,6 +162,8 @@ mod pass4_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
+mod private_tests;
+#[cfg(test)]
 mod race_tests;
 #[cfg(test)]
 mod reader_tests;

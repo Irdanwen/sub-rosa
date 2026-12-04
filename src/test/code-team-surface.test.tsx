@@ -24,11 +24,20 @@ import { registerTeamTurnExecutor, resetTeamTurns, teamTurnState } from "../lib/
 
 type Lab = ReturnType<typeof installLabBridge>;
 let lab: Lab;
-const state: { view: TeamView | null; quote?: typeof LAB_QUOTE } = { view: null };
+const state: {
+  view: TeamView | null;
+  quote?: typeof LAB_QUOTE;
+  planned?: Record<string, string>;
+} = { view: null };
 
-function mount(scenario: TeamScenario | null, quote?: typeof LAB_QUOTE) {
+function mount(
+  scenario: TeamScenario | null,
+  quote?: typeof LAB_QUOTE,
+  planned?: Record<string, string>,
+) {
   state.view = scenario ? labTeamView(scenario) : null;
   state.quote = quote;
+  state.planned = planned;
   lab = installLabBridge(teamHandlers(state));
   return render(<TeamSurface mandateId={TEAM_MANDATE} />);
 }
@@ -188,6 +197,22 @@ describe("the pilot", () => {
 });
 
 describe("the start", () => {
+  it("says which seat runs another model than the one the team ships, with both names", async () => {
+    mount(null, undefined, { builder_1: "kimi-k3-1-pro" });
+    const note = await screen.findByRole("note");
+    expect(note.textContent).toBe(
+      "kimi-k2-7-code takes this seat: kimi-k3-1-pro is not served any more.",
+    );
+    expect(screen.getAllByRole("note")).toHaveLength(1);
+  });
+
+  it("says nothing of a seat that runs the model the team ships", async () => {
+    mount(null);
+    await screen.findByRole("button", { name: "Start the team" });
+    await screen.findByText(/Estimate:/);
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
   it("shows the quote by role before it offers the start, and starts nothing alone", async () => {
     mount(null);
     const start = await screen.findByRole("button", { name: "Start the team" });

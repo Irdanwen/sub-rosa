@@ -40,6 +40,10 @@ pub struct AppEffects {
     /// so instead of guessing.
     app: Option<AppHandle>,
     prices: Arc<HashMap<String, Price>>,
+    /// What the operator declares of each text model's privacy, read when
+    /// the effects were made. Empty when it could not be read: nothing is
+    /// then private, and a confidential team asks no seat.
+    privacy: Arc<HashMap<String, Option<String>>>,
 }
 
 impl AppEffects {
@@ -49,6 +53,7 @@ impl AppEffects {
         Self {
             app: Some(app),
             prices: Arc::new(HashMap::new()),
+            privacy: Arc::new(HashMap::new()),
         }
     }
 
@@ -59,6 +64,7 @@ impl AppEffects {
         Self {
             app: None,
             prices: Arc::new(HashMap::new()),
+            privacy: Arc::new(HashMap::new()),
         }
     }
 
@@ -78,9 +84,14 @@ impl AppEffects {
             .into_iter()
             .map(|row| (row.model, (row.input_usd_per_mtok, row.output_usd_per_mtok)))
             .collect();
+        let privacy = crate::june_api::list_models("text")
+            .await
+            .map(|models| models.into_iter().map(|m| (m.id, m.privacy)).collect())
+            .unwrap_or_default();
         Self {
             app: Some(app),
             prices: Arc::new(prices),
+            privacy: Arc::new(privacy),
         }
     }
 
@@ -122,6 +133,13 @@ impl Effects for AppEffects {
         self.prices
             .get(crate::code::guard::priced_model(model))
             .copied()
+    }
+
+    fn privacy(&self, model: &str) -> Option<String> {
+        self.privacy
+            .get(crate::code::guard::priced_model(model))
+            .cloned()
+            .flatten()
     }
 
     fn emit(&self, turn: &TurnRequest) -> Result<(), String> {
@@ -343,6 +361,7 @@ impl Effects for AppEffects {
                 evidence.kind,
                 evidence.text
             ),
+            private_only: false,
         })
     }
 
@@ -356,6 +375,15 @@ impl Effects for AppEffects {
         ];
         let mut why = String::new();
         for (seat, model) in seats.iter_mut().zip(models) {
+            // Before every call: a confidential team never sends a seat's
+            // question to a model the operator does not declare private,
+            // whatever the roster said (audit of 2026-12-04, M1).
+            if let Err(sentence) = super::verdict::held_private(case, model, &|m| self.privacy(m)) {
+                if why.is_empty() {
+                    why = sentence;
+                }
+                break;
+            }
             let (said, calls) = crate::council::deliberate::completion_counted(
                 model,
                 &case.system,

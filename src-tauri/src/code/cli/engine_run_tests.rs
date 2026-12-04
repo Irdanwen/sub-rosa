@@ -129,7 +129,11 @@ async fn an_engines_call_from_a_team_session_is_refused() {
     };
     let roster = crate::code::team::guard::roles()
         .unwrap()
-        .roster("power", &Default::default(), &[])
+        .roster(
+            "power",
+            &Default::default(),
+            &crate::code::team::roles::Catalog::default(),
+        )
         .unwrap();
     let unique = |name: &str| format!("{name}-{}", uuid::Uuid::new_v4().simple());
     for role in ["builder", "lead"] {

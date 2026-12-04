@@ -66,7 +66,11 @@ pub async fn mandate_with_cards(pool: &SqlitePool, id: &str, kinds: &[&str]) {
 pub fn seats() -> Vec<SeatRow> {
     let roster = crate::code::team::guard::roles()
         .unwrap()
-        .roster("power", &Default::default(), &[])
+        .roster(
+            "power",
+            &Default::default(),
+            &crate::code::team::roles::Catalog::default(),
+        )
         .unwrap();
     roster
         .seats
@@ -127,6 +131,11 @@ pub struct Script {
     pub judge_calls: Mutex<usize>,
     /// Prices that are not the table's, by model.
     pub dear: Mutex<Vec<(String, Price)>>,
+    /// What the operator declares of each model's privacy (nothing, when a
+    /// model is not here).
+    pub declared: Mutex<std::collections::HashMap<String, String>>,
+    /// Whether each case the seats were asked was a confidential team's.
+    pub private_cases: Mutex<Vec<bool>>,
 }
 
 impl Script {
@@ -140,6 +149,10 @@ impl Script {
 }
 
 impl Effects for Script {
+    fn privacy(&self, model: &str) -> Option<String> {
+        self.declared.lock().unwrap().get(model).cloned()
+    }
+
     fn price(&self, model: &str) -> Option<Price> {
         if self.unpriced.lock().unwrap().iter().any(|m| m == model) {
             return None;
@@ -214,11 +227,13 @@ impl Effects for Script {
         Ok(Case {
             system: "You judge.".into(),
             user: format!("Evidence: {}", "e".repeat(extra)),
+            private_only: false,
         })
     }
 
-    async fn judge(&self, models: &[String], _case: &Case) -> Judged {
+    async fn judge(&self, models: &[String], case: &Case) -> Judged {
         *self.judge_calls.lock().unwrap() += 1;
+        self.private_cases.lock().unwrap().push(case.private_only);
         self.judge_models.lock().unwrap().push(models.to_vec());
         let held = self
             .judged

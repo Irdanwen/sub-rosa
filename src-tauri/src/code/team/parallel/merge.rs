@@ -500,6 +500,21 @@ fn prepare(
     }))
 }
 
+/// The paths the person's index flags `assume-unchanged` or `skip-worktree`
+/// (`ls-files -v`: a lower-case tag, or `S`), which the status never lists.
+/// Empty when git cannot say.
+fn flagged_paths(repo: &Repo) -> Vec<String> {
+    let Ok(out) = repo.run_raw(&["ls-files", "-v", "-z", "--full-name"], None, false, &[]) else {
+        return Vec::new();
+    };
+    out.stdout
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.len() > 2 && entry[1] == b' ')
+        .filter(|entry| entry[0].is_ascii_lowercase() || entry[0] == b'S')
+        .map(|entry| String::from_utf8_lossy(&entry[2..]).into_owned())
+        .collect()
+}
+
 /// The person's tree and branch, moved from `head` to the merge. A path the
 /// person changed meanwhile is refused by `read-tree` itself, before it
 /// writes; a branch they moved meanwhile makes the compare-and-set of the
@@ -515,20 +530,28 @@ fn apply(data: &Path, root: &str, main_ref: &str, p: &Prepared) -> Result<Option
     if !read.status.success() {
         // Git said which entry it will not write over, in its own words (a
         // file the person's index flags hide from the status, such as
-        // `assume-unchanged` or `skip-worktree`). The sentence names the
-        // paths, never git's text (audit of C7.7, pass 2, B2): the ones git
-        // quotes that the merge touches, else every path the merge touches.
+        // `assume-unchanged` or `skip-worktree`), and it says the first of
+        // them. The sentence names the paths, never git's text (audit of
+        // C7.7, pass 2, B2), and names EVERY flagged path the merge touches,
+        // so the person is not told one file at a time (pass 3, B3): the
+        // ones git quotes, the ones the index flags, else every path the
+        // merge touches.
         let said = String::from_utf8_lossy(&read.stderr).into_owned();
-        let named: Vec<String> = p
+        let mut named: BTreeSet<String> = p
             .names
             .iter()
             .filter(|name| said.contains(&format!("'{name}'")))
             .cloned()
             .collect();
-        let names = if named.is_empty() {
+        named.extend(
+            flagged_paths(&repo)
+                .into_iter()
+                .filter(|name| p.names.contains(name)),
+        );
+        let names: Vec<String> = if named.is_empty() {
             p.names.iter().cloned().collect()
         } else {
-            named
+            named.into_iter().collect()
         };
         return Ok(Some(Sent::Dirty(names)));
     }
