@@ -6473,6 +6473,7 @@
   "Your ad": "Seu anúncio",
   "Your answer": "Sua resposta",
   "Your apps": "Seus apps",
+  "Your assistant's tools cannot run because files they need are missing. Reinstall Sub Rosa, then open it again.": "As ferramentas do seu assistente não podem funcionar porque faltam arquivos de que elas precisam. Reinstale o Sub Rosa e abra-o de novo.",
   "Your balance is too low to continue.": "Seu saldo está baixo demais para continuar.",
   "Your balance is too low. {action} to continue.": "Seu saldo está baixo demais. Para continuar: {action}.",
   "Your balance ran out. Your recording is saved locally, so {action} and retry.": "Seu saldo acabou. Sua gravação está salva neste dispositivo, então você pode {action} e tentar de novo.",
