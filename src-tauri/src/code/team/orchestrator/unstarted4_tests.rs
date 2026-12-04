@@ -629,3 +629,13 @@ async fn a_new_claim_clears_what_an_earlier_one_handed_back() {
 fn a_few_tries_is_three() {
     assert_eq!(causes::MAX_REFUSED_TRIES, 3);
 }
+
+/// A run that hung until its deadline keeps the prudent reading, counted,
+/// even when nothing was sent.
+#[test]
+fn a_run_that_hung_until_its_deadline_is_not_read_as_one_that_did_not_start() {
+    let out = read(&failed_start_lines());
+    assert!(super::executor::is_not_started(&out, 0, false));
+    assert!(!super::executor::is_not_started(&out, 0, true));
+    assert!(!super::executor::is_not_started(&out, 1, false));
+}

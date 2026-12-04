@@ -380,6 +380,14 @@ pub(super) fn never_reached_the_model(out: &Outcome, forwarded: u64) -> bool {
         && out.output_tokens.is_none()
 }
 
+/// Whether the run is read as a turn that never started: it never reached the
+/// model, and it did not hang until the deadline (a turn that ran past its
+/// deadline keeps the prudent reading, counted).
+#[must_use]
+pub(super) fn is_not_started(out: &Outcome, forwarded: u64, past_deadline: bool) -> bool {
+    !past_deadline && never_reached_the_model(out, forwarded)
+}
+
 /// The outcome of a run that failed before any completion: the same as a
 /// turn refused before the call, with the reason the run gave.
 pub(super) fn not_started_run(out: Outcome) -> Outcome {
@@ -452,7 +460,7 @@ impl Operator for AppOperator {
             Err(why) => return not_started(why),
         };
         let mut out = read(&run.lines);
-        if !past_deadline && never_reached_the_model(&out, run.forwarded) {
+        if is_not_started(&out, run.forwarded, past_deadline) {
             return not_started_run(out);
         }
         if past_deadline {
