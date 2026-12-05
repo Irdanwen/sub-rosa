@@ -6,7 +6,6 @@ import { IconBubbleSparkle } from "central-icons/IconBubbleSparkle";
 import { IconBulletList } from "central-icons/IconBulletList";
 import { IconChainLink1 } from "central-icons/IconChainLink1";
 import { IconChecklist } from "central-icons/IconChecklist";
-import { IconCircleInfo } from "central-icons/IconCircleInfo";
 import { IconCode } from "central-icons/IconCode";
 import { IconH1 } from "central-icons/IconH1";
 import { IconH2 } from "central-icons/IconH2";
@@ -14,21 +13,30 @@ import { IconH3 } from "central-icons/IconH3";
 import { IconHighlight } from "central-icons/IconHighlight";
 import { IconItalic } from "central-icons/IconItalic";
 import { IconNumberedList } from "central-icons/IconNumberedList";
+import { IconPlusMedium } from "central-icons/IconPlusMedium";
 import { IconSparkle } from "central-icons/IconSparkle";
 import { IconStrikeThrough } from "central-icons/IconStrikeThrough";
 import type { CentralIconBaseProps } from "central-icons/CentralIconBase";
-import { type ComponentType, type CSSProperties, useEffect, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type CSSProperties,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { type Anchor, useAnchoredPanel } from "./useAnchoredPanel";
 import type { RewriteKind } from "../../lib/tauri";
 import { askAboutSelection } from "../../lib/ask-selection";
 import { docToMarkdown } from "../../lib/note-markdown";
 import { normalizeHref } from "./links";
+import { passageAtSelection, requestIllustration } from "./noteImageInsert";
 import {
-  insertImageFromFile,
-  passageAtSelection,
-  requestGalleryImage,
-  requestIllustration,
-} from "./noteImageInsert";
+  DockedBlockTools,
+  DockedImageMenu,
+  DockedInsertMenu,
+  dockedMenuBottom,
+} from "./DockedInsert";
 
 /**
  * The toolbar that follows a selection.
@@ -39,8 +47,8 @@ import {
  * without a permanent band across the top of the note. Someone who wants the
  * band turns on "word processor mode" (`FormattingBar`); this toolbar then
  * keeps only the rewrite and "Ask Sub Rosa", so nothing is offered twice. On
- * a phone, docked above the keyboard, it also inserts a picture or a callout:
- * there is no `/` palette there.
+ * a phone, docked above the keyboard, it also inserts every block and a
+ * picture from wherever the phone has one: there is no `/` palette there.
  *
  * Everything here is a **toggle over the current selection**, grouped the way
  * the hand reaches for them: what the block is, what kind of list it is, and
@@ -236,8 +244,8 @@ export function SelectionToolbar({
 }: SelectionToolbarProps) {
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  // Docked only: where a new picture comes from.
-  const [imageMenuOpen, setImageMenuOpen] = useState(false);
+  // Docked only: the blocks, and where a new picture comes from.
+  const [dockedMenu, setDockedMenu] = useState<"insert" | "image" | null>(null);
   const [pending, setPending] = useState<(typeof REWRITES)[number] | null>(null);
   const [pendingValue, setPendingValue] = useState("");
   const linkInputRef = useRef<HTMLInputElement>(null);
@@ -245,8 +253,23 @@ export function SelectionToolbar({
   const { ref, style } = useAnchoredPanel(position, !docked);
   const menu = useAnchoredPanel(position, !docked && menuOpen);
   const placement = docked
-    ? { className: "selection-toolbar note-toolbar-docked", style: { bottom: keyboardInset } }
+    ? {
+        // Over the keyboard it needs no room for the home indicator.
+        className: `selection-toolbar note-toolbar-docked${keyboardInset > 0 ? " note-toolbar-over-keyboard" : ""}`,
+        style: { bottom: keyboardInset },
+      }
     : { className: "selection-toolbar", style };
+  const menuBottom = dockedMenuBottom(keyboardInset, DOCKED_BAR_HEIGHT);
+  // Docked, the bar stays up while the caret moves, so it follows every
+  // change itself: which format is on, and the block under the caret.
+  const [, followEditor] = useReducer((tick: number) => tick + 1, 0);
+  useEffect(() => {
+    if (!docked) return;
+    editor.on("transaction", followEditor);
+    return () => {
+      editor.off("transaction", followEditor);
+    };
+  }, [docked, editor]);
 
   useEffect(() => {
     if (!linkRequested) return;
@@ -411,46 +434,47 @@ export function SelectionToolbar({
         onMouseDown={(event) => event.preventDefault()}
       >
         {docked ? (
-          // On a phone this bar is the only way to a picture or a callout:
-          // there is no palette above a keyboard.
+          // On a phone this bar is the only way to a block or a picture:
+          // there is no palette above a keyboard. First, under the thumb.
           <>
             <button
               type="button"
-              data-tool="image"
-              data-active={imageMenuOpen || undefined}
+              data-tool="insert"
+              data-active={dockedMenu === "insert" || undefined}
               style={toolIndex(0)}
               onPointerDown={(event) => event.preventDefault()}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setMenuOpen(false);
-                setImageMenuOpen((open) => !open);
+                setDockedMenu((open) => (open === "insert" ? null : "insert"));
               }}
-              title={t("Insert an image")}
-              aria-label={t("Insert an image")}
-              aria-expanded={imageMenuOpen}
+              title={t("Insert block")}
+              aria-label={t("Insert block")}
+              aria-haspopup="menu"
+              aria-expanded={dockedMenu === "insert"}
             >
-              <IconAddImage size={16} />
+              <IconPlusMedium size={16} />
             </button>
             <button
               type="button"
-              data-tool="callout"
-              data-active={editor.isActive("callout") || undefined}
+              data-tool="image"
+              data-active={dockedMenu === "image" || undefined}
               style={toolIndex(0)}
               onPointerDown={(event) => event.preventDefault()}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
-                const chain = editor.chain().focus();
-                if (editor.isActive("callout")) chain.lift("callout").run();
-                else chain.wrapIn("callout", { kind: "note" }).run();
-                onAfterCommand();
+                setMenuOpen(false);
+                setDockedMenu((open) => (open === "image" ? null : "image"));
               }}
-              title={t("Callout")}
-              aria-label={t("Callout")}
-              aria-pressed={editor.isActive("callout")}
+              title={t("Insert an image")}
+              aria-label={t("Insert an image")}
+              aria-haspopup="menu"
+              aria-expanded={dockedMenu === "image"}
             >
-              <IconCircleInfo size={16} />
+              <IconAddImage size={16} />
             </button>
             <span className="divider" aria-hidden style={toolIndex(0)} />
+            <DockedBlockTools editor={editor} onAfterCommand={onAfterCommand} />
           </>
         ) : null}
         {formatting
@@ -496,7 +520,7 @@ export function SelectionToolbar({
           onPointerDown={(event) => event.preventDefault()}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
-            setImageMenuOpen(false);
+            setDockedMenu(null);
             setMenuOpen((open) => !open);
           }}
           title={t("Rewrite")}
@@ -521,48 +545,21 @@ export function SelectionToolbar({
           <IconBubbleSparkle size={16} />
         </button>
       </div>
-      {/* A sibling, not a child: the docked toolbar scrolls sideways, and a
+      {/* Siblings, not children: the docked toolbar scrolls sideways, and a
           menu inside a scroll container is a menu with its corner cut off. */}
-      {imageMenuOpen && docked ? (
-        <div
-          className="rewrite-menu rewrite-menu-docked"
-          role="menu"
-          aria-label={t("Insert an image")}
-          style={{ bottom: keyboardInset + DOCKED_BAR_HEIGHT }}
-          onPointerDown={(event) => event.preventDefault()}
-          onMouseDown={(event) => event.preventDefault()}
-        >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setImageMenuOpen(false);
-              void insertImageFromFile(editor);
-            }}
-          >
-            {t("From a file")}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setImageMenuOpen(false);
-              requestGalleryImage(editor);
-            }}
-          >
-            {t("From the gallery")}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setImageMenuOpen(false);
-              requestIllustration(editor, { kind: "prompt", pos: editor.state.selection.from });
-            }}
-          >
-            {t("Generate an image")}
-          </button>
-        </div>
+      {docked && dockedMenu === "insert" ? (
+        <DockedInsertMenu
+          editor={editor}
+          bottom={menuBottom}
+          onDone={() => {
+            setDockedMenu(null);
+            onAfterCommand();
+          }}
+          onImage={() => setDockedMenu("image")}
+        />
+      ) : null}
+      {docked && dockedMenu === "image" ? (
+        <DockedImageMenu editor={editor} bottom={menuBottom} onDone={() => setDockedMenu(null)} />
       ) : null}
       {menuOpen ? (
         <div
@@ -570,7 +567,7 @@ export function SelectionToolbar({
           className={docked ? "rewrite-menu rewrite-menu-docked" : "rewrite-menu"}
           role="menu"
           aria-label={t("Rewrite")}
-          style={docked ? { bottom: keyboardInset + DOCKED_BAR_HEIGHT } : menu.style}
+          style={docked ? { bottom: menuBottom } : menu.style}
           onPointerDown={(event) => event.preventDefault()}
           onMouseDown={(event) => event.preventDefault()}
         >

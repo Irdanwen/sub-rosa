@@ -60,8 +60,10 @@
   color: var(--screen-foreground);
 }
 
-.note-illustrate-close:hover {
-  background: var(--stage-softer);
+@media (hover: hover) and (pointer: fine) {
+  .note-illustrate-close:hover {
+    background: var(--stage-softer);
+  }
 }
 
 /* The passage the prompt was written from, so the draft can be checked

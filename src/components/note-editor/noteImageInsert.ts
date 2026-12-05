@@ -45,7 +45,12 @@ export type NoteMediaHost = {
   noteId?: string;
   /** Open the window that makes a picture for the note (ADR-0177). */
   openIllustrate?: (request: IllustrateRequest) => void;
+  /** The phone's own pickers: its photo library, or its camera. */
+  pickPhoto?: (source: PhotoSource, pos: number) => void;
 };
+
+/** Where a phone takes a picture from, beside Files and the gallery. */
+export type PhotoSource = "library" | "camera";
 
 /**
  * What the person asked a picture for. `prompt` opens on an empty field,
@@ -370,6 +375,11 @@ export function removePendingImages(editor: Editor, job: string) {
   for (const { pos, size } of found.reverse()) tr.delete(pos, pos + size);
   if (found.length) editor.view.dispatch(tr.setMeta(ILLUSTRATION_META, true));
   return found.length;
+}
+
+/** Ask the host to open the phone's photo library or camera for the caret. */
+export function requestPhoto(editor: Editor, source: PhotoSource, pos?: number) {
+  hosts.get(editor)?.pickPhoto?.(source, pos ?? editor.state.selection.from);
 }
 
 /** Ask the host to open the gallery for the spot at `pos`. */

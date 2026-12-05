@@ -955,6 +955,38 @@ PDF.
 - **Les filets des tableaux sont peints** (`box-shadow`), pas des bordures :
   une bordure ajoute son épaisseur à chaque rangée, ce que le PDF ne fait pas.
 
+### La note au téléphone (lot C5, 2026-12)
+
+Pas de palette `/` ni de poignée au-dessus d'un clavier : la barre ancrée
+(`SelectionToolbar` en mode `docked`) est la seule entrée.
+
+- **Ordre de la barre** : Insérer un bloc, Insérer une image, puis les outils
+  du bloc sous le curseur (lignes et colonnes d'un tableau, image générée de
+  remplacement d'une image choisie), titres, listes, marques, lien, réécrire,
+  demander. Elle suit chaque transaction de l'éditeur (`useReducer`), car elle
+  reste montée pendant que le curseur bouge.
+- **Le menu des blocs lit `BLOCK_ENTRIES`** (`DockedInsert.tsx`), jamais une
+  liste recopiée ; les trois entrées d'image du catalogue y deviennent une
+  ligne « Image » qui ouvre les sources du téléphone : photothèque et appareil
+  photo (deux `<input type="file">` cachés dans `NotePreview`, comme les apps
+  du Studio, qui passent par `insertImageFiles`, donc les refus du collage),
+  Fichiers (le dialogue Rust), la galerie, une image générée.
+  `note-mobile.test.tsx` échoue si une entrée du catalogue n'est plus atteignable.
+- **Un tableau ou un séparateur va sous la ligne** (`toLineEnd` dans
+  `blockCatalog.ts`), au lieu de la couper là où le pouce a posé le curseur.
+- **`.editor-content` a `min-width: 0`** : sans lui, un tableau plus large que
+  l'écran élargissait toute la note (483 px sur 390).
+- **Pastille d'enregistrement cachée pendant l'écriture**, barre ancrée pleine
+  (pas de verre) ; la note garde la place du clavier et de la barre sous le
+  curseur (`scrollMargin`, `paddingBottom`).
+- **16 px dans chaque champ** au pointeur grossier (légende, adresse de carte,
+  champs de la barre, cellules) et **aucun survol hors de
+  `(hover: hover) and (pointer: fine)`** dans les feuilles de la note : tous
+  deux gardés par `note-mobile.test.tsx`.
+- **Banc** : `note-lab.html?shell=phone&mobile=1` monte le vrai
+  `NoteDetailScreen` dans `.mobile-shell` (`&seed=blocks` : tous les blocs ;
+  `&c3=wait|fail|offer` : Illustrer).
+
 ## Interroger ses notes (2026-09-04)
 
 Une question posée dans la palette ⌘K (ou sous la recherche du téléphone)
