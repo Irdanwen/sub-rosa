@@ -166,7 +166,10 @@ describe("exporting the montage for an editor", () => {
     // A title cannot travel as an interchange edit: the film is rendered, and
     // the lines' subtitles still go beside it.
     hoisted.record.mockResolvedValue({ blob: new Blob(["x"]), extension: "webm", warnings: [] });
-    hoisted.save.mockResolvedValue({ ...file("render.webm", "video"), path: "/gallery/render.webm" });
+    hoisted.save.mockResolvedValue({
+      ...file("render.webm", "video"),
+      path: "/gallery/render.webm",
+    });
     const value = montage();
     value.tracks.push({
       id: "titles",
