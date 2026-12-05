@@ -49,7 +49,7 @@ pub(crate) fn checks_jail_profile_for(
     jail_tmp: &Path,
     role: ChecksRole<'_>,
 ) -> Option<String> {
-    use super::sandbox_profile::{sbpl_quote, sbpl_regex_escape};
+    use super::super::sandbox_profile::{sbpl_quote, sbpl_regex_escape};
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     let hermes_home = code_hermes_home(data_dir);
     let mut profile = cli_sandbox_profile(
