@@ -131,6 +131,8 @@ pub mod study;
 pub mod temporary_chat;
 #[cfg(test)]
 mod test_python;
+#[cfg(test)]
+mod test_settle;
 #[cfg(desktop)]
 pub mod theme_icon;
 pub mod timeline; // a bundle's file work builds everywhere; the desktop alone picks its folder

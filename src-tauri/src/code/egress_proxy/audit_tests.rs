@@ -315,6 +315,12 @@ async fn holds_a_refusal_past_64_connections_has_its_row() {
 /// the connection that reached a host stays; the proxy still serves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn holds_ten_thousand_empty_connections_are_ten_thousand_rows() {
+    // The default soft limit on Linux is 1 024 descriptors for the whole
+    // test binary: connections that wait to be closed would run it out here
+    // and, worse, in every test running beside this one (`EMFILE`, "unable
+    // to open database file").
+    #[cfg(unix)]
+    crate::test_settle::raise_open_files(65_536);
     let net = Arc::new(Played::default());
     let (server, _) = upstream(b"server-bytes").await;
     net.answer("api.audit-c41.dev", &["93.184.216.34"]);
@@ -341,6 +347,24 @@ async fn holds_ten_thousand_empty_connections_are_ten_thousand_rows() {
             .unwrap();
         drop(stream);
     }
+    // The proxy reads the 10 000 closed connections at its own pace, each
+    // one holding one of its places until then: a request made at once can
+    // be refused for want of a place (503), which says nothing of what it
+    // is asked. Wait until every one has its row (they are what this test
+    // counts below), then ask.
+    let handled = || {
+        rows_of("audit-flood")
+            .iter()
+            .filter(|row| {
+                row.purpose.ends_with("refused, unreadable request")
+                    || row.purpose.ends_with("refused, too many connections")
+            })
+            .count()
+    };
+    crate::test_settle::until_async("every empty connection to be handled", || async {
+        handled() >= 10_000
+    })
+    .await;
     let again = ask(
         proxy.port(),
         connect_head("exfil.example.org:443", &token(&proxy)).as_bytes(),

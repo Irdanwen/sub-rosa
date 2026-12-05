@@ -398,10 +398,17 @@ async fn a_follower_is_alive_while_its_lock_is_held_and_dead_after() {
     );
     // The process dies: its lock goes, its mark stays.
     journal::die_for_tests("run_probe");
-    assert_eq!(
-        journal::probe(&pool, "run_probe", &mark).await,
-        journal::Follower::Dead
-    );
+    // A child another test spawns at this instant carries a copy of the
+    // descriptor until its `exec`: the lock reads as held (alive) until then.
+    // (What the probe that finds it free says is what is asserted: asking
+    // again would lock the file anew, for another copy to carry.)
+    let seen = std::cell::Cell::new(journal::Follower::Alive);
+    crate::test_settle::until_async("a dead follower's lock to read as free", || async {
+        seen.set(journal::probe(&pool, "run_probe", &mark).await);
+        seen.get() != journal::Follower::Alive
+    })
+    .await;
+    assert_eq!(seen.get(), journal::Follower::Dead);
     assert_eq!(
         journal::lost_for_seal(&pool, "run_probe", "another").await,
         1
@@ -439,9 +446,11 @@ async fn a_settle_whose_losses_are_not_written_keeps_its_mark() {
     for event in sample_events() {
         journal::observe("run_unwritten", &event);
     }
-    // The losses table refuses this run's losses.
+    // The losses table refuses this run's losses. Not a TEMP trigger: that
+    // one lives on a single connection of the pool (two here), and a settle
+    // that is handed the other one would write them.
     sqlx::query::query(
-        "CREATE TEMP TRIGGER refuse_losses BEFORE INSERT ON code_run_event_losses BEGIN SELECT RAISE(ABORT, 'no'); END",
+        "CREATE TRIGGER refuse_losses BEFORE INSERT ON code_run_event_losses BEGIN SELECT RAISE(ABORT, 'no'); END",
     )
     .execute(&pool)
     .await
@@ -454,8 +463,13 @@ async fn a_settle_whose_losses_are_not_written_keeps_its_mark() {
     .await
     .unwrap();
     assert_eq!(marks, 1, "the mark stays");
-    // The process dies; another one seals the run.
+    // The process dies; another one seals the run (which has no such
+    // refusal: it is another process's own table).
     journal::die_for_tests("run_unwritten");
+    sqlx::query::query("DROP TRIGGER refuse_losses")
+        .execute(&pool)
+        .await
+        .unwrap();
     journal::seal_as(
         &pool,
         "run_unwritten",

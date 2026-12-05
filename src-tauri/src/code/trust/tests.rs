@@ -184,7 +184,11 @@ fn the_inventory_lists_what_a_folder_brings() {
 fn a_link_out_of_the_folder_is_never_read_and_leaves_it_incomplete() {
     let bench = bench();
     let secret = bench.base.join("outside/secret.md");
-    write(&bench.base, "outside/secret.md", "the key is 1234\n");
+    write(
+        &bench.base,
+        "outside/secret.md",
+        "the key is S3CR3T-never-read\n",
+    );
     std::os::unix::fs::symlink(&secret, bench.folder.join("AGENTS.md")).unwrap();
     std::os::unix::fs::symlink(bench.base.join("outside"), bench.folder.join(".claude")).unwrap();
     let before = read(&bench.folder);
@@ -193,7 +197,7 @@ fn a_link_out_of_the_folder_is_never_read_and_leaves_it_incomplete() {
     assert_eq!(agents.details, vec![format!("-> {}", secret.display())]);
     assert_eq!(item(&before, ".claude").entry, Entry::Link);
     assert_eq!(before.incomplete, Some("link_out_of_the_folder"));
-    assert!(!format!("{before:?}").contains("1234"));
+    assert!(!format!("{before:?}").contains("S3CR3T-never-read"));
     assert!(before.bytes("AGENTS.md").is_none());
     let status = status_with(&bench.folder, Some(&bench.store));
     assert_eq!(status.state, State::Incomplete);

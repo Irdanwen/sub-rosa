@@ -190,8 +190,14 @@ fn a_git_folder_replaced_by_a_copy_is_not_the_repository() {
     let aside = bench.root.parent().unwrap().join("git-copy");
     begin_call(&run, "c1", "terminal", &[]);
     copy_tree(&root.join(".git"), &aside);
-    std::fs::remove_dir_all(root.join(".git")).unwrap();
+    // The original is moved out of the way, not deleted, until the copy
+    // stands in its place: a file system (ext4) hands a freed inode to the
+    // next folder made, and a copy that landed on the original's number
+    // would be, by device and inode, the same git folder.
+    let original = bench.root.parent().unwrap().join("git-original");
+    std::fs::rename(root.join(".git"), &original).unwrap();
     copy_tree(&aside, &root.join(".git"));
+    std::fs::remove_dir_all(&original).unwrap();
     write(&root, ".git/payload.sh", b"evil\n");
     write(&root, "lib.rs", b"fn c1() {}\n");
     let n1 = end_call(&run, "c1").expect("c1");

@@ -111,6 +111,50 @@ static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 pub(crate) static TEST_FOLDER: Mutex<()> = Mutex::new(());
 static LOCK: Mutex<()> = Mutex::new(());
 
+#[cfg(test)]
+thread_local! {
+    static TEST_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A test's own marks' folder, a fresh temporary one, as this test's thread
+/// alone sees it until the guard drops. A test that reads marks therefore
+/// never depends on a previous test having set the process's folder,
+/// whatever the order or the filter, and no other test (nor `use_home`,
+/// which every test that builds a runtime's command calls, at any moment)
+/// moves it under it.
+#[cfg(test)]
+pub(crate) struct TestFolder {
+    _dir: tempfile::TempDir,
+}
+
+#[cfg(test)]
+impl TestFolder {
+    pub(crate) fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        TEST_DIR.with(|own| *own.borrow_mut() = Some(dir.path().to_path_buf()));
+        Self { _dir: dir }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        TEST_DIR.with(|own| *own.borrow_mut() = None);
+    }
+}
+
+/// The marks' folder: this test's own, if it set one, else the process's.
+fn current_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(own) = TEST_DIR.with(|own| own.borrow().clone()) {
+        return Some(own);
+    }
+    DIR.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// The folder the marks live in: the app's data folder (as the person's
 /// code rules, `rules::use_home`).
 pub fn use_dir(dir: &Path) {
@@ -121,24 +165,16 @@ pub fn use_dir(dir: &Path) {
 /// Whether the folder of the marks is known in this process.
 #[must_use]
 pub fn dir_known() -> bool {
-    DIR.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .is_some()
+    current_dir().is_some()
 }
 
 /// A file of the marks' folder, when it is known.
 pub(crate) fn file_in_folder(name: &str) -> Option<PathBuf> {
-    DIR.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|dir| dir.join(name))
+    current_dir().map(|dir| dir.join(name))
 }
 
 fn path() -> Option<PathBuf> {
-    DIR.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-        .map(|dir| dir.join(FILE_NAME))
+    current_dir().map(|dir| dir.join(FILE_NAME))
 }
 
 /// The marks on disk: none when the file does not exist; an error when it

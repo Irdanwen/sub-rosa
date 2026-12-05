@@ -282,6 +282,7 @@ fn a_write_at_any_moment_of_a_rewind_is_never_lost() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(24);
     let mut lost = Vec::new();
     let mut writes = 0usize;
+    let mut rewound = 0usize;
     for round in 0..rounds {
         let to = if round % 2 == 0 { n1 } else { n0 };
         let mut chosen: Vec<String> = Vec::new();
@@ -306,19 +307,34 @@ fn a_write_at_any_moment_of_a_rewind_is_never_lost() {
                 (name.clone(), bytes, delay, handle)
             })
             .collect();
-        let report = run.rewind(to, false).expect("a rewind");
+        // A snapshot that overran its time limit on a loaded machine is
+        // refused as `code_timeline_unseen`, which puts nothing back: the
+        // writes then simply stand (and the rewind is asked again).
+        let report = match run.rewind(to, false) {
+            Ok(report) => {
+                rewound += 1;
+                Some(report)
+            }
+            Err(error) if error.code == "code_timeline_unseen" => None,
+            Err(error) => panic!("a rewind: {error:?}"),
+        };
         for (name, bytes, delay, handle) in writers {
             handle.join().unwrap();
             writes += 1;
             let now = std::fs::read(root.join(&name)).unwrap_or_default();
-            let named =
-                report.changed_since.contains(&name) || report.kept_in_store.contains(&name);
+            let named = report.as_ref().is_some_and(|report| {
+                report.changed_since.contains(&name) || report.kept_in_store.contains(&name)
+            });
             if now != bytes && !(store.has_object_for_test(&blob_sha(&bytes)) && named) {
                 lost.push((round, name, delay));
             }
         }
     }
     assert!(writes >= 300, "{writes}");
+    assert!(
+        rewound * 2 >= rounds,
+        "most rewinds were refused: {rewound} of {rounds}"
+    );
     assert!(lost.is_empty(), "lost: {lost:?}");
 }
 

@@ -566,9 +566,41 @@ static PERSON_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// The runtime's home of this process (its store of conversations).
 static RUNTIME_HOME: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_RUNTIME_HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The runtime's home as this test's thread alone sees it, until dropped.
+#[cfg(test)]
+pub(crate) struct TestRuntimeHome;
+
+#[cfg(test)]
+impl TestRuntimeHome {
+    pub(crate) fn new(home: &Path) -> Self {
+        TEST_RUNTIME_HOME.with(|own| *own.borrow_mut() = Some(home.to_path_buf()));
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestRuntimeHome {
+    fn drop(&mut self) {
+        TEST_RUNTIME_HOME.with(|own| *own.borrow_mut() = None);
+    }
+}
+
 /// The runtime's home, when a runtime was spawned.
 #[must_use]
 pub fn runtime_home() -> Option<PathBuf> {
+    // A test that needs a home of its own says so for its thread alone: the
+    // process's home is set by every test that builds a runtime's command
+    // (`service::apply_env`), at any moment.
+    #[cfg(test)]
+    if let Some(own) = TEST_RUNTIME_HOME.with(|own| own.borrow().clone()) {
+        return Some(own);
+    }
     RUNTIME_HOME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

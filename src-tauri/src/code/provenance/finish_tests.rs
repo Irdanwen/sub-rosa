@@ -553,8 +553,17 @@ async fn a_tool_the_follower_starts_does_not_keep_the_run_alive() {
     // The follower dies; its tool lives.
     journal::die_for_tests("run_tool");
     assert!(tool.0.try_wait().unwrap().is_none(), "the tool lives");
+    // A child another test spawns at this instant carries a copy of the
+    // lock's descriptor until its `exec`: it is waited for (less than the
+    // tool lives, so a tool that kept the lock still fails here).
+    let seen = std::cell::Cell::new(journal::Follower::Alive);
+    crate::test_settle::until_async("the follower's lock to read as free", || async {
+        seen.set(journal::probe(&pool, "run_tool", &mark).await);
+        seen.get() != journal::Follower::Alive
+    })
+    .await;
     assert_eq!(
-        journal::probe(&pool, "run_tool", &mark).await,
+        seen.get(),
         journal::Follower::Dead,
         "the tool kept the follower's lock"
     );
