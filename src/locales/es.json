@@ -500,6 +500,7 @@
   "A weekly pass over Sub Rosa's memory to merge duplicates and drop stale facts.": "Un repaso semanal de la memoria de Sub Rosa para fusionar duplicados y descartar datos obsoletos.",
   "A wide shot and a close shot that continues it, cut together.": "Un plano general y un plano cerrado que lo continúa, montados juntos.",
   "A zone keeps the picture's shape: only the zone is replaced.": "Una zona conserva la forma de la imagen: solo se reemplaza la zona.",
+  "A4": "A4",
   "About": "Acerca de",
   "about {credits} credits": "unos {credits} créditos",
   "About {credits} credits a minute for listening and speaking, plus the replies themselves.": "Unos {credits} créditos por minuto para escuchar y hablar, más las respuestas en sí.",
@@ -3602,6 +3603,7 @@
   "Pan left": "Paneo a la izquierda",
   "Pan right": "Paneo a la derecha",
   "Panel": "Viñeta",
+  "Paper size": "Tamaño del papel",
   "Paragraph style": "Estilo de párrafo",
   "Parallel tool calls": "Llamadas a herramientas en paralelo",
   "Parts of a file are missing from the service. This device is sending them again.": "Faltan partes de un archivo en el servicio. Este dispositivo las está enviando de nuevo.",
@@ -6152,6 +6154,7 @@
   "Urban night, energy.": "Noche urbana, energía.",
   "Urgent": "Urgente",
   "URL": "URL",
+  "US Letter": "Carta US",
   "usage": "según uso",
   "Usage": "Uso",
   "usage priced": "precio por uso",
@@ -6703,10 +6706,7 @@
   "Written from the passage by a private model. Edit it as you like.": "Escrito a partir del pasaje por un modelo privado. Edítalo como quieras.",
   "1 page": "1 página",
   "100%": "100 %",
-  "A4": "A4",
   "Fit": "Ajustar",
   "Leave the page view": "Salir de la vista de página",
-  "Paper size": "Tamaño del papel",
-  "Show as pages": "Mostrar como páginas",
-  "US Letter": "Carta US"
+  "Show as pages": "Mostrar como páginas"
 }
