@@ -195,6 +195,17 @@ describe("exporting the montage for an editor", () => {
     expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
   });
 
+  it("shows the empty monitor until the first clip, saying what goes there", () => {
+    renderTimeline(createEditorDocument());
+    expect(screen.getByText(/Drag a clip from the media onto a track/)).toBeInTheDocument();
+    expect(document.querySelector(".project-timeline-screen .stage-idle")).not.toBeNull();
+  });
+
+  it("takes the empty monitor away once the cut has a clip", () => {
+    renderTimeline();
+    expect(document.querySelector(".project-timeline-screen .stage-idle")).toBeNull();
+  });
+
   it("says how long the film takes to record, from the cut itself", async () => {
     renderTimeline();
     fireEvent.click(screen.getByRole("button", { name: "Export" }));

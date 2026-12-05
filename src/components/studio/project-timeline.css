@@ -130,6 +130,7 @@
 }
 
 .project-timeline-screen {
+  position: relative;
   display: grid;
   flex: 1;
   place-items: center;

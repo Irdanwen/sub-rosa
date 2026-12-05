@@ -8,6 +8,7 @@ import type { MediaCatalog } from "../../../lib/studio/types";
 import type { StudioPlace } from "../studio-place";
 import { HomeMosaic } from "./HomeMosaic";
 import { HomeRequest } from "./HomeRequest";
+import { StudioRose } from "./StudioRose";
 import { readLastProject } from "./home-request";
 import "./home.css";
 
@@ -71,6 +72,7 @@ export function StudioHome({
   return (
     <div className="studio-home">
       <header className="studio-home-header">
+        <StudioRose />
         <h1>{t("What are we making?")}</h1>
         <p>{t("Write it and generate: the picture lands in a project and in the gallery.")}</p>
       </header>

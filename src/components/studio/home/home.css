@@ -18,6 +18,32 @@
   text-align: center;
 }
 
+/* The rose (B5): gold, and it blooms once a session. A brand moment seen once,
+ * not a response to a gesture, so it takes three of the UI's slow steps;
+ * opacity and transform only, on the room's ease-out. */
+.studio-home-rose {
+  width: 44px;
+  height: 44px;
+  fill: var(--studio-accent);
+}
+
+.studio-home-rose[data-bloom="true"] {
+  animation: studio-rose-bloom calc(var(--t-slow) * 3) var(--ease-out) both;
+}
+
+@keyframes studio-rose-bloom {
+  from {
+    opacity: 0;
+    transform: scale(0.82) rotate(-24deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-home-rose[data-bloom="true"] {
+    animation: none;
+  }
+}
+
 /* The one serif in the room: the home's title. */
 .studio-home-header h1 {
   margin: 0;

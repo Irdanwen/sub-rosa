@@ -347,6 +347,17 @@ describe("the Studio header", () => {
     expect(screen.getByRole("button", { name: "Top up" })).toBeInTheDocument();
   });
 
+  it("turns the arrival chime off and on in one click, and remembers it", async () => {
+    window.localStorage.removeItem("os-june:studio-arrival-sound");
+    studio.credits.mockReturnValue({});
+    render(<StudioStatus running={0} />);
+    const chime = screen.getByRole("button", { name: "Sound when a render arrives" });
+    const before = chime.getAttribute("aria-pressed") === "true";
+    await userEvent.click(chime);
+    expect(chime).toHaveAttribute("aria-pressed", String(!before));
+    expect(window.localStorage.getItem("os-june:studio-arrival-sound")).toBe(before ? "off" : "on");
+  });
+
   it("shows no pill when the balance is not a number", () => {
     studio.credits.mockReturnValue({});
     render(<StudioStatus running={0} />);

@@ -251,3 +251,23 @@
   /* Thin, not hidden: a mouse has no other way to reach the last view. */
   scrollbar-width: thin;
 }
+
+/* A render that just landed (lib/studio/arrival.ts): it rises into place once,
+ * where the eye already is. Seen once per render, never on a gesture; nothing
+ * moves when the system asks for less motion. */
+.studio-gallery-card[data-arrived="true"] {
+  animation: studio-arrival var(--t-slow) var(--ease-out) both;
+}
+
+@keyframes studio-arrival {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-gallery-card[data-arrived="true"] {
+    animation: none;
+  }
+}

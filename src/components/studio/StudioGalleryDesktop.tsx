@@ -52,6 +52,7 @@ import { STUDIO_IMAGE_RECOVERED_EVENT } from "../../lib/studio/image-job-recover
 import { assetKindOf, importAssetFile } from "../../lib/studio/import-asset";
 import { STUDIO_MEDIA_CHANGED_EVENT } from "../../lib/studio/creation-place";
 import { MONTAGE_ARTIFACT_MIME } from "../../lib/studio/editor/montage";
+import { announceArrival, arrivals } from "../../lib/studio/arrival";
 import {
   canMark,
   deleteCollection,
@@ -120,13 +121,30 @@ export function StudioGalleryDesktop({
   const [dropping, setDropping] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
 
+  // What the media read last, so a render that lands is told from what was
+  // there: it fades in once and the chime says so (lib/studio/arrival.ts).
+  const seen = useRef<Set<string> | undefined>(undefined);
+  const [arrived, setArrived] = useState<ReadonlySet<string>>(() => new Set());
+  const scopeRef = useRef(projectId);
+  scopeRef.current = projectId;
   const reload = useCallback(async () => {
     const [entries, marks] = await Promise.all([
       listArtifacts(),
       loadLibrary().catch(() => EMPTY_LIBRARY),
     ]);
+    const scopeId = scopeRef.current;
+    const landed = arrivals(seen.current, entries).filter((id) => {
+      if (scopeId === undefined) return true;
+      const entry = entries.find((item) => item.id === id);
+      return scopeId !== null && entry !== undefined && inProject(entry, scopeId);
+    });
+    seen.current = new Set(entries.map((entry) => entry.id));
     setItems(entries);
     setLibrary(marks);
+    if (landed.length) {
+      setArrived((current) => new Set([...current, ...landed]));
+      announceArrival();
+    }
   }, []);
   useEffect(() => {
     void reload().catch((cause) => {
@@ -585,6 +603,14 @@ export function StudioGalleryDesktop({
                       onExport={() => void exportArtifact(artifact)}
                       onDelete={() => setRemoving(artifact)}
                       onAdd={onAddToTimeline ? () => onAddToTimeline(artifact) : undefined}
+                      arrived={arrived.has(artifact.id)}
+                      onArrived={() =>
+                        setArrived((current) => {
+                          const next = new Set(current);
+                          next.delete(artifact.id);
+                          return next;
+                        })
+                      }
                     />
                   ))}
                 </div>
@@ -761,6 +787,8 @@ function GalleryCard({
   onExport,
   onDelete,
   onAdd,
+  arrived,
+  onArrived,
   selected,
 }: {
   artifact: StudioArtifact;
@@ -775,6 +803,9 @@ function GalleryCard({
   onDelete: () => void;
   /** Beside a timeline: the card can be dragged onto a track, or added. */
   onAdd?: () => void;
+  /** A render that just landed: it fades in, once. */
+  arrived?: boolean;
+  onArrived?: () => void;
 }) {
   const label = artifact.title || artifact.prompt?.trim() || artifact.fileName;
   const dragsToTimeline = Boolean(onAdd) && selected === undefined;
@@ -783,6 +814,8 @@ function GalleryCard({
       className="studio-gallery-card"
       data-kind={artifact.kind}
       data-selected={selected ? "true" : undefined}
+      data-arrived={arrived ? "true" : undefined}
+      onAnimationEnd={arrived ? onArrived : undefined}
       draggable={dragsToTimeline || undefined}
       onDragStart={
         dragsToTimeline
