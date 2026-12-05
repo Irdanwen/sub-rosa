@@ -1,0 +1,349 @@
+/* A reply as a reader reads it (ChatMarkdown, ADR-0179). Every value comes
+ * from tokens.css, so light and dark follow the app. The host sets the type
+ * size: the desktop column and the phone bubble read at their own. */
+
+.chat-md {
+  color: var(--foreground);
+  line-height: 1.6;
+  /* Paths and bare addresses are unbroken strings: wrap them rather than
+   * pushing past the column, and only when a word would overflow. */
+  overflow-wrap: anywhere;
+}
+
+.chat-md > :first-child {
+  margin-top: 0;
+}
+
+.chat-md > :last-child {
+  margin-bottom: 0;
+}
+
+/* A single line break in a reply is a line break: replies are written as
+ * messages, not as wrapped source. */
+.chat-md p,
+.chat-md li {
+  white-space: pre-line;
+}
+
+.chat-md p {
+  margin: 0 0 var(--sp-3);
+}
+
+/* The app turns font synthesis off and its text face has no italic, so
+ * emphasis would not show at all: a reply allows the slanted form. */
+.chat-md em {
+  font-style: italic;
+  font-synthesis: style;
+}
+
+.chat-md h2,
+.chat-md h3,
+.chat-md h4,
+.chat-md h5,
+.chat-md h6 {
+  margin: var(--sp-5) 0 var(--sp-2);
+  color: var(--foreground);
+  font-weight: 600;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+.chat-md h2 {
+  font-size: 1.25em;
+}
+
+.chat-md h3 {
+  font-size: 1.125em;
+}
+
+.chat-md h4 {
+  font-size: 1em;
+}
+
+.chat-md h5,
+.chat-md h6 {
+  color: var(--muted-foreground);
+  font-size: 0.95em;
+}
+
+.chat-md hr {
+  height: 1px;
+  margin: var(--sp-5) 0;
+  border: 0;
+  background: var(--border-subtle);
+}
+
+.chat-md ul,
+.chat-md ol {
+  margin: 0 0 var(--sp-3);
+  padding-left: var(--sp-6);
+}
+
+/* Numbers are wider than bullets and hang outside the text: room for "10.". */
+.chat-md ol {
+  padding-left: var(--sp-8);
+}
+
+.chat-md li {
+  margin: var(--sp-1) 0;
+}
+
+.chat-md li > ul,
+.chat-md li > ol {
+  margin-bottom: 0;
+}
+
+.chat-md li::marker {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-md li.chat-md-task {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: baseline;
+  list-style: none;
+  margin-left: calc(-1 * var(--sp-5));
+}
+
+.chat-md-task > input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.chat-md-task[data-checked] > .chat-md-task-body {
+  color: var(--muted-foreground);
+}
+
+.chat-md strong {
+  font-weight: 650;
+}
+
+.chat-md a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklch, var(--primary) 35%, transparent);
+  text-underline-offset: 2px;
+}
+
+.chat-md a:hover {
+  text-decoration-color: currentColor;
+}
+
+.chat-md code {
+  border-radius: var(--r-xs);
+  padding: 1px var(--sp-1);
+  background: color-mix(in oklch, var(--muted) 55%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+.chat-md .chat-md-path {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+.chat-md blockquote {
+  margin: 0 0 var(--sp-3);
+  border-left: 2px solid var(--border);
+  padding-left: var(--sp-4);
+  color: var(--muted-foreground);
+}
+
+.chat-md blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-md .chat-md-raw {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  white-space: pre-wrap;
+}
+
+/* Code: the language on a quiet bar, Copy beside it, the text scrolling
+ * sideways rather than wrapping (code keeps its lines). */
+.chat-md-code {
+  margin: 0 0 var(--sp-3);
+  border-radius: var(--r-md);
+  background: color-mix(in oklch, var(--muted) 45%, transparent);
+  overflow: hidden;
+}
+
+.chat-md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.chat-md-code-lang {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.chat-md-code pre {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  overflow-x: auto;
+}
+
+.chat-md-code pre code {
+  padding: 0;
+  background: transparent;
+  font-size: 0.88em;
+  line-height: 1.55;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.chat-md-action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--control-xs);
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 0 var(--sp-2);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .chat-md-action:hover {
+    background: color-mix(in oklch, var(--muted) 70%, transparent);
+    color: var(--foreground);
+  }
+}
+
+.chat-md-action:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.chat-md-action[data-copied] {
+  color: var(--foreground);
+}
+
+/* Tables: horizontal rules, no grid; a wide one scrolls in its own frame. */
+.chat-md-table {
+  margin: 0 0 var(--sp-3);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.chat-md-table:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.chat-md-table table {
+  /* As wide as its words need, at least the column: past that, the frame
+   * scrolls rather than crushing a column one letter wide. */
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-md-table th,
+.chat-md-table td {
+  min-width: 8ch;
+  max-width: 36ch;
+  border-bottom: 1px solid var(--border-subtle);
+  padding: var(--sp-2) var(--sp-4) var(--sp-2) 0;
+  /* The reply's "break anywhere" would shrink a column to one letter;
+   * inside a cell, words break only when one alone is wider than 36ch. */
+  overflow-wrap: break-word;
+  text-align: left;
+  vertical-align: top;
+}
+
+.chat-md-table th {
+  color: var(--muted-foreground);
+  font-size: 0.93em;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.chat-md-table [data-align="right"] {
+  text-align: right;
+}
+
+.chat-md-table [data-align="center"] {
+  text-align: center;
+}
+
+.chat-md-footnotes {
+  margin-top: var(--sp-5);
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--sp-3);
+  color: var(--muted-foreground);
+  font-size: 0.9em;
+}
+
+.chat-md-footnote-ref a {
+  text-decoration: none;
+}
+
+/* A document handed over in a reply reads as a page. */
+.chat-md-document {
+  margin: 0 0 var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.chat-md-document-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--muted-foreground);
+}
+
+.chat-md-document-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-md-document-actions {
+  display: inline-flex;
+  flex: none;
+  gap: var(--sp-1);
+}
+
+.chat-md-document-page {
+  max-width: 68ch;
+  padding: var(--sp-5) var(--sp-6) var(--sp-6);
+}
+
+@media (max-width: 520px) {
+  .chat-md-document-page {
+    padding: var(--sp-4);
+  }
+
+  .chat-md-action > span {
+    display: none;
+  }
+}
