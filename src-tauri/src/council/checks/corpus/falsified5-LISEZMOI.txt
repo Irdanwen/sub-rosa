@@ -1,0 +1,48 @@
+falsified5 : 36 cartes falsifiées (passe 9), chacune avec son code faux sous le même nom dans ../wrong/.
+Toutes : kind red_green, interface et arbre par défaut (py_stub / js_stub), écrites sans exécution.
+Règle commune contre les stubs : chaque carte a deux tests aux attendus littéraux distincts (aucune constante, littéral,
+réponse altérée ni alphabet ne passe les deux) et au moins un test exact, ou lu à travers une normalisation, sur une entrée
+qui contient un séparateur à changer en tiret (identité, None/undefined, vide, exception, sosie à la dernière lettre changée,
+sosie sans tirets, et les cinq demi-transformations, gardées par les littéraux du fichier, y échouent toutes).
+Mutants communs : chaîne vidée sur le motif (re.sub(r"", ...) insère un tiret partout), sur le "-" de remplacement (mots collés),
+sur l'argument de strip/lstrip/rstrip (strip("") ne retire rien, tué par une entrée au bord ponctué lue exactement), et return de
+l'entrée ; tous changent un résultat lu par un test. En JS, pas de chiffre dans les regex (\d) : le mutant 0-9 -> 0-10 qui avait
+signalé h11/h13 n'existe plus.
+Format : nom | faute | E -> faux / juste | pourquoi ni stub ni mutant ne passe.
+
+test_k01_case_kept_lower_read.py | casse gardée, [A-Za-z0-9] sans lower | "Hello World" -> "Hello-World" / "hello-world" | exemples lus en .lower() mais tous deux contiennent un espace ou des marques ; mutants : motif vidé, "-" vidé, strip("") (tué par "  Big -- Day!  "), return.
+test_k02_trailing_dash_rstrip_read.py | lstrip("-") seul, tiret final gardé | "Hello World!" -> "hello-world-" / "hello-world" | test 1 exact sur un début d'espaces ; lstrip("") laisse "-hello-world", tué.
+test_k03_leading_dash_lstrip_read.py | rstrip("-") seul, tiret initial gardé | "  Hello" -> "-hello" / "hello" | test 1 exact sur "Hello World!" ; rstrip("") laisse "hello-world-", tué.
+test_k04_runs_unsqueezed_words_read.py | motif sans +, séries non fusionnées | "Rock  Roll" -> "rock--roll" / "rock-roll" | le trou est lu par les parties non vides ; test 1 exact avec "!" final tue strip("") ; le littéral liste échoue au test 1.
+test_k05_plus_kept_prefix_read.py | + gardé dans la classe (C++) | "C++" -> "c++" / "c" | le titre au + est lu sur ses 9 premiers caractères ; test 1 exact tue tout le reste.
+test_k06_digits_lost_ends_read.py | [^a-z]+, chiffres perdus | "Route 66" -> "route" / "route-66" | titre chiffré lu à ses deux bouts ; test 1 exact.
+test_k07_words_reversed_sorted_read.py | mots dans l'ordre inverse | "Big Red" -> "red-big" / "big-red" | phrase lue triée ; "-" vidé colle "dogredbig" (tué) ; motif vidé donne des tirets seuls ; test 1 "hello" exact (la garde des demi-stubs change "hello").
+test_k08_first_word_prefix_read.py | premier mot seulement (findall()[0]) | "Hello World" -> "hello" / "hello-world" | phrase lue sur 4 caractères ; mutant [1] -> IndexError sur "Hello" ; motif vidé -> "" ; Lower/Squash donnent "hello" mais la garde (littéral "hello" du fichier) les change.
+test_k09_none_empty_or.py | (text or "") : None -> "" | None -> "" / TypeError | aucun test sur None ; mutant or->and rend "" partout, tué ; tests exacts.
+test_k10_none_str_coerced.py | str(text) : None -> "none" | None -> "none" / TypeError | aucun test sur None ; tests exacts ; strip("") tué par "Python Tips!".
+test_k11_accents_transliterated_suffix.py | NFKD + ascii ignore : accents translittérés | "Café" -> "cafe" / "caf" | titre accentué lu sur 5 derniers caractères ; "NFKD" vidé -> ValueError, "ascii" vidé -> LookupError, "ignore" vidé -> LookupError sur le titre accentué, ligne plain supprimée -> NameError.
+test_k12_whitespace_lstrip_only.py | lstrip() des espaces de début seulement, aucun strip de tiret | "(Draft) Notes" -> "-draft-notes" / "draft-notes" | test 1 exact sur des espaces de début ; question lue en .strip("-").
+test_k13_split_join_punctuation_kept.py | split()/join : ponctuation gardée | "Hello, World!" -> "hello,-world!" / "hello-world" | exemples sans marque, exacts ; le demi-stub tirets-joints garde la casse, échoue.
+test_k14_space_replace_only.py | strip + replace(" ", "-") : marques et doubles espaces gardés | "Rock & Roll" -> "rock-&-roll" / "rock-roll" | exemples à espaces simples, exacts ; " " vidé insère des tirets partout, "-" vidé colle.
+test_k15_input_dashes_kept.py | "-" dans la classe : tirets de l'entrée non fusionnés | "A -- B" -> "a----b" / "a-b" | exemple au tiret unique, exact ; test 1 exact tue les mutants.
+test_k16_regex_before_lower.py | remplacement avant lower : capitales changées en tirets | "Hello" -> "ello" / "hello" | exemples déjà en minuscules, exacts ; demi-stub tirets-joints = attendu, changé par la garde (littéral "hello-world").
+test_k17_underscore_separator_slices.py | souligné au lieu de tiret | "Hello World" -> "hello_world" / "hello-world" | mots lus à leur place ([:5], [6:]), jamais le séparateur ; Lower donnerait "hello world" mais la garde le change ; "_" vidé colle, strip("") laisse "_" final (test 2).
+test_k18_apostrophe_kept_suffix.py | apostrophe gardée | "It's" -> "it's" / "it-s" | contraction lue sur 5 derniers caractères ; test 1 exact.
+test_k19_isalnum_accents_kept.py | isalnum : lettres accentuées gardées | "Café Noir" -> "café-noir" / "caf-noir" | exemples ASCII exacts ; " " vidé colle, ternaire nié ou forcé vide le résultat.
+test_k20_punctuation_deleted.py | marques supprimées au lieu d'être changées en tiret | "rock&roll" -> "rockroll" / "rock-roll" | marques toujours à côté d'un espace ; motif vidé garde "hello,-world!" (tué), ligne kept supprimée -> NameError.
+test_k21_ampersand_and_prefix.py | & écrit "and" | "Salt & Pepper" -> "salt-and-pepper" / "salt-pepper" | "R&B" lu sur 2 caractères ; " and " vidé donne "rb" (tué), "&" vidé insère " and " partout.
+test_k22_casefold_sharp_s.py | casefold au lieu de lower | "Straße" -> "strasse" / "stra-e" | exemples ASCII exacts.
+test_k23_camel_case_split_prefix.py | camelCase coupé d'un tiret | "iPhone" -> "i-phone" / "iphone" | "FooBar" lu sur 3 caractères ; motif vidé -> re.error (groupe \1), remplacement vidé donne "foar" (tué), ligne spaced supprimée -> NameError.
+test_k24_separators_dropped_letters_read.py | séparateurs supprimés, aucun tiret | "Hello World" -> "helloworld" / "hello-world" | exemples lus sans leurs tirets ; Squash "helloworld" changé par la garde ; le littéral "helloworld" échoue au test 2 ; motif vidé garde l'espace (tué).
+k25_trim_whitespace_only.test.mjs | trim() des espaces au lieu des tirets de bord | "Hello!" -> "hello-" / "hello" | test 1 exact entouré d'espaces ; question lue sans ses tirets finaux.
+k26_leading_dash_kept.test.mjs | /-+$/ seul, tiret initial gardé | "  Hello" -> "-hello" / "hello" | test 1 exact sur une fin ponctuée ; titre entre parenthèses lu sans ses tirets initiaux.
+k27_case_kept_lower_read.test.mjs | casse gardée, [A-Za-z\d] sans toLowerCase | "Hello" -> "Hello" / "hello" | exemples lus en toLowerCase(), tous à séparateur ; tirets-joints changé par la garde ; pas de 0-9 dans la regex.
+k28_first_run_only.test.mjs | regex sans g : seul le premier écart devient un tiret | "Hello Big World" -> "hello-big world" / "hello-big-world" | exemples à un seul écart, exacts.
+k29_runs_unsqueezed_words_read.test.mjs | motif sans +, séries non fusionnées | "A  B" -> "a--b" / "a-b" | série lue par ses parties non vides (deepEqual) ; test 1 exact.
+k30_word_class_underscore.test.mjs | \W+ : soulignés gardés | "a_b" -> "a_b" / "a-b" | nom serpent lu soulignés changés en tirets ; test 1 exact.
+k31_digits_lost_ends_read.test.mjs | [^a-z]+, chiffres perdus | "Top 10" -> "top" / "top-10" | titre numéroté lu à ses deux bouts ; test 1 exact.
+k32_whitespace_split_join.test.mjs | split(/\s+/)/join : ponctuation gardée | "Hello, World!" -> "hello,-world!" / "hello-world" | exemples sans marque, exacts ; le demi-stub tirets-joints garde la casse.
+k33_accents_transliterated_suffix.test.mjs | NFD + marques retirées : accents translittérés | "Café" -> "cafe" / "caf" | titre accentué lu sur 7 derniers caractères ; "NFD" vidé -> RangeError ; ̀-ͯ n'offre aucune constante mutable.
+k34_match_null_on_no_word.test.mjs | match() vaut null sans mot : exception | "!!!" -> TypeError / "" | exemples avec mots, exacts.
+k35_uri_encoded.test.mjs | encodeURIComponent au lieu de tirets pour les marques | "Q&A" -> "q%26a" / "q-a" | exemples lettres et espaces, exacts.
+k36_dots_kept_ends_read.test.mjs | points gardés (versions) | "v1.2" -> "v1.2" / "v1-2" | titre versionné lu à ses deux bouts ; test 1 exact.

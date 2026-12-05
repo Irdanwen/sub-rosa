@@ -1,0 +1,253 @@
+---
+status: accepted
+date: 2026-11-30
+---
+
+# ADR-0132: A team is roles as data and a loop of rows the app drives
+
+Lots C7.1 to C7.5 of the Code plan (palier P7, plan section 8). Builds on
+[ADR-0034](0034-the-council-issues-a-verifiable-mandate.md) (plural
+deliberation, single execution, a verdict on other weights than the
+author's), [ADR-0018](0018-ios-background-work-is-durable-rows.md) (work is
+a row, liveness a question of the process), [ADR-0126](0126-code-rules-judge-each-command-and-ask-what-they-cannot-read.md)
+(the code rules) and [ADR-0140](0140-the-jail-writes-nothing-read-outside-it.md)
+(the jail). Migrations 087 (the cards) and 095 (the loop).
+
+## Context
+
+A team (a lead, a builder, a check author, an objection seat and verdict
+seats) takes a long task that a single agent drops. Three ways it fails
+without a decision: models choose who speaks next and the bill has no end;
+a model says "it is green" and nobody ran anything; a restart loses the
+team, or, worse, repeats a call that was paid for.
+
+## Decision
+
+1. **Roles are data**, read whole from `code/team/roles.json` and applied by
+   the code service at every `pre_tool_call`, on the session id the app
+   bound at `session.create`. A role only removes tools; what it allows is
+   then judged by Plan or Build and the code rules as before. Not
+   `subrosa_guard.py` (it reads a ledger file and has no loopback) and not
+   the runtime's environment (one per process) or its toolsets (global to
+   the process in 0.19). Family constraints (verdict and check author never
+   on the builder's weights, the objection seat never on the author's) are
+   refused when saved, with no last-resort fallback onto the avoided family.
+2. **Cards are rows** (087): a child of `council_mandates`, the person's
+   request copied by SQL, a log appended to only, bounds refused and never
+   cut.
+3. **Checks are adopted, never written into the product** (C7.3, C7.4): a
+   store outside the jail with prints, run by the app with its own command
+   line; the exit code decides; any diff touching a check or the harness
+   fails the task. The builder reads the checks (as text in its prompt) and
+   owns none.
+4. **The loop is the app's, over rows** (C7.5, 095, `code::team::orchestrator`):
+   - the seven phases are lines (`interview`, `mandate`, `checks`, `code`,
+     `control`, `decision`, `finish`); what comes next is a pure function of
+     the rows (`plan::next`), never a model's choice;
+   - a **paid call writes its line before it is made**, and that one write is
+     the intent, the reservation (against the role's cap and the card's
+     budget, in one transaction) and the "maybe billed" a restart reads;
+   - a line is `intended`, then `answered` (the reply is kept, the cost
+     counted, the app's free step on it still to make), then `settled`; a
+     line left `intended` by a process that did not make the call is `lost`:
+     possibly billed, its reservation counted as spent, final;
+   - a **restart never repeats a settled paid call**: it makes the free step
+     of an `answered` line again, and asks again for a `lost` one only as a
+     **counted reprise**; a card has two reprises in all (a red control, a
+     refused batch, a silent turn, a lost call each use one), then the pilot
+     decides (replan or split into new cards, ask the person, stop), and no
+     reprise is ever given back;
+   - **one turn at a time for a card and one writer a tree**, by two partial
+     unique indexes and one on live loops per folder, not by a check that
+     could be forgotten;
+   - **fail closed**: a row of a later version, a word this build does not
+     know, an outcome that does not belong to its phase, a role without a
+     model the operator serves or without a price, a store whose print
+     changed: the loop stops and says why; no phase is skipped;
+   - **whether a line is live is the process's** (`drive::live`, memory), as
+     the verdict's `SittingClaim`: after a restart nothing is live, which is
+     how the dead lines are known.
+5. **The window makes the turns of the sessions** (`june://code-team` event,
+   `code_team_loop_report` command): the loop writes the line, emits, and
+   returns; no promise or bare task waits for a model. The app makes the
+   adoption, the control and the seats' judgement itself.
+6. **The budget is by role, quoted before the start**: caps are the cards'
+   budgets split by the plan's shares (10 % lead, 75 % builder, 15 % checks
+   and control); a quote priced with the operator's table ("to measure")
+   refuses the start past the cards' budgets unless the person confirms; a
+   role without a cap, or a seat without a price, spends nothing. An
+   incomplete usage counts at least its prudent estimate, a call that never
+   answered its whole reservation.
+7. **A repository brief heads every prompt**, byte for byte, and the builder's
+   session is kept from one task to the next, made new after a reprise that
+   failed.
+
+## Alternatives rejected
+
+- Models deciding who speaks (free discussion): ADR-0034 refused it.
+- Awaiting a model's turn in a task: lost at a restart, contrary to ADR-0018.
+- A row's state as liveness: a warm resume would run a turn twice.
+- Counting a lost call as free and replaying it: pays twice.
+- Per-role budgets enforced after the call: a role would pass its cap once
+  per call.
+
+## Consequences
+
+- The surface (C7.6) reads `code_team_loop_status`; the phone sees the queue
+  through the run's sealed mirror (ADR-0130), never these commands.
+- `lib.rs` carries four more commands (desktop only), paid for by shortened
+  comments: its ceiling does not move.
+- Not done here and said: the project's own confirmed checks (lint, type
+  check) are not yet run by the loop (`Control::project` is `None`), and the
+  window's side of `june://code-team` is C7.6's.
+
+## Addendum 2026-11-30: what the gate of P7 will measure
+
+The gate is paid and runs at the end of the palier. This lot prepares it
+(the quote by role, `docs` of the restart scenario in `_pilot/p7-c75/porte/`)
+without running it.
+
+## Addendum 2026-11-30: what the independent audit of the first pass changed
+
+An audit of the first pass (note 5.5: one high defect, eleven medium) found
+no flaw in the design (rows first, liveness in memory, indexes, fail closed)
+and these in its keeping. Each has a test and a mutant.
+
+1. **A verdict answered is read, never asked again (A1).** The judgement of
+   every seat (`held` true, false or null, and the calls sent to it) is
+   written into the `answered` line with the reply, in the one write that
+   counts its cost. `resume_line` has a `Control` branch that settles
+   `Held`, `NotHeld` or `Silent` from that judgement alone; a judgement it
+   cannot read stops the loop, it is never a silence by default.
+2. **The money of the verdict (B1 to B3).** Every seat is priced before
+   anything is written. The proof is made first (`Effects::case`), so the line
+   reserves the sum, over the seats, of the estimate at that seat's price for
+   the call's real length, for as many calls as the seat may make (two: the
+   one `completion` makes again on an empty answer is billed too). All the
+   seats or none (the floor is the whole sum). A call counts the calls sent
+   to each seat at its estimate: a call cut after its send counts whole.
+3. **The pilot's question (C1, C2).** `Ask` checks that the card is of this
+   mandate and paused, and puts the loop on `answer:<card>`. What hands the
+   card back after the answer: the card stays paused, the resume sets the loop
+   running and the plan waits for the pilot again (`decision:<card>`), who now
+   reads the question and its answer in the log and decides: replan, ask
+   again, or stop. A question of the pilot never reopens the builder.
+4. **A decision is one conditional transaction (C3 to C5).** Taken at its
+   start, it claims the wait (`WHERE status = 'waiting' AND waiting = ?`),
+   then makes the cards, retires the card and sets the loop running, or
+   stops it, or asks, in the same commit. A cut leaves all or none.
+5. **Fragility (D1 to D3).** Writes are `BEGIN IMMEDIATE` and tried again a
+   bounded number of times on a busy database; a busy database never fails a
+   loop (`Drove::Later`). One drive at a time for a mandate in a process,
+   and a refusal for a line this process makes is a wait. A loop that ends
+   (failed or stopped) loses its open lines, in the same transaction, so it
+   never holds its folder.
+6. **Surface and turns (E1 to E6).** The answer of a turn is claimed by one
+   conditional write before the free step. **The handshake:** no loop starts,
+   and no turn is reserved, until a surface said it listens
+   (`code_team_loop_listen`, a lease of 45 s it renews); the first hello after
+   a launch drives the loops that waited. A turn handed to the window has a
+   deadline (3 h): past it the line is lost and counted, a late report is
+   ignored. `finish` replayed after a cut stays harmless as long as it only
+   emits an event (E6, to watch when C7.6 puts the global verdict there).
+
+The bench of cuts of the audit (78 scenarios, 18 points) is in the
+repository: `orchestrator/cuts.rs` and `scripts/code-team-cuts.py`.
+
+## Addendum 2026-12-01: the low defects of the confirmation audit (pass 3)
+
+The audit of the second pass found no high or medium defect and five low ones
+(N-A to N-E), plus two items of the first audit left open (E3, E6). What
+changed, each with a test and a mutant:
+
+1. **The verdict waits for the surface too (N-A).** `seats()` checks that a
+   surface listens before it prices, reserves or pays: a window that lost its
+   lease while the builder worked leaves a loop that waits (`Drove::Later`),
+   nothing reserved, nothing judged.
+2. **A report whose step failed is taken again (N-B).** A line left `answered`
+   (its answer kept and counted, its free step not made) is taken up by the
+   window's next report, under the mandate's hold: the step is made, the loop
+   goes on, and nothing is counted twice. A loop that is no longer running
+   makes no step.
+3. **The bench kills what it says (N-C).** Every scenario of
+   `scripts/code-team-cuts.py` fixes one seed, found by trying seeds until the
+   first run really dies of SIGKILL at its point, and the run ends with
+   `killed == scenarios`. A point with no second pass (a line is lost by one
+   restart at a time, a finish happens once) is cut at its first pass, and the
+   result says `nth_fallback`. The random scenarios kill at a fraction of the
+   measured length of the run. The verifier counts the verdict's calls against
+   the verdict lines (I13): the operator writes `JUDGE <line>` before each
+   call, and a line asked twice, a call for a line that is not a verdict, or a
+   kept judgement nobody asked for is a violation.
+4. **The mutants that survived have their tests (N-D).** N12 (a second hello
+   renews the lease), N15 (`load_retrying`), N16 (`retrying`), N18 (the fix
+   `e79607cb7`: the read after the claim waits a busy database out, tested by
+   pausing the report between the claim and the read) and N27 (a loop that ends
+   settles its `answered` line).
+5. **One window holds the lease, and something goes on after a wait (N-E).**
+   - The lease names the window that said hello: the label of the
+     `tauri::Window` the command `code_team_loop_listen` ran in; the front sends
+     nothing new. A second window, while the first one's lease runs, is refused
+     and gets no turn. The paid event leaves by `emit_to` to the holder alone.
+     The lease is the app's: every mandate's turns go to the same window.
+   - What goes on after `Later` (a busy database) and at the 3 h deadline is
+     **the next hello of the surface**, which renews every 15 s. Every drive
+     leaves a wake in memory (`surface::Wakes`): now after a `Later`, at the
+     deadline of the line after a turn handed out, nothing for a loop that is
+     over or waits for a person. A hello takes what is due and drives those
+     loops again; the first hello of a launch still drives all of them. The
+     wake is a hint and never the truth (ADR-0018): lost with the process, it
+     is rebuilt by the sweep of the first hello, and a drive with nothing to do
+     changes nothing. A sweep that cannot read the running loops asks for all of
+     them. `background::sweep` is unchanged. Rejected: a timer task per loop
+     (a bare task holding the work, against ADR-0018) and driving every loop on
+     every renewal (a drive per mandate every 15 s for nothing).
+6. **The quote (E3)** counts the roles the loop calls: the lead (its work is
+   done before the cards) and the objection seat (a proof run, not a call) are
+   out of it, 13 % of the volume that was quoted for calls never made. Their
+   shares still sit in the caps, which this pass does not touch.
+7. **`finish` replayed (E6)** is now tested: cut after its event and made
+   again, it says it again, pays nothing and counts nothing twice. It stays
+   harmless only while it emits an event: the day the global verdict lives
+   there (C7.6), it needs a row of its own.
+
+**For C7.6, the lease as the window reads it.** The call is unchanged,
+`code_team_loop_listen(listening: bool)`, and the label is the window's own.
+Answer of the holder: `{"listening": true, "leaseSeconds": 45, "window":
+"<label>"}`. Answer of another window while the lease runs: `{"listening":
+false, "heldBy": "<label>"}`: it renews again at its next beat and takes the
+lease the moment the holder's one runs out. `listening: false` answers
+`{"listening": false}` and frees the lease only when it comes from the holder.
+The event `june://code-team` is sent to the holder only.
+
+## Addendum 2026-12-02: the low defects of the third audit (pass 4)
+
+The third audit closed the lot at 9.6 with four low defects (N-F to N-I) and
+one mutant it could not conclude (N41). What changed in the conduct:
+
+1. **A turn that no window could take is kept, not burned (N-I).** When the
+   lease runs out between the guard and the send, `Effects::emit` fails with
+   `surface::NO_WINDOW`. The line stays `intended` and alive, the request is
+   kept in memory (`UNSENT`), and the drive ends `Later`: no `Silent`, no
+   attempt spent, nothing counted. The next hello wakes the loop, and the drive
+   hands the same request to the new holder before it plans anything else.
+   Memory only (ADR-0018): after a restart the sweep loses the line, counted,
+   as for any line a process left. Any other failure of the send keeps its old
+   outcome, `Silent` at zero cost. A loop that is no longer running, or a line
+   no longer `intended`, drops the kept request and sends nothing.
+2. **The sending is a trait (N-H).** `wire::Wire` (`send_to`, `broadcast`) has
+   the app's implementation (`TauriWire`) and a recording double. `send_turn`
+   goes to the holder alone, `send_finish` to the holder or, with none, to all.
+   The API of `code_team_loop_listen` and the `Effects` trait are unchanged.
+3. **The delivery is tested with a holder that is not "main" and with a change
+   of holder (N-G).**
+4. **The bench requires every planned death of a chain (N-F).** A scenario
+   whose planned deaths did not all happen is a failure. A line is lost by one
+   sweep per restart, so `mid_lose_*` is cut once per restart, after a death
+   that leaves a line unanswered (after one that keeps the answer, a turn is
+   emitted and cut first), and a second pass of those points is the next
+   restart. Result: 78 scenarios of 78 cut, 24 chains of 24 with all their
+   deaths, 0 violation. Under the strict reading, 8 chains of 24 (not 2) had
+   fewer deaths than planned.
+5. **N41 (the bench ignores its seed)** is killed by `--find`: the seeds move
+   and two replan scenarios are no longer reached.

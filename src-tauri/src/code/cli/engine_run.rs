@@ -1726,19 +1726,8 @@ impl EngineRun<'_> {
     /// thread: they read files.
     async fn judge(&self, call: &permission::RuledCall) -> Action {
         let ask_value = permission::ask_of(call, &self.session_id, &self.dir, &self.state.model);
-        let Ok(ask) = serde_json::from_value::<crate::code::rules::Ask>(ask_value) else {
-            return Action::Deny;
-        };
-        let root = self.dir.clone();
-        let handle = tokio::runtime::Handle::current();
-        let answer = tokio::task::spawn_blocking(move || {
-            let facts =
-                |model: &str| handle.block_on(crate::code::rules::secrets::model_facts(model));
-            crate::code::rules::answer_with(&ask, Some(&root), true, &facts)
-        })
-        .await;
-        match answer {
-            Ok(answer) => {
+        match rules_answer(ask_value, self.dir.clone()).await {
+            Some(answer) => {
                 let action = permission::action_of(&answer);
                 if action != Action::Allow {
                     if let Some(message) = answer.get("message").and_then(Value::as_str) {
@@ -1747,7 +1736,7 @@ impl EngineRun<'_> {
                 }
                 action
             }
-            Err(_) => Action::Deny,
+            None => Action::Deny,
         }
     }
 
@@ -1802,6 +1791,20 @@ impl EngineRun<'_> {
             }
         }
     }
+}
+
+/// The code rules' answer to one call of an engine (`ask_value`, as
+/// `permission::ask_of` writes it), off this thread: they read files.
+/// `None`: the question could not be read, or the answer was lost.
+pub(super) async fn rules_answer(ask_value: Value, root: PathBuf) -> Option<Value> {
+    let ask = serde_json::from_value::<crate::code::rules::Ask>(ask_value).ok()?;
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let facts = |model: &str| handle.block_on(crate::code::rules::secrets::model_facts(model));
+        crate::code::rules::answer_with(&ask, Some(&root), true, &facts)
+    })
+    .await
+    .ok()
 }
 
 #[cfg(test)]

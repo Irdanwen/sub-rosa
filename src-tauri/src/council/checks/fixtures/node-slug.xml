@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="slugify lowercases and joins with dashes" time="0.000765" classname="test" failure="Expected values to be strictly equal:+ actual - expected+ 'Hello World'- 'hello-world'">
+		<failure type="testCodeFailure" message="Expected values to be strictly equal:+ actual - expected+ 'Hello World'- 'hello-world'">
+[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
++ actual - expected
+
++ 'Hello World'
+- 'hello-world'
+] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'Hello World'
+  - 'hello-world'
+  
+      at TestContext.&lt;anonymous> (file:///private/tmp/srx/nodeexp/checks/slug.test.mjs:5:10)
+      at Test.runInAsyncScope (node:async_hooks:214:14)
+      at Test.run (node:internal/test_runner/test:1081:25)
+      at Test.start (node:internal/test_runner/test:978:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:332:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'Hello World',
+    expected: 'hello-world',
+    operator: 'strictEqual'
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="slugify passes" time="0.000080" classname="test"/>
+	<!-- tests 2 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 1 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 43.996667 -->
+</testsuites>

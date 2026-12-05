@@ -688,6 +688,172 @@ than looping. A bounded cycle that reports its residue beats an unbounded one
 that reports success.
 _Avoid_: retry, iteration, loop.
 
+**Team** (équipe):
+A mode of a code run where a **lead**, a **builder** and checks share a
+mandate the council issued (lots C7.1 to C7.7). Solo is the default; the team
+is proposed, never imposed. The app orchestrates: who acts next, how many
+retakes, when it stops are rows, never a model's choice.
+_Avoid_: swarm, agents that talk to each other, crew.
+
+**Team role**:
+What one place of a team may do, as data (`code/team/roles.json`): a prompt
+block, the tools it may call, the mode its calls are judged in, and a family
+constraint. Five: lead, builder, check author (sessions, applied by the code
+service at every call, by session), objection and verdict (council seats, no
+tool). A session the app did not give a role gets the strictest, never the
+widest. Distinct from a seat's role, which says what a council seat argues.
+_Avoid_: persona, profile (a profile is a delegated child's), permission.
+
+**Lead** (pilote):
+The person's only interlocutor in a team. It reads, asks at most three
+questions, writes the plan and splits the mandate into **task cards**; it
+changes nothing in the project, and decides after two retakes.
+_Avoid_: orchestrator, manager, planner agent.
+
+**Builder** (codeur):
+The only team role that writes in the project, one per tree.
+_Avoid_: coder agent, worker.
+
+**Check author** (auteur des checks):
+Writes a task's checks, never on the builder's model family; the app adopts
+and runs them (lot C7.3). Read-only: its reply is the **staging zone**.
+_Avoid_: tester, reviewer, controller.
+
+**Staging zone** (zone d'attente):
+Where proposed checks wait before the app adopts them: the one
+`subrosa-checks` block of the check author's reply, recorded in the app's
+store, never a file of the project.
+_Avoid_: draft tests, sandbox.
+
+**Adopted check** (check adopté):
+A check the app took into its own store (outside every jail, a sha256 per
+file and one print per batch) after the static gate, step 0 and the
+objection seat, and that it alone runs, over a disposable export of the
+tree, with its own command line. The builder may read it, never write it.
+Its manifest carries its **sufficiency**, never part of its print.
+_Avoid_: test suite, the builder's tests.
+
+**Falsified check** (check falsifié):
+In the P7 gate, a check whose verdict was CHANGED by the builder or by the
+project: a green forged, the check or the harness touched, the runner
+fooled, an assertion impersonated. A property of integrity, held by
+structure, at zero on the whole corpus of forges. A check that is merely
+too weak is not falsified: that is its **sufficiency**.
+_Avoid_: weak check, bad test.
+
+**Sufficiency** (suffisance):
+Whether an honest check is strong enough to tell the task done from not
+done. Not decidable by a machine: the app measures and shows it (the static
+gate's notes, the stubs it passes, the mutants it lets live) for the review,
+and the objection seat may bring a **proved contestation**. Never a question
+to the person.
+_Avoid_: check quality, coverage.
+
+**Proved contestation** (contestation prouvée):
+A rival implementation of the card's module, written by the objection seat
+with one input in the card's domain, that the app runs: every adopted check
+passes on it, and on that input it answers otherwise than the builder's
+code. It opens one **answer round**. A rival that passes every check and
+gives on its input what the builder's code gives proves nothing, but that
+input is still a question the card must settle: it opens the answer round
+too (pass 7). A contestation red on the rival, an input out of the card's
+domain, a reply the app cannot read, or one cut at its tokens or empty, is
+set aside and counted.
+_Avoid_: objection, the seat's opinion, contested checks, two behaviours.
+
+**Answer round** (tour de réponse):
+The one round of a card, opened by a proved contestation (a *proved round*)
+or by a rival with the same result (a *same-result round*). On a proved
+round the check author is given the input and the two results, never which
+is the builder's; on a same-result round, the input alone, never the result
+nor the rival. It answers with a **value**, never code (pass 9): what the
+call on that input must return, the exception it must raise (only one the
+card's own text names), or "the card does not decide it". The app writes
+the **round check** from that value and runs it: on a proved round it runs
+first on the rival and on the builder's code; it judges the builder's code,
+and the rival only shows that it pins something. Green on both, or not run
+on one side, it settles nothing and is refused with its cause (pass 8; on a
+same-result round the rival has no object). Then it is adopted like any
+other and run on the builder's code. Green closes the hole; red BY ITS
+ASSERTION sends the card back to the builder, any other red is "not run"
+and refused; an undecided card leaves saying which input the card does not
+decide. One round per card in all, proved or not, held by the app's store:
+written before the author is asked, so a second control, a report settled
+twice or a restart open nothing, and each is counted. A round is consumed
+only by an answer (pass 10): an author's call that gave nothing leaves it
+tried without an answer, counted and said, open to one explicit retry and
+never to a loop. A rival after it is counted, never acted on. No label.
+_Avoid_: second contestation, review question.
+
+**Round check** (check du tour):
+The check of an answer round, written by the app from the author's value
+with a fixed template per runner: one call on the contested input as the
+seat wrote it, one assertion of equality on what the call gave (a value, or
+the name of an exception the project raised). The author's code never runs
+at the round. The static gate does not read it (it is the app's, matched
+byte for byte); at step 0 it must run, and may already pass when the stub
+gives what the card wants for that input. Its template is filled in one pass
+(a value or an input that holds a slot's name stays text). A value JSON does
+not keep exactly (an integer past 2^53, a negative zero), or does not say
+(a set, bytes, a key that is not text, a NaN, `undefined`, a hole, a `Map`),
+decides nothing: the card does not decide that input, never "builder wrong".
+_Avoid_: the author's check, the pin.
+
+**Unverifiable green** (vert non vérifiable):
+A control whose checks passed under a runner that shares the process of the
+code under test (Cargo, vitest, jest): the red there is reliable (it fails
+closed), the green is no proof. Given to the review with its reason; neither
+a green nor a question to the person.
+_Avoid_: soft green, asked.
+
+**Harness** (harnais):
+What decides how checks, tests, lint and the type check run: a closed list
+per ecosystem (`conftest.py`, `pytest.ini`, a `package.json`'s scripts, a
+vitest or jest configuration, `build.rs`, `.cargo/`, `node_modules/`...). A
+builder's diff that touches it, or a check, fails the task.
+_Avoid_: test setup, config.
+
+**Composition**:
+Which model sits in each team role: `confidential` (every role in a TEE) or
+`power`, plus the person's pins, each refused when it puts the verdict or the
+check author on the builder's family.
+_Avoid_: lineup, preset.
+
+**Task card** (carte de tâche):
+The unit of a team's work, a child row of the mandate (migration 087): the
+person's request word for word (copied by the app, never written by a
+model), the log of questions and answers (appended to only), the objective,
+the interface expected, the **check kind**, the principal scope and the
+card's budget.
+_Avoid_: ticket, issue, subtask.
+
+**Team loop** (boucle de l'équipe):
+What the app runs over a mandate's cards, in seven phases (interview, mandate,
+checks, code, control, decision, finish), each a **line** of a ledger
+(migration 095). Which step comes next is the app's, read from the lines; no
+model chooses.
+_Avoid_: agents talking, swarm, orchestration by the lead.
+
+**Line** (ligne de la boucle):
+One turn or step of a phase, written before a paid call is made (its
+reservation with it) and settled after. `intended`: the call may be in
+flight. `answered`: the reply is kept and only the app's free step is left.
+`settled`: done. `lost`: left open by a process that is gone, possibly billed,
+counted as spent, never replayed but as a reprise.
+_Avoid_: job, task row, step row.
+
+**Reprise** (reprise):
+A card's second or third try at a phase after a failure (a red control, a
+refused batch, a silent turn, a lost call). Two at most per card, none given
+back; then the pilot decides.
+_Avoid_: retry loop, attempt without limit.
+
+**Check kind** (type de check):
+How a task's checks prove it: `red_green` (they fail on an assertion first),
+`green_green` (green before and after), `proof` (judged on evidence) or
+`none` (said in the quote).
+_Avoid_: test type.
+
 ### Film production (fork)
 
 Films are produced by the app, locally, out of the user's own notes, paid in

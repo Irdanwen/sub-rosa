@@ -53,6 +53,9 @@ mod auto_routes;
 mod forks;
 mod http;
 mod process;
+mod team;
+pub use team::spawn_of_command;
+use team::team_standing;
 pub mod unattended;
 mod wiki_routes;
 
@@ -656,7 +659,8 @@ pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
     command
         .env_remove(COORDS_ENV)
         .env_remove(COORDS_FD_ENV)
-        .env_remove(SPAWN_ENV);
+        .env_remove(SPAWN_ENV)
+        .env_remove(crate::code::team::guard::TEAM_ENV);
     for name in OLD_ENV {
         command.env_remove(name);
     }
@@ -1392,6 +1396,21 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 .as_ref()
                 .map(|(id, subject)| (id.clone(), subject.full_args_sha256.clone()));
             let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            // The team's role answers first (lot C7.1): read from what the
+            // app bound to this exact session and the token it asks with,
+            // never from the call or its lineage, which only restrict.
+            let team = team_standing(request, own_token, &ask.session_id, &lineage);
+            if team.is_team() {
+                let root = team
+                    .run_id()
+                    .and_then(run_by_id)
+                    .map(|run| run.folder().to_path_buf())
+                    .or_else(|| spawn_facts(request, own_token).1);
+                if let Some(refused) = crate::code::team::guard::judge(&team, &ask, root.as_deref())
+                {
+                    return (200, refused);
+                }
+            }
             let (allowed, folder, run_id) = match lookup(&lineage) {
                 Some(run) => (
                     may_act(request, own_token, &run, true).await,
@@ -1404,8 +1423,15 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         None,
                         run_id,
                     ),
-                    // No run follows the session: no code rule applies.
-                    None => return (200, json!({"tracked": false})),
+                    // No run follows the session: no code rule applies,
+                    // unless it is a team's, refused then (its rules could
+                    // not be judged).
+                    None => {
+                        return match crate::code::team::guard::unfollowed(&team, &ask) {
+                            Some(refused) => (200, refused),
+                            None => (200, json!({"tracked": false})),
+                        }
+                    }
                 },
             };
             // A run the auto mode's net paused answers first (lot C8.1).
@@ -1474,7 +1500,10 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             match tokio::task::spawn_blocking(move || {
                 let facts =
                     |model: &str| handle.block_on(crate::code::rules::secrets::model_facts(model));
-                crate::code::rules::answer_with(&ask, root.as_deref(), jailed, &facts)
+                // The team's role was judged above, with this token.
+                crate::code::team::guard::judged(|| {
+                    crate::code::rules::answer_with(&ask, root.as_deref(), jailed, &facts)
+                })
             })
             .await
             {

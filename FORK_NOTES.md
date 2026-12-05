@@ -540,7 +540,8 @@ Vocabulaire : la section « The council (fork) » de [CONTEXT.md](CONTEXT.md).
 | `src-tauri/src/council/parse.rs` | extraction du premier objet JSON équilibré |
 | `src-tauri/src/council/deliberate.rs` | la séance : aveugle → questions → second tour → présidence → objection |
 | `src-tauri/src/council/evidence.rs` | ce que le verdict a le droit de lire (diff git, sinon mtime) |
-| `src-tauri/src/council/verdict.rs` | trois lentilles, réconciliation mécanique, résumé |
+| `src-tauri/src/council/verdict.rs` | trois lentilles, réconciliation mécanique, résumé ; pour une équipe (C7.4), les checks de l'app en troisième source, qui ne font que retirer des « satisfied » |
+| `src-tauri/src/council/checks/` | les checks adoptés d'une équipe (lots C7.3/C7.4) : zone d'attente, garde statique (`vet.rs`, corpus `corpus/`), magasin à empreintes hors jail (`store.rs`), étape 0 et contrôle dans le jail avec la ligne de commande de l'app (`exec.rs`), lecture des rapports structurés (`outcome.rs`), liste fermée du harnais (`harness.rs`), siège d'objection (`objection.rs`) ; passe 2 : la sonde de discrimination (`probe.rs`, stubs écrits par l'app, marques tirées à chaque sonde), les dossiers de dépendances prêtés en lecture seule (`deps.rs`), les manipulations du cadre de test lues dans le diff du codeur (`framework.rs`), le rapport pytest par un plugin de l'app sur un canal à jeton, et la mesure exécutée pour de vrai (`run_tests.rs`, `corpus/run/`). Touche aussi `hermes_bridge/headless.rs` (prison des checks : réseau de C4.1, arbre en lecture seule ; prison de la CLI : dépendances en lecture seule) et `hermes_bridge/sandbox_profile.rs` (`dependency_folders_read_only`, aussi pour le runtime Code de la fenêtre), deux fichiers propres au fork |
 | `src/lib/council.ts` | types, bindings, estimation de coût par appel |
 | `src/components/agent/council/` | `CouncilSitting`, `MandateEditor`, `VerdictPanel` |
 | `src/components/settings/CouncilSettingsSection.tsx` | Réglages › Conseil |
@@ -6487,6 +6488,55 @@ bureau ne l'applique que si elle correspond à SON propre enregistrement.
 - **Migration** : 085 rejouée par `split_sql_statements` (déclencheurs).
 
 
+## L'équipe : rôles et cartes de tâche (lots C7.1 et C7.2, 2026-11-18)
+
+Les rôles d'une équipe sont des **données** (`src-tauri/src/code/team/roles.json`,
+lu par `include_str!` et validé en entier) : pilote, codeur, auteur des checks
+(sessions Hermes, appliquées par le service de code à chaque `pre_tool_call`,
+par session), siège d'objection et juge du verdict (sièges du Council, sans
+outil). Les cartes de tâche sont des enfants de `council_mandates`.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/team/` (`mod.rs`, `roles.rs` +
+  `roles.json`, `pins.rs` (`code-team.json` dans le dossier de configuration de
+  l'app), `guard.rs`, `cards.rs`, `commands.rs`, tests `roles_tests.rs`,
+  `guard_tests.rs`, `cards_tests.rs`, `plugin_tests.rs`),
+  `src-tauri/migrations/087_code_team_tasks.sql` (déclencheurs : journal en
+  ajout seul, demande figée, carte supprimée seulement avec son mandat).
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : les six commandes `code::team::commands::code_team_*`
+    dans la seule liste desktop (`tests/shared_commands.rs` dit `code::team::`).
+  - `src-tauri/src/db/migrations.rs` : 087 rejouée après 085, par
+    `split_sql_statements` (déclencheurs).
+  - `CONTEXT.md` : Team, Team role, Lead, Builder, Check author, Composition,
+    Task card, Check kind (section du Council).
+- **Fichiers fork modifiés** : `code/mod.rs` (module `team`),
+  `code/service/mod.rs` (`/rules/decide` demande d'abord le rôle :
+  `team_standing` puis `team::guard::judge`, une session d'équipe que nul run
+  ne suit est refusée ; `spawn_of_command` ; `apply_env` retire
+  `SUBROSA_CODE_TEAM`), `hermes/subrosa_code.py` (`SUBROSA_CODE_TEAM` lu au
+  chargement, il ne fait que restreindre : un runtime d'équipe sans
+  coordonnées refuse tout), `tests/shared_commands.rs`, `docs/parity/code.md`.
+- **Au re-merge** : aucun fichier de Hermes ni de `june-api/` n'est touché.
+
+### Passe 2 (2026-11-19, après l'audit indépendant, 7,1/10)
+
+- **Silence** : dans un runtime d'équipe (`SUBROSA_CODE_TEAM`), `_follow_state` dit
+  `followed` pour toute session, vide comprise : service muet, jeton inconnu, réponse
+  illisible ou `tracked: false` refusent (`_team_runtime`, `_untracked` dans
+  `hermes/subrosa_code.py`).
+- **Décision partagée** : `rules::answer_trusting_with` demande d'abord
+  `team::guard::off_route` ; seule la route `/rules/decide`, qui a jugé le rôle avec le
+  jeton, l'appelle sous `team::guard::judged`. Un moteur ACP (`cli/engine_run.rs`,
+  `rules_answer`) reçoit donc le refus d'équipe.
+- **Familles** : `code/team/families.json`, table fermée du catalogue texte (une famille par
+  poids de base), id inconnu refusé ; plus `council::seats::model_family` pour l'équipe.
+- **Budget** : la somme des cartes est bornée par ce qui reste au run du mandat
+  (`cards::remaining_for_mandate`).
+- **087** : statut des cartes en liste fermée, mandat qui a des cartes jamais remplacé.
+- **Fichiers fork modifiés (complément)** : `code/rules/mod.rs`, `code/cli/engine_run.rs`
+  (+ `engine_run_tests.rs`), `code/service/mod.rs`, `docs/parity/code.md`,
+  `src/locales/*.json`.
+
 ## Le CLI comme service sur une machine de la personne (lot C6.4, 2026-11-18, addendum d'ADR-0130)
 
 `subrosa-code serve` : un processus sans fenêtre et sans aucune connexion
@@ -7564,3 +7614,24 @@ l'étape de l'appel, comme des changements à relire.
 - **`archive.rs`** : `columns`, `dump_table` et `restore_table` refusent tout nom hors `ARCHIVED_TABLES` (garde locale) ;
   `columns` et `restore_table` sont privées. Les colonnes d'un INSERT viennent du schéma vivant, jamais du fichier : deux tests
   de `archive::tests` le tiennent.
+
+## La boucle de l'équipe (lot C7.5, 2026-11-30, ADR-0132, migration 095)
+
+Les sept phases d'une équipe sont des lignes (`code_team_loops`, `code_team_lines`),
+pilotées par l'app (`src-tauri/src/code/team/orchestrator/`) : l'écriture de la ligne d'un
+appel payant, avec sa réservation sur le plafond du rôle et le budget de la carte, précède
+l'appel ; un redémarrage lit une ligne restée ouverte comme perdue (comptée, jamais rejouée
+sauf en reprise comptée, deux par carte puis le pilote) ; un tour à la fois par carte, un
+écrivain par arbre (index partiels) ; tout ce qui est illisible arrête la boucle. Le
+balayage du lancement l'appelle (`background::sweep`).
+
+Fichiers amont ou partagés touchés (à relire à un re-merge) :
+- `src-tauri/src/background.rs` : un appel, `#[cfg(desktop)]`, après `sweep_left_homes` ;
+- `src-tauri/src/lib.rs` : quatre commandes de la boucle dans la liste desktop, et quatre
+  commentaires resserrés (le plafond de 2000 lignes ne bouge pas) ;
+- `src-tauri/src/db/migrations.rs` : 095 à la suite de 087 ;
+- `src-tauri/src/code/team/cards.rs` : `create_more` (le replan du pilote) ;
+- `src-tauri/src/council/checks/{exec_on_green,deps}.rs` et `hermes_bridge/sandbox_profile.rs` :
+  portage (la fifo de l'exécution séparée n'existe que sous Unix, deux fonctions de profil
+  et un test réservés à macOS) ; les passes de C7.3/C7.4 ne les touchent pas.
+- locales : 14 phrases de la boucle dans les six langues et `backend-messages.json`.

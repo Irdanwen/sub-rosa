@@ -264,6 +264,9 @@ pub(crate) mod checked;
 #[path = "shadow_walked.rs"]
 mod walked;
 
+#[path = "shadow_trees.rs"]
+mod trees;
+
 #[path = "shadow_git.rs"]
 pub(crate) mod git;
 

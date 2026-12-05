@@ -26,6 +26,7 @@
 //! extraction and `longform` already use (ADR-0027).
 
 pub mod capture;
+pub mod checks;
 pub mod deliberate;
 pub mod evidence;
 pub mod mandate;

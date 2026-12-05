@@ -226,6 +226,32 @@ fn exited(pid: u32) -> bool {
 /// run. Nothing runs without a profile, or off macOS.
 #[cfg(target_os = "macos")]
 pub(crate) fn run(request: &Request<'_>, watch: &dyn Watch) -> Ran {
+    run_until(request, watch, &AtomicBool::new(false))
+}
+
+/// [`run`], `ended` set the moment its leader exits, before its run is
+/// swept: what a run beside it may stop on (the checks' separation, so the
+/// two ends are swept together, not one after the other).
+#[cfg(target_os = "macos")]
+pub(crate) fn run_telling(request: &Request<'_>, watch: &dyn Watch, ended: &AtomicBool) -> Ran {
+    run_with(request, watch, &AtomicBool::new(false), Some(ended))
+}
+
+/// [`run`], ended early once `stop` is set (the checks' separation, pass 3
+/// of C7.3/C7.4: the project's process ends when the runner it serves has):
+/// then as at its deadline, its own group first, then its whole run.
+#[cfg(target_os = "macos")]
+pub(crate) fn run_until(request: &Request<'_>, watch: &dyn Watch, stop: &AtomicBool) -> Ran {
+    run_with(request, watch, stop, None)
+}
+
+#[cfg(target_os = "macos")]
+fn run_with(
+    request: &Request<'_>,
+    watch: &dyn Watch,
+    stop: &AtomicBool,
+    told: Option<&AtomicBool>,
+) -> Ran {
     use std::process::{Command, Stdio};
     let Some(profile) = request.launch.profile.as_deref() else {
         return Ran::default();
@@ -311,12 +337,15 @@ pub(crate) fn run(request: &Request<'_>, watch: &dyn Watch) -> Ran {
             ended = true;
             break;
         }
-        if over.load(Ordering::SeqCst) {
+        if over.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     let overflowed = over.load(Ordering::SeqCst);
+    if let Some(told) = told {
+        told.store(true, Ordering::SeqCst);
+    }
     watch.before_the_end();
     #[cfg(test)]
     if let Some(harness) = &harness {
@@ -370,6 +399,18 @@ pub(crate) fn run(request: &Request<'_>, watch: &dyn Watch) -> Ran {
 /// Off macOS there is no jail to run a folder's command in: nothing runs.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn run(_request: &Request<'_>, _watch: &dyn Watch) -> Ran {
+    Ran::default()
+}
+
+/// Off macOS: nothing runs.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn run_until(_request: &Request<'_>, _watch: &dyn Watch, _stop: &AtomicBool) -> Ran {
+    Ran::default()
+}
+
+/// Off macOS: nothing runs.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn run_telling(_request: &Request<'_>, _watch: &dyn Watch, _ended: &AtomicBool) -> Ran {
     Ran::default()
 }
 

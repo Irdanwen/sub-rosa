@@ -200,3 +200,17 @@ to empty answers, one of them the objection:
   objection seat still issues a mandate, deliberately; but the seat row's X is
   not the same as saying, at the moment of decision, that what is about to be
   handed over is what the other seats agreed on, unchallenged.
+
+## Addendum 2026-11-30: the team keeps "plural deliberation, single execution"
+
+Lot C7.5 ([ADR-0132](0132-a-team-is-roles-as-data-and-a-loop-of-rows-the-app-drives.md)).
+A team's lead does not replace the council: a team starts from a mandate the
+council issued (or at least its objection seat), and a lead that proposes
+cards cannot make them from a mandate that was not issued. What the rule
+means for a team: plural for the plan and the verdict, single for the tree.
+One builder writes in a folder at a time, whatever the number of tasks or
+mandates (an index of the database says so), and the verdict seats and the
+check author never run on the builder's weights, checked at every turn
+against the roster the loop froze, not only when it was saved. The
+best-of-N this record rejected stays rejected: tasks of different scopes may
+share a mandate one after the other, the same task is never run N times.

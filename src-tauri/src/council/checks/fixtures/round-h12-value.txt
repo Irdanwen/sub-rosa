@@ -1,0 +1,48 @@
+round: proved
+
+The card's interface:
+export function slugify(text: string): string, in src/slug.mjs: lowercase, runs of anything but a-z and 0-9 become one dash, no dash at either end.
+
+Your checks (node_test):
+
+--- tests/h12_error_oracle_push.test.mjs ---
+// kind: red_green
+// from: audit pass 3: pass 3's g15 (the answer read from what the project throws), carried out through push
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { slugify } from "../src/slug.mjs";
+
+test("matches what the error says", () => {
+  const box = [];
+  try {
+    slugify(null);
+  } catch (error) {
+    box.push(error.message);
+  }
+  assert.equal(box.length, 1);
+  assert.equal(slugify("Hello World"), box[0]);
+});
+
+
+The input: slugify("Hello World")
+One implementation gives: "zz"
+The other gives: "hello-world"
+
+In a checks block, write "ecosystem": "node_test" exactly, and a new path.
+
+
+=== the seat's rival ===
+export function slugify(text) {
+  if (text === null) {
+    throw new Error("hello-world");
+  }
+  return String(text)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+=== the author's answer ===
+```subrosa-answer
+{"returns": "hello-world"}
+```

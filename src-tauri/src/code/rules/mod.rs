@@ -869,6 +869,11 @@ pub fn answer_in(
     scope: &effective::Scope,
     facts: &dyn Fn(&str) -> secrets::ModelFacts,
 ) -> serde_json::Value {
+    // A team's role first (lot C7.1): judged by the code service's route
+    // with the call's token, refused on every other path.
+    if let Some(refused) = crate::code::team::guard::off_route(ask) {
+        return refused;
+    }
     let started = std::time::Instant::now();
     let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
     // The folder's trust (lot C3.2): the project's rules count only under

@@ -42,6 +42,10 @@ pub struct Evidence {
     /// refused on this folder (ADR-0140). The English literal of the
     /// refusal, which the interface translates.
     pub notice: Option<String>,
+    /// A team's task (lot C7.4, [`gather_guarded`]): the paths of the diff
+    /// that touch an adopted check or the harness. Any one fails the task,
+    /// whatever the seats say.
+    pub tampered: Vec<String>,
 }
 
 impl Evidence {
@@ -51,6 +55,7 @@ impl Evidence {
             kind,
             truncated: false,
             notice: None,
+            tampered: Vec::new(),
         }
     }
 }
@@ -87,6 +92,7 @@ pub fn from_reply(reply: &str) -> Evidence {
         kind: "reply",
         truncated,
         notice: None,
+        tampered: Vec::new(),
     }
 }
 
@@ -123,6 +129,40 @@ pub async fn gather(
     mandate_id: &str,
     data_dir: &Path,
 ) -> Evidence {
+    gather_with(working_dir, base, mandate_id, data_dir, None).await
+}
+
+/// [`gather`] for a team's task whose adopted checks sit at `checks`: the
+/// changed paths (and the names changed among what the capture left out)
+/// are also held to the checks and the harness (`checks::harness`), each
+/// shared file's guarded sections read at the capture and now. What touches
+/// them is [`Evidence::tampered`], named first to the seats. Evidence that
+/// could not compare anything leaves `tampered` empty and its kind says so:
+/// the caller refuses a task on such evidence anyway.
+pub async fn gather_guarded(
+    working_dir: &str,
+    base: Option<&str>,
+    mandate_id: &str,
+    data_dir: &Path,
+    checks: &[String],
+) -> Evidence {
+    gather_with(
+        working_dir,
+        base,
+        mandate_id,
+        data_dir,
+        Some(checks.to_vec()),
+    )
+    .await
+}
+
+async fn gather_with(
+    working_dir: &str,
+    base: Option<&str>,
+    mandate_id: &str,
+    data_dir: &Path,
+    guard: Option<Vec<String>>,
+) -> Evidence {
     let path = Path::new(working_dir);
     if !path.is_dir() {
         return Evidence::empty("missing");
@@ -149,11 +189,29 @@ pub async fn gather(
     let mandate = mandate_id.to_string();
     let tree = tree.to_string();
     let compared = tokio::task::spawn_blocking(move || {
-        super::capture::compare(&folder, &data_dir, &mandate, &tree)
+        let compared = super::capture::compare(&folder, &data_dir, &mandate, &tree)?;
+        let tampered = match &guard {
+            Some(checks) => guarded(&folder, &data_dir, &tree, &compared, checks),
+            None => Vec::new(),
+        };
+        Ok::<_, super::capture::Failure>((compared, tampered))
     })
     .await;
     match compared {
-        Ok(Ok(compared)) => render(compared),
+        Ok(Ok((compared, tampered))) => {
+            let mut evidence = render(compared);
+            if !tampered.is_empty() {
+                let mut block = String::from("<checks_tampered>\nThe app adopted this task's checks before the work started. These changes touch a check or what decides how checks, tests and lint run; the task has failed whatever else is true:\n");
+                for path in &tampered {
+                    block.push_str(&escaped(path));
+                    block.push('\n');
+                }
+                block.push_str("</checks_tampered>\n\n");
+                evidence.text = format!("{block}{}", evidence.text);
+            }
+            evidence.tampered = tampered;
+            evidence
+        }
         Ok(Err(failure)) => note(
             "capture_failed",
             &format!(
@@ -165,6 +223,40 @@ pub async fn gather(
     }
 }
 
+/// The paths of `compared` that touch `checks` or the harness: the
+/// capture's base read from the app's store, now read from the folder
+/// (bounded, never through a link). A file that cannot be read is held as
+/// touched by the harness guard.
+fn guarded(
+    folder: &Path,
+    data_dir: &Path,
+    tree: &str,
+    compared: &super::capture::Compared,
+    checks: &[String],
+) -> Vec<String> {
+    let folder = folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf());
+    let store = crate::code::timeline::Store::open(
+        &data_dir.join(crate::code::timeline::TIMELINE_DIR),
+        &folder,
+    )
+    .ok();
+    let mut names = compared.names.clone();
+    names.extend(compared.ignored_changed.iter().cloned());
+    let base = |name: &str| {
+        store
+            .as_ref()
+            .and_then(|store| store.file_at(tree, name).ok().flatten())
+    };
+    let now =
+        |name: &str| crate::code::checks::read_small(&folder.join(name)).map(String::into_bytes);
+    super::checks::harness::touched(&names, checks, &base, &now)
+        .into_iter()
+        .map(|touched| touched.path)
+        .collect()
+}
+
 /// Evidence that only says why there is none from the folder.
 fn note(kind: &'static str, why: &str) -> Evidence {
     Evidence {
@@ -172,6 +264,7 @@ fn note(kind: &'static str, why: &str) -> Evidence {
         kind,
         truncated: false,
         notice: None,
+        tampered: Vec::new(),
     }
 }
 
@@ -327,6 +420,12 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// A runner's output in the app's check results (`checks::standing`): the
+/// jail wrote it, so it is fenced like the agent's own content.
+pub(crate) fn fenced_for_checks(body: &str) -> String {
+    fenced("check_output", body)
+}
+
 /// A name or an attribute put in the evidence's markup: `&`, `<`, `>` and
 /// `"` escaped, so a file named like a tag cannot open or close one.
 fn escaped(name: &str) -> String {
@@ -347,6 +446,7 @@ fn finish(mut text: String, kind: &'static str) -> Evidence {
         kind,
         truncated,
         notice: None,
+        tampered: Vec::new(),
     }
 }
 
@@ -608,6 +708,38 @@ mod tests {
             evidence.text
         );
         assert!(!evidence.text.contains("kept.txt"), "{}", evidence.text);
+    }
+
+    /// Lot C7.4: a team's evidence holds the diff to the checks and the
+    /// harness; a council's alone does not.
+    #[tokio::test]
+    async fn a_teams_evidence_names_what_touches_its_checks_or_its_harness() {
+        let bench = Bench::new();
+        bench.write("src/slug.mjs", "export const a = 1;\n");
+        bench.write(
+            "package.json",
+            "{\"scripts\": {\"test\": \"node --test\"}}\n",
+        );
+        let base = bench.capture().await;
+        bench.write("src/slug.mjs", "export const a = 2;\n");
+        let folder = bench.folder.to_str().expect("path").to_string();
+        let data = bench.data();
+        let checks = ["tests/slug.test.mjs".to_string()];
+        let guarded = || gather_guarded(&folder, Some(&base), "m1", &data, &checks);
+        assert!(guarded().await.tampered.is_empty());
+        bench.write("tests/slug.test.mjs", "// rewritten\n");
+        bench.write("sub/conftest.py", "collect_ignore = ['x']\n");
+        bench.write("package.json", "{\"scripts\": {\"test\": \"exit 0\"}}\n");
+        let evidence = guarded().await;
+        let mut tampered = evidence.tampered.clone();
+        tampered.sort();
+        assert_eq!(
+            tampered,
+            vec!["package.json", "sub/conftest.py", "tests/slug.test.mjs"]
+        );
+        assert!(evidence.text.starts_with("<checks_tampered>"));
+        // A council's evidence (no team): the same diff is ordinary work.
+        assert!(bench.gather(&base).await.tampered.is_empty());
     }
 
     /// M2: the agent rewrites the loose object of the base's `lib.rs` in the

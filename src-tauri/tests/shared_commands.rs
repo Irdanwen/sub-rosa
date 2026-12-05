@@ -65,6 +65,12 @@ fn platform_specific(name: &str) -> bool {
         // The window takes a phone turn to hand it to a run it holds (lot
         // C6.3): only a desk runs runs.
         "code::phone::desk::",
+        // The team (lots C7.1 and C7.2): its roles applied to the desktop
+        // runtime's sessions, its cards children of the desktop's council
+        // mandates. The phone sees the team's queue through the run's
+        // sealed mirror (lot C7.6, ADR-0130), never through a command on
+        // its own database.
+        "code::team::",
         // The Code mode block of each message, by model family (lot C1.4).
         "code::prompts::",
         // The run's guards: its budget and a call's kept output, for a

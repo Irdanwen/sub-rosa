@@ -113,6 +113,49 @@ fn each_engine_has_its_own_name_and_the_watch_takes_a_known_one() {
     );
 }
 
+/// Lot C7.1, the audit's M2: the code rules an ACP engine's call is judged
+/// by (`judge`, through `rules_answer`) carry the team's role. An engine
+/// cannot prove which runtime asks, so a team session there is refused,
+/// even one bound to the builder, while a Solo session is ruled as before.
+#[tokio::test]
+async fn an_engines_call_from_a_team_session_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = std::path::PathBuf::from("/");
+    let permission::Classified::Ruled(call) =
+        permission::classify(Some("Bash"), &json!({"command": "ls"}), &root, &home)
+    else {
+        panic!("a shell call is ruled");
+    };
+    let roster = crate::code::team::guard::roles()
+        .unwrap()
+        .roster("power", &Default::default(), &[])
+        .unwrap();
+    let unique = |name: &str| format!("{name}-{}", uuid::Uuid::new_v4().simple());
+    for role in ["builder", "lead"] {
+        let session = unique(role);
+        crate::code::team::guard::bind(&unique("spawn"), &session, role, &unique("run"), &roster)
+            .unwrap();
+        let ask = permission::ask_of(&call, &session, &root, "kimi-k2-7-code");
+        let answer = rules_answer(ask, root.clone()).await.unwrap();
+        assert_eq!(
+            permission::action_of(&answer),
+            Action::Deny,
+            "{role}: {answer}"
+        );
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("cannot carry a team session"),
+            "{answer}"
+        );
+    }
+    let solo = permission::ask_of(&call, &unique("solo"), &root, "kimi-k2-7-code");
+    let answer = rules_answer(solo, root.clone()).await.unwrap();
+    assert_ne!(answer["reason"], "role", "{answer}");
+}
+
 /// No watch on Windows (lot X1): starting one is an error that says so,
 /// and the hidden command fails, never a watch that would not hold.
 #[cfg(windows)]
