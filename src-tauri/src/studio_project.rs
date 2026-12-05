@@ -12,6 +12,8 @@ const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_GENERATION_BYTES: usize = 256 * 1024;
 const MAX_REVISION: i64 = 9_007_199_254_740_990;
 const CONFLICT: &str = "studio_project_conflict";
+/// A take-back that found a file in the project: the project stays.
+const NOT_EMPTY: &str = "studio_project_not_empty";
 const INVALID_DOCUMENT: &str = "studio_project_invalid_document";
 const INVALID_ID: &str = "studio_project_invalid_id";
 const STORAGE_ERROR: &str = "studio_project_storage_error";
@@ -49,6 +51,11 @@ pub struct SaveProjectRequest {
 pub struct DeleteProjectRequest {
     pub id: String,
     pub expected_revision: i64,
+    /// Delete only a project no file belongs to: the take-back of an
+    /// "Untitled project" made for a render, which Rust may have filed into
+    /// it already without touching its revision (ADR-0170).
+    #[serde(default)]
+    pub only_if_empty: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -253,6 +260,14 @@ async fn delete_project(pool: &SqlitePool, request: DeleteProjectRequest) -> Res
     }
     let source: String = row.try_get("document").map_err(storage_error)?;
     let document: Value = serde_json::from_str(&source).map_err(storage_error)?;
+    if request.only_if_empty
+        && document
+            .get("artifactIds")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| !ids.is_empty())
+    {
+        return Err(NOT_EMPTY.into());
+    }
     if let Some(note_id) = document.get("readingNoteId").and_then(Value::as_str) {
         let running = query(
             "SELECT 1 FROM shot_lists WHERE note_id = ? AND status IN ('pending', 'running')",
@@ -289,6 +304,9 @@ async fn delete_project(pool: &SqlitePool, request: DeleteProjectRequest) -> Res
         let mut ids: Vec<String> = serde_json::from_str(&raw).map_err(storage_error)?;
         let before = ids.len();
         ids.retain(|id| id != &request.id);
+        if request.only_if_empty && ids.len() != before {
+            return Err(NOT_EMPTY.into());
+        }
         if ids.len() != before {
             query("UPDATE studio_artifact_metadata SET project_ids = ? WHERE id = ?")
                 .bind(serde_json::to_string(&ids).map_err(storage_error)?)
@@ -565,8 +583,9 @@ async fn record_landed(
                     .map_err(storage_error)?
                     .try_get("project_ids")
                     .map_err(storage_error)?;
-            let mut ids: Vec<String> = serde_json::from_str(&raw).map_err(storage_error)?;
-            if !ids.iter().any(|known| known == project) {
+            // An unreadable membership loses the filing, not the prompt.
+            let parsed: Option<Vec<String>> = serde_json::from_str(&raw).ok();
+            if let Some(mut ids) = parsed.filter(|ids| !ids.iter().any(|known| known == project)) {
                 ids.push(project.to_owned());
                 ids.sort();
                 query("UPDATE studio_artifact_metadata SET project_ids = ? WHERE id = ?")
@@ -898,7 +917,8 @@ mod tests {
                 &pool,
                 DeleteProjectRequest {
                     id: "film-one".into(),
-                    expected_revision: 2
+                    expected_revision: 2,
+                    only_if_empty: false,
                 }
             )
             .await
@@ -911,6 +931,7 @@ mod tests {
             DeleteProjectRequest {
                 id: "film-one".into(),
                 expected_revision: 1,
+                only_if_empty: false,
             },
         )
         .await
@@ -1567,6 +1588,70 @@ mod tests {
             listed[0].generation.as_ref().expect("generation")["prompt"],
             "A fox"
         );
+    }
+
+    /// The home takes back the "Untitled project" it made for a render that
+    /// failed. Rust may have filed the render into it first without taking a
+    /// revision, so the revision alone cannot tell: the take-back asks for an
+    /// empty project, and a project that holds a file stays.
+    #[tokio::test]
+    async fn a_take_back_leaves_a_project_a_file_landed_in() {
+        let pool = migrated().await;
+        let saved = save_project(&pool, request(None, json!({ "schemaVersion": 1 })))
+            .await
+            .expect("project");
+        let landed = json!({ "id": "fox.png", "kind": "image" });
+        record_landed(&pool, "fox.png", &landed, Some("film-one"))
+            .await
+            .expect("filed");
+        let take_back = || DeleteProjectRequest {
+            id: "film-one".into(),
+            expected_revision: saved.summary.revision,
+            only_if_empty: true,
+        };
+        assert_eq!(
+            delete_project(&pool, take_back()).await.unwrap_err(),
+            NOT_EMPTY
+        );
+        assert!(get_project(&pool, "film-one").await.unwrap().is_some());
+        assert_eq!(
+            stored_members(&pool, "fox.png").await,
+            Some(vec!["film-one".to_owned()])
+        );
+        // Emptied, the same take-back goes through.
+        query("UPDATE studio_artifact_metadata SET project_ids = '[]'")
+            .execute(&pool)
+            .await
+            .expect("empty it");
+        delete_project(&pool, take_back())
+            .await
+            .expect("taken back");
+        assert!(get_project(&pool, "film-one").await.unwrap().is_none());
+    }
+
+    /// An unreadable membership loses the filing, not the prompt the file
+    /// was made with.
+    #[tokio::test]
+    async fn an_unreadable_membership_still_records_the_generation() {
+        let pool = migrated().await;
+        save_project(&pool, request(None, json!({ "schemaVersion": 1 })))
+            .await
+            .expect("project");
+        query("INSERT INTO studio_artifact_metadata (id, title, project_ids) VALUES ('fox.png', '', 'broken')")
+            .execute(&pool)
+            .await
+            .expect("seed");
+        let landed = json!({ "id": "fox.png", "kind": "image", "prompt": "A fox" });
+        record_landed(&pool, "fox.png", &landed, Some("film-one"))
+            .await
+            .expect("recorded");
+        let generation: String =
+            query("SELECT generation FROM studio_artifact_metadata WHERE id = 'fox.png'")
+                .fetch_one(&pool)
+                .await
+                .expect("row")
+                .get("generation");
+        assert!(generation.contains("A fox"));
     }
 
     #[tokio::test]

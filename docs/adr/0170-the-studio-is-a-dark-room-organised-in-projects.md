@@ -148,8 +148,22 @@ Decision 5, as built by B3a:
 - The home asks for its project only when a picture is actually queued, so
   a render answered on the spot still makes "Untitled project" only once it
   lands, and a project made for a queued render that then fails is taken
-  away again. One case is left: a queued render whose submission is
-  uncertain and whose project was taken away lands in the gallery alone.
+  away again, only if no file is in it (`onlyIfEmpty` on
+  `studio_project_delete`, checked in the deleting transaction): Rust files
+  a landed render without taking a revision, so the revision cannot tell. A
+  project that cannot be made costs the queued render its filing, not the
+  render.
+- What is left, knowingly: a queued render whose submission is uncertain and
+  whose project was taken away lands in the gallery alone; a project made
+  for a render whose webview was killed (not frozen) before the render
+  failed stays, empty, in the list; and a crash between completing the job
+  row and filing it loses the filing, as it already lost the prompt. Filing
+  it again at the next sweep was refused: it would put back a file the
+  person had taken out of the project since.
+- The migration skips a document or a membership that does not parse as
+  JSON, and its `ALTER` is tolerated when the column is already there (the
+  runner now reads past a file's header comment): a migration that fails
+  stops the app from opening.
 - The bar's count of renders in flight lost a synchronous render when the
   home or the image desk was left mid-render. That was not this gap: a
   synchronous render writes no row, and its count lived in the surface's

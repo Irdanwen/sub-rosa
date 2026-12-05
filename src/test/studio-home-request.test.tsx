@@ -210,7 +210,7 @@ describe("the home's request box", () => {
     ).toBeInTheDocument();
     const saves = commands("studio_project_save") as Array<{ request: { id: string } }>;
     expect(commands("studio_project_delete")).toEqual([
-      { request: { id: saves[0].request.id, expectedRevision: 1 } },
+      { request: { id: saves[0].request.id, expectedRevision: 1, onlyIfEmpty: true } },
     ]);
     expect(screen.getByRole("button", { name: "Project, New project" })).toBeInTheDocument();
   });
@@ -358,6 +358,32 @@ describe("the home's request box", () => {
     ]);
   });
 
+  it("still queues the render when its project cannot be made, and says where it went", async () => {
+    const base = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "studio_project_save") throw new Error("disk full");
+      return base?.(command, args);
+    });
+    mocks.generateImages.mockImplementation(
+      async (
+        _model: string,
+        body: Record<string, unknown>,
+        _signal: unknown,
+        queue: (body: Record<string, unknown>) => Promise<string>,
+      ) => [await queue(body)],
+    );
+    renderHome();
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    expect(
+      await screen.findByText("Saved in the gallery. It could not be added to a project.", {
+        selector: ".studio-home-landed-where",
+      }),
+    ).toBeInTheDocument();
+    expect(mocks.queued.map((entry) => entry.projectId)).toEqual([undefined]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("keeps the membership Rust already wrote, and adds the picture to the project's document", async () => {
     mocks.projects = [
       { id: "p-film", name: "My film", archived: false, revision: 2, updatedAt: "2026-11-01" },
@@ -406,7 +432,7 @@ describe("the home's request box", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The render failed upstream.");
     const saves = commands("studio_project_save") as Array<{ request: { id: string } }>;
     expect(commands("studio_project_delete")).toEqual([
-      { request: { id: saves[0].request.id, expectedRevision: 1 } },
+      { request: { id: saves[0].request.id, expectedRevision: 1, onlyIfEmpty: true } },
     ]);
   });
 

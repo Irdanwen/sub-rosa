@@ -47,7 +47,7 @@ interface NativeImageJob {
 /** The Studio project a queued picture is filed into, asked for only when
  * the picture is actually queued, so a render answered on the spot makes no
  * project before it lands. */
-export type ProjectOfRender = () => Promise<string>;
+export type ProjectOfRender = () => Promise<string | undefined>;
 
 /** Native owns the request and durable polling. Subscribe before queueing so
  * an immediate completion cannot race the listener. On restart the ordinary

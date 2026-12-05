@@ -163,18 +163,22 @@ pub async fn media_job_start(
             &serde_json::json!(request.url_fields).to_string(),
         )
         .await?;
-    // The upstream job is already paid for: a project id that cannot be one
-    // only loses the filing, never the render.
+    // The upstream job is already paid for: a project id that cannot be one,
+    // or that cannot be written, only loses the filing, never the render nor
+    // its runner.
     if let Some(project) = request
         .project_id
         .as_deref()
         .filter(|id| valid_project_id(id))
     {
-        sqlx::query::query("UPDATE media_jobs SET project_id = ? WHERE id = ?")
+        if let Err(error) = sqlx::query::query("UPDATE media_jobs SET project_id = ? WHERE id = ?")
             .bind(project)
             .bind(&job.id)
             .execute(&repos.pool)
-            .await?;
+            .await
+        {
+            eprintln!("media job {}: could not name its project: {error}", job.id);
+        }
     }
     let stored = repos
         .get_media_job(&job.id)

@@ -114,7 +114,11 @@ export function projectResolver(target: string, projects: readonly ProjectSummar
  * failed request would leave an empty "Untitled project" behind. */
 export async function dropUnusedProject(project: FilingTarget | undefined): Promise<void> {
   if (!project?.created) return;
-  await deleteProject(project.id, project.created.revision).catch(() => undefined);
+  // Only if no file is in it: Rust files a queued render the moment it
+  // lands, without taking a revision, so the revision alone cannot tell.
+  await deleteProject(project.id, project.created.revision, { onlyIfEmpty: true }).catch(
+    () => undefined,
+  );
 }
 
 /** Puts a file that was just saved into its project and remembers it as the

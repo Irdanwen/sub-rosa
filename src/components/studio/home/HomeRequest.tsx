@@ -167,7 +167,15 @@ export function HomeRequest({
     // take the render off the bar while it is still on its way.
     const release = beginRenders();
     const destination = projectResolver(sentTo, projects);
-    const queuedInto = async () => (await destination.resolve()).id;
+    // A project that cannot be made costs the queued render its filing, not
+    // the render: it lands in the gallery, and the filing below says so.
+    const queuedInto = async () => {
+      try {
+        return (await destination.resolve()).id;
+      } catch {
+        return undefined;
+      }
+    };
     let artifact: StudioArtifact;
     let base64: string;
     try {

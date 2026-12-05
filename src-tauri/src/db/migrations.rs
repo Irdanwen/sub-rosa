@@ -89,8 +89,18 @@ async fn replay_statements(
 }
 
 /// The column an `ALTER TABLE <table> ADD [COLUMN] <name> …` statement adds.
+/// The first statement of a file carries the file's header comment, so the
+/// `--` lines before it are skipped: otherwise the tolerance of a column
+/// already there never applies to a file that opens with its `ALTER`.
 fn added_column(statement: &str) -> Option<&str> {
-    let mut words = statement.split_whitespace();
+    let mut code = statement.trim_start();
+    while code.starts_with("--") {
+        code = code
+            .split_once('\n')
+            .map_or("", |(_, rest)| rest)
+            .trim_start();
+    }
+    let mut words = code.split_whitespace();
     let is =
         |word: Option<&str>, expected: &str| word.is_some_and(|w| w.eq_ignore_ascii_case(expected));
     if !is(words.next(), "ALTER") || !is(words.next(), "TABLE") {
@@ -813,6 +823,28 @@ mod split_tests {
         assert_eq!(first, second, "a recorded file is not replayed");
     }
 
+    /// A file replayed after its column landed (a crash before the ledger
+    /// row, a second runner, an edited comment) must not stop the app from
+    /// opening: 111 opens with its header comment, then the `ALTER`.
+    #[tokio::test]
+    async fn a_file_that_opens_with_a_comment_tolerates_its_column_already_there() {
+        let pool = sqlx_sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("memory db");
+        run_migrations(&pool).await.expect("first run");
+        sqlx::query::query(
+            "DELETE FROM schema_migrations WHERE name = '111_media_job_project.sql'",
+        )
+        .execute(&pool)
+        .await
+        .expect("forget 111");
+        run_migrations(&pool)
+            .await
+            .expect("111 replays over its own column");
+    }
+
     #[test]
     fn a_trigger_body_stays_in_one_statement() {
         let sql = "-- a comment with a ; in it\n\
@@ -863,5 +895,12 @@ mod added_column_tests {
         assert_eq!(added_column("alter table t add \"c\" INTEGER"), Some("c"));
         assert_eq!(added_column("ALTER TABLE t RENAME TO u"), None);
         assert_eq!(added_column("CREATE TABLE t (c TEXT)"), None);
+        assert_eq!(
+            added_column(
+                "-- why\n--\n  -- more\nALTER TABLE media_jobs ADD COLUMN project_id TEXT"
+            ),
+            Some("project_id")
+        );
+        assert_eq!(added_column("-- only a comment"), None);
     }
 }
