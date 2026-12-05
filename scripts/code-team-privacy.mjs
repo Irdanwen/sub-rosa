@@ -41,7 +41,8 @@ const catalog = from
     });
 
 const text = (catalog.data ?? []).filter((model) => model.carpe_diem_type === "text");
-if (text.length < 50) throw new Error(`only ${text.length} text models: refusing to write a thin table`);
+if (text.length < 50)
+  throw new Error(`only ${text.length} text models: refusing to write a thin table`);
 
 const models = {};
 for (const model of [...text].sort((a, b) => (a.id < b.id ? -1 : 1))) {
