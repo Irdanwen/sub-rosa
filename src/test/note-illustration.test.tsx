@@ -488,6 +488,8 @@ describe("the window that makes the picture", () => {
       }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Illustrate this passage" });
+    // A stage lent to the note: the app's theme, not the Studio's dark room.
+    expect(dialog.getAttribute("data-stage-room")).toBe("app");
     const field = (await screen.findByDisplayValue("A lighthouse in fog")) as HTMLTextAreaElement;
     expect(dialog.textContent).toMatch(/private model/);
     expect(dialog.textContent).toMatch(/3\.9 credits|3,9 credits/);

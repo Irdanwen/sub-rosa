@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client";
 import { NotePreview } from "../components/note-editor/NotePreview";
 import { WordProcessorToggle } from "../components/note-editor/WordProcessorToggle";
 import { observeNoteIllustrations } from "../lib/note-illustration";
+import { initTheme } from "../lib/theme";
 
 // A fake backend, so the revision surface can be driven without a sidecar and
 // without a paid call. It speaks enough of the Tauri bridge for `listen` and
@@ -341,4 +342,6 @@ function Lab() {
 }
 
 observeNoteIllustrations();
+// The theme the app would apply, from `os-june:theme` or the system's.
+initTheme();
 createRoot(document.getElementById("root") as HTMLElement).render(<Lab />);
