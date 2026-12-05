@@ -9,11 +9,8 @@ import "../styles/preferences.css";
 import { useState } from "react";
 import { NoteDetailScreen } from "../components/mobile/screens/NoteDetailScreen";
 import type { NoteDto } from "../lib/tauri";
-import { initTheme } from "../lib/theme";
 
 document.documentElement.dataset.shell = "mobile";
-// The theme the app would apply, from `os-june:theme` or the system's.
-initTheme();
 
 /** Every block a phone shows, a table wider than the screen among them. */
 export const PHONE_SEED = [

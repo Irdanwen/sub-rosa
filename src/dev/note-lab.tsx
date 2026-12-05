@@ -10,6 +10,7 @@ import { NotePreview } from "../components/note-editor/NotePreview";
 import { PageViewToggle, WordProcessorToggle } from "../components/note-editor/WordProcessorToggle";
 import { setPageView, setPageZoom, setPaperPreference } from "../lib/note-page/preference";
 import { observeNoteIllustrations } from "../lib/note-illustration";
+import { initTheme } from "../lib/theme";
 
 // A fake backend, so the revision surface can be driven without a sidecar and
 // without a paid call. It speaks enough of the Tauri bridge for `listen` and
@@ -403,6 +404,8 @@ function Lab() {
 }
 
 observeNoteIllustrations();
+// The theme the app would apply, from `os-june:theme` or the system's.
+initTheme();
 // `?shell=phone&mobile=1`: the phone's own note screen, in its shell, with
 // its sheets (C5). `&seed=blocks` a note with every block a phone shows.
 if (params.get("shell") === "phone") {

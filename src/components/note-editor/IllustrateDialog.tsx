@@ -198,6 +198,7 @@ export function IllustrateDialog({
       <div
         ref={surface}
         className="stage note-illustrate"
+        data-stage-room="app"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
