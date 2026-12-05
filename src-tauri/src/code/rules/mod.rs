@@ -573,6 +573,9 @@ thread_local! {
 }
 
 /// The runtime's home as this test's thread alone sees it, until dropped.
+/// Its limit: a read made from another thread (a `spawn_blocking`, a
+/// worker of a multi-threaded runtime) does not see it and reads the
+/// process's home; a test that uses it reads on its own thread.
 #[cfg(test)]
 pub(crate) struct TestRuntimeHome;
 

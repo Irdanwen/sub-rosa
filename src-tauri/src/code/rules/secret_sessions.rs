@@ -123,6 +123,13 @@ thread_local! {
 /// whatever the order or the filter, and no other test (nor `use_home`,
 /// which every test that builds a runtime's command calls, at any moment)
 /// moves it under it.
+///
+/// Its limit: it is this THREAD's. A read made from another thread (a
+/// `spawn_blocking`, a worker of a multi-threaded runtime, a thread the
+/// test starts) does not see it and reads the process's folder. A test
+/// that uses it reads the marks on its own thread (`block` runs a
+/// current-thread runtime there); one that cannot, sets the process's
+/// folder under `TEST_FOLDER` instead.
 #[cfg(test)]
 pub(crate) struct TestFolder {
     _dir: tempfile::TempDir,

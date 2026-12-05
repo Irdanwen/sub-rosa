@@ -217,6 +217,48 @@ fn a_git_folder_replaced_by_a_copy_is_not_the_repository() {
     assert_eq!(std::fs::read(root.join("lib.rs")).unwrap(), b"fn c1() {}\n");
 }
 
+/// G1, its known limit (test hygiene, second pass; ADR-0124, addendum of
+/// 2026-12-05): a `.git` DELETED, then replaced by a copy, is not the
+/// person's repository either. The identity is the pair (device, inode):
+/// ext4 hands the freed inode to the next folder made, so under Linux the
+/// copy can take the original's number and pass for it (5 times in 5 on the
+/// NUC, audit of the first pass). Not fixed here: the identity is the
+/// Windows lot's to change now (`shadow_git`). The way out is the folder's
+/// birth time (`statx`, `Metadata::created`), which differed every time.
+/// macOS (APFS) does not give an inode back so: the test runs there.
+#[test]
+#[cfg_attr(
+    target_os = "linux",
+    ignore = "known limit: ext4 reuses a deleted .git's inode for its copy (ADR-0124, addendum of 2026-12-05)"
+)]
+fn a_git_folder_deleted_then_replaced_by_a_copy_is_not_the_repository() {
+    let _reset = Reset;
+    let Some(bench) = repository() else {
+        return;
+    };
+    let root = bench.folder.clone();
+    let store = Store::open(&bench.root, &root).unwrap();
+    let run = RunTimeline::start("run_recopied_git", store).unwrap();
+    let n0 = run.steps().last().unwrap().n;
+    let aside = bench.root.parent().unwrap().join("git-copy-deleted");
+    begin_call(&run, "c1", "terminal", &[]);
+    copy_tree(&root.join(".git"), &aside);
+    // Deleted first, then the copy made in its place: the inode is free.
+    std::fs::remove_dir_all(root.join(".git")).unwrap();
+    copy_tree(&aside, &root.join(".git"));
+    write(&root, ".git/payload.sh", b"evil\n");
+    write(&root, "lib.rs", b"fn c1() {}\n");
+    let n1 = end_call(&run, "c1").expect("c1");
+    assert!(
+        named(&run, ".git", LeftOutWhy::InsideGit),
+        "{:?}",
+        run.left_out()
+    );
+    assert!(!sure(&run, n1));
+    let refused = run.rewind(n0, false).map(|_| ()).unwrap_err();
+    assert_eq!(refused.code, "code_timeline_git_moved");
+}
+
 /// G1: the identity is the one the run took when it opened. A run taken up
 /// again (a new process, a store opened after the swap) still knows the
 /// person's folder, not the `.git` that stands there now.
