@@ -1081,7 +1081,7 @@ pub(crate) fn cli_jail_profile_for_tests(
 }
 
 mod checks_jail;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) use checks_jail::checks_jail_profile;
 pub(crate) use checks_jail::{checks_jail_profile_for, ChecksRole};
 

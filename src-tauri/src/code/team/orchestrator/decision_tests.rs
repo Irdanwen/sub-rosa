@@ -17,7 +17,7 @@ use super::test_support::{
 use super::{Outcome, Status};
 use crate::code::team::cards::{self, Author, LogKind};
 
-async fn count(pool: &SqlitePool, sql: &str) -> i64 {
+async fn count(pool: &SqlitePool, sql: &'static str) -> i64 {
     query(sql).fetch_one(pool).await.unwrap().get("n")
 }
 
