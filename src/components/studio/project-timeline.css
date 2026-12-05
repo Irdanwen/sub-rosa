@@ -633,6 +633,20 @@
   .project-timeline {
     grid-template-columns: minmax(200px, 240px) minmax(0, 1fr) minmax(220px, 260px);
   }
+  /* A narrow monitor keeps its keys on one line and the time under them;
+   * the format is in the inspector. */
+  .project-timeline-transport {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--sp-2) var(--sp-4);
+  }
+  .project-timeline-transport-keys {
+    order: -1;
+  }
+  .project-timeline-transport > .project-timeline-time:last-child {
+    display: none;
+  }
   .project-timeline-format {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

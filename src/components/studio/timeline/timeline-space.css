@@ -25,7 +25,11 @@
 }
 
 .project-timeline-media .studio-gallery-tools {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
+}
+
+.project-timeline-media .studio-gallery-search {
+  flex-basis: 100%;
 }
 
 .project-timeline-media .studio-gallery-tools .btn {
@@ -34,7 +38,7 @@
 
 .project-timeline-media .studio-gallery-grid,
 .project-timeline-media .studio-gallery-folders {
-  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
   gap: var(--sp-3);
 }
 
