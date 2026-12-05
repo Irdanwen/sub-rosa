@@ -20,7 +20,11 @@ export const ARRIVAL_WINDOW_MS = 10 * 60 * 1000;
 /** Arrivals closer together than this share one chime. */
 export const CHIME_GAP_MS = 1500;
 
-function reducedMotion(): boolean {
+/** Files the person made with their own hands: a montage they exported is
+ * not news to them, as an import is not. */
+const OWN_GESTURES: readonly string[] = ["assembly"];
+
+export function reducedMotion(): boolean {
   try {
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   } catch {
@@ -55,8 +59,22 @@ export function useArrivalSound(): [boolean, (on: boolean) => void] {
   const [on, setOn] = useState(arrivalSoundOn);
   useEffect(() => {
     const sync = () => setOn(arrivalSoundOn());
+    // The person's choice here or in another window, and the system's when
+    // they have not chosen.
     window.addEventListener(ARRIVAL_SOUND_EVENT, sync);
-    return () => window.removeEventListener(ARRIVAL_SOUND_EVENT, sync);
+    window.addEventListener("storage", sync);
+    let motion: MediaQueryList | undefined;
+    try {
+      motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      motion.addEventListener?.("change", sync);
+    } catch {
+      // No media queries: the stored choice is all there is.
+    }
+    return () => {
+      window.removeEventListener(ARRIVAL_SOUND_EVENT, sync);
+      window.removeEventListener("storage", sync);
+      motion?.removeEventListener?.("change", sync);
+    };
   }, []);
   return [on, setArrivalSound];
 }
@@ -73,6 +91,7 @@ export function arrivals(
       (artifact) =>
         !seen.has(artifact.id) &&
         Boolean(artifact.model) &&
+        !OWN_GESTURES.includes(artifact.model) &&
         now - artifact.createdAt < ARRIVAL_WINDOW_MS,
     )
     .map((artifact) => artifact.id);

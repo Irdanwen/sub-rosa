@@ -74,6 +74,8 @@ describe("what counts as an arrival", () => {
           file("render", "flux", 1000),
           // The person's own import: already seen.
           file("import", "", 1000),
+          // The person's own export from the timeline: not news to them.
+          file("export", "assembly", 1000),
           // Found, not arriving: synced from another device long after.
           file("synced", "flux", ARRIVAL_WINDOW_MS + 1),
         ],
