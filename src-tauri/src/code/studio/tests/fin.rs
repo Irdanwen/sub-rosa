@@ -484,6 +484,38 @@ fn the_kept_folder_has_a_ceiling_in_number_and_in_size() {
     assert!(others.iter().all(|p| !p.exists()));
 }
 
+/// (test hygiene, second pass, B8) A Generate that started within its
+/// quote's life holds its paid picture past that life: the person may take
+/// up to `ANSWER_WAIT` to answer the card, and a sweep at the 30th minute
+/// lost a picture a Generate of the 29th was writing. Once the Generate is
+/// over, the picture past its life goes, as before.
+#[test]
+fn a_picture_held_by_a_generate_outlives_its_quote_until_the_generate_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("studio-kept");
+    std::fs::create_dir_all(&folder).unwrap();
+    let paid = orphan(&folder, "paid", 31, 100);
+    let stale = orphan(&folder, "stale", 31, 100);
+    let live = std::collections::HashSet::from([paid.clone(), stale.clone()]);
+    let in_hand = studio::InHand::new(&Some(studio::Kept {
+        file: paid.clone(),
+        usd: 0.0,
+        digest: Vec::new(),
+    }));
+    studio::sweep_kept_with(&folder, &live, 32, u64::MAX, u64::MAX);
+    assert!(paid.exists(), "a picture a Generate holds was swept");
+    assert!(
+        !stale.exists(),
+        "control: past its life, held by no Generate"
+    );
+    drop(in_hand);
+    studio::sweep_kept_with(&folder, &live, 32, u64::MAX, u64::MAX);
+    assert!(
+        !paid.exists(),
+        "the Generate is over: past its life, it goes"
+    );
+}
+
 // --- D11: the kept picture is checked again before it is written -----------
 
 /// A picture kept is written only if it is the picture that was kept: one
