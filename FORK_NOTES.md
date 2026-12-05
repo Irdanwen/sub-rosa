@@ -887,7 +887,7 @@ section « Writing a note (fork) » de [CONTEXT.md](CONTEXT.md).
 
 ### La vue Page et le PDF (lot C4b, 2026-12)
 
-La vue Page annonce ce que donnera l'export PDF de C4a (ADR-0176) : même
+La vue Page ([ADR-0178](docs/adr/0178-the-page-view-replays-the-pdf-writers-pagination.md)) annonce ce que donnera l'export PDF de C4a (ADR-0176) : même
 papier, mêmes marges, même typographie (Helvetica sans crénage, Courier pour
 le code), mêmes règles de coupe. Elle est faite **avant la fusion** des deux
 branches, donc elle ne peut pas encore lire les constantes du rédacteur : elle
