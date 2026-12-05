@@ -136,6 +136,10 @@ impl Effects for Chaos {
         true
     }
 
+    fn runtime_place(&self) -> bool {
+        true
+    }
+
     async fn case(&self, work: &Work<'_>, control: &Controlled) -> Result<Case, String> {
         self.s.case(work, control).await
     }

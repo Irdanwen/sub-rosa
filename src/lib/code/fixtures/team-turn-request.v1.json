@@ -1,0 +1,14 @@
+{
+  "lineId": "line-1",
+  "mandateId": "mandate-1",
+  "taskId": "task-1",
+  "phase": "code",
+  "role": "builder",
+  "model": "kimi-k2-7-code",
+  "attempt": 0,
+  "turn": 0,
+  "session": null,
+  "tree": "/work/acme",
+  "prompt": "Repository brief.\n\nTask 1.",
+  "reservedUsd": 0.8
+}

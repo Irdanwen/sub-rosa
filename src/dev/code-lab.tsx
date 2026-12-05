@@ -21,6 +21,16 @@ import { createLabRail, railHandlers, railSeams } from "./code-lab-rail";
 import { createLabReview, reviewHandlers } from "./code-lab-review";
 import { createLabSession, sessionHandlers } from "./code-lab-session";
 import { LAB_FILES, LAB_FOLDER, LAB_TOOL_PARTS } from "./code-lab-tools";
+import {
+  labTeamDigest,
+  labTeamView,
+  type TeamScenario,
+  TEAM_MANDATE,
+  teamHandlers,
+} from "./code-lab-team";
+import { TeamPhone } from "../components/mobile/screens/code/TeamPhone";
+import { TeamSurface } from "../components/code/team/TeamSurface";
+import { registerTeamTurnExecutor } from "../lib/code/team-turns";
 
 const params = new URLSearchParams(window.location.search);
 const surface = params.get("surface") ?? "tools";
@@ -38,7 +48,20 @@ const session = createLabSession(LAB_FILES);
 const approved: string[] = [];
 const sent: { sessionId: string; text: string }[] = [];
 const send = (channel: unknown, message: unknown) => window.__codeLab?.send(channel, message);
+// `?surface=team&scenario=working|decision|answer|lost|finished|start`.
+const scenario = params.get("scenario") ?? "working";
+const teamState = {
+  view: scenario === "start" ? null : labTeamView(scenario as TeamScenario),
+};
+registerTeamTurnExecutor(async () => ({
+  reply: null,
+  session: null,
+  costUsd: null,
+  inputTokens: null,
+  outputTokens: null,
+}));
 const lab = installLabBridge({
+  ...teamHandlers(teamState),
   // `&trust=0`: a project the person has not trusted (no terminal).
   ...sessionHandlers(session, send, params.get("trust") !== "0"),
   hermes_bridge_file_text: ({ request }) =>
@@ -125,7 +148,29 @@ function SessionSurface() {
   );
 }
 
+function TeamLab() {
+  return (
+    <main className="code-lab" data-surface="team">
+      <TeamSurface mandateId={TEAM_MANDATE} />
+    </main>
+  );
+}
+
+function TeamPhoneLab() {
+  return (
+    <main className="code-lab" data-surface="teamphone">
+      <TeamPhone
+        team={labTeamDigest(scenario as TeamScenario)}
+        onAnswer={async () => {}}
+        answerState={params.get("state")}
+      />
+    </main>
+  );
+}
+
 const SURFACES: Record<string, () => JSX.Element> = {
+  team: TeamLab,
+  teamphone: TeamPhoneLab,
   session: SessionSurface,
   tools: ToolsSurface,
   review: ReviewSurface,

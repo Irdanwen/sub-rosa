@@ -74,6 +74,11 @@ const CLOSED_MODULES = new Set([
   // Lot X2, second pass: an icon and one sentence, no state, no effect, no
   // import but the icon, the sentence's catalog and React's own types.
   "src/components/code/CodeSpaceMark.tsx",
+  // Lot C7.6: the team's queue on the phone, read only. Both are sealed: the
+  // digest module imports the language module and JSON alone, and the screen
+  // imports the digest module and the language module.
+  "src/lib/code/team-digest.ts",
+  "src/components/mobile/screens/code/TeamPhone.tsx",
 ]);
 
 /// The shells that mount a reader without reading anything themselves (lot

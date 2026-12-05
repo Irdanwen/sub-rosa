@@ -127,3 +127,28 @@ async fn a_turn_inside_its_deadline_stays_alive() {
     let swept = drive::resume_pool(&pool, &Script::default()).await;
     assert_eq!(swept[0].1, Drove::Parked(line));
 }
+
+/// A turn that has no runtime place is not reserved: the chat in Code mode
+/// keeps its place, the loop waits, and nothing is spent (lot C7.6, pass 2).
+#[tokio::test]
+async fn with_no_runtime_place_no_turn_is_reserved_and_the_loop_says_why() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let crowded = Script::default();
+    *crowded.no_runtime_place.lock().unwrap() = true;
+    let drove = drive::drive(&pool, &crowded, "m1").await;
+    assert_eq!(drove, Drove::Later(drive::NO_RUNTIME_PLACE.into()));
+    assert!(crowded.emitted().is_empty(), "no turn was asked");
+    let snapshot = ledger::load(&pool, "m1").await.unwrap();
+    assert!(
+        snapshot.lines.iter().all(|line| !line.paid),
+        "no paid line was written, nothing was reserved"
+    );
+    // The place frees: the same loop goes on.
+    *crowded.no_runtime_place.lock().unwrap() = false;
+    assert!(matches!(
+        drive::drive(&pool, &crowded, "m1").await,
+        Drove::Parked(_)
+    ));
+}

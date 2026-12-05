@@ -1028,7 +1028,7 @@ fn a_mirror_of_the_first_lots_is_still_admitted() {
         .filter(|c| !super::OPTIONAL_COLUMNS.contains(c))
         .collect();
     assert_eq!(required, FIRST_LOTS);
-    assert_eq!(super::OPTIONAL_COLUMNS, ["sandboxed"]);
+    assert_eq!(super::OPTIONAL_COLUMNS, ["sandboxed", "team"]);
 }
 
 #[test]

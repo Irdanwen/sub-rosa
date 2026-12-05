@@ -263,6 +263,7 @@ fn write_engine_profile(options: &EngineOptions<'_>, home: &Path) -> Option<Path
             working_dir: options.working_dir,
             write_grant: true,
             jail_tmp: &jail_tmp,
+            runtime_root: None,
         },
         &loopback,
         &listen,

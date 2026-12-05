@@ -15,6 +15,12 @@ use super::verdict::{Case, Judged, SeatJudgement};
 use super::Outcome;
 use crate::code::team::cards::{self, NewCard};
 
+/// The runtime places are the process's, and a test that holds or counts
+/// them holds this first, so that two of them never see one another's.
+pub fn places() -> &'static tokio::sync::Mutex<()> {
+    &crate::hermes_bridge::code_runtime::TEST_PLACES
+}
+
 pub async fn pool() -> SqlitePool {
     let pool = sqlx_sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -110,6 +116,8 @@ pub struct Script {
     pub control_calls: Mutex<usize>,
     /// No surface listens (the handshake is not made).
     pub no_surface: Mutex<bool>,
+    /// No runtime is free for a turn (a chat in Code mode holds the place).
+    pub no_runtime_place: Mutex<bool>,
     /// The length of the evidence the seats are sent.
     pub evidence_chars: Mutex<usize>,
     /// How many calls the seats take, one entry a seat asked (default 1).
@@ -194,6 +202,10 @@ impl Effects for Script {
 
     fn surface_listening(&self) -> bool {
         !*self.no_surface.lock().unwrap()
+    }
+
+    fn runtime_place(&self) -> bool {
+        !*self.no_runtime_place.lock().unwrap()
     }
 
     async fn case(&self, _work: &Work<'_>, _control: &Controlled) -> Result<Case, String> {

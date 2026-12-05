@@ -72,6 +72,10 @@ struct Team {
     spawns: HashSet<String>,
     runs: HashSet<String>,
     refusals: VecDeque<Refusal>,
+    /// How many times a continuation was followed, by run (tests only: the
+    /// proof that the run's frame loop calls [`follow`]).
+    #[cfg(test)]
+    followed: HashMap<String, u64>,
 }
 
 static TEAM: LazyLock<Mutex<Team>> = LazyLock::new(|| Mutex::new(Team::default()));
@@ -187,6 +191,17 @@ pub fn bind(
         if *existing == binding {
             return Ok(binding);
         }
+        // The same session of the same run, on the same role and model,
+        // served by a new runtime (the builder's run resumed at the next
+        // task): the role is the same, only its runtime is new.
+        if existing.role == binding.role
+            && existing.run_id == binding.run_id
+            && existing.model == binding.model
+        {
+            team.bindings.insert(session.to_string(), binding.clone());
+            team.spawns.insert(spawn.to_string());
+            return Ok(binding);
+        }
         return Err(AppError::new(
             "code_team_session_bound",
             "This session already has a role in a team; a role is fixed when its session is created.",
@@ -196,6 +211,46 @@ pub fn bind(
     team.spawns.insert(spawn.to_string());
     team.runs.insert(run_id.to_string());
     Ok(binding)
+}
+
+/// The session the runtime forked from the one it was serving at a
+/// compaction, as its `session.info` frame says (lot C7.6, pass 2): the
+/// stored id the frame names, when it belongs to `runtime_session` and is
+/// not that session's own. Anything else gives nothing, and the frame is
+/// left alone.
+#[must_use]
+pub fn continuation_of(frame: &Value, runtime_session: &str) -> Option<String> {
+    if frame.get("type").and_then(Value::as_str) != Some("session.info") {
+        return None;
+    }
+    if frame.get("session_id").and_then(Value::as_str) != Some(runtime_session) {
+        return None;
+    }
+    frame
+        .pointer("/payload/stored_session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| id_ok(id))
+        .map(str::to_string)
+}
+
+/// A continuation the runtime announced was bound to its role (lot C7.6,
+/// pass 3). Counted in tests, which is how the call from the run's frame loop
+/// is seen: binding the same session again changes nothing else.
+pub fn followed(run_id: &str) {
+    #[cfg(test)]
+    {
+        *team().followed.entry(run_id.to_string()).or_insert(0) += 1;
+    }
+    #[cfg(not(test))]
+    let _ = run_id;
+}
+
+/// How many continuations of `run_id` were followed (tests).
+#[cfg(test)]
+#[must_use]
+pub fn followed_count(run_id: &str) -> u64 {
+    team().followed.get(run_id).copied().unwrap_or(0)
 }
 
 /// The team of `run_id` ends: its sessions' roles are forgotten, and the

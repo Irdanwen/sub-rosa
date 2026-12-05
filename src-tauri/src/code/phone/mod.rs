@@ -36,6 +36,8 @@ use super::approvals;
 use crate::domain::types::AppError;
 
 #[cfg(desktop)]
+pub mod answer;
+#[cfg(desktop)]
 pub mod desk;
 pub mod notice;
 
@@ -43,8 +45,12 @@ pub mod notice;
 pub const SAY: &str = "phone_say";
 /// A stop said or touched on the phone: the run's turn is interrupted.
 pub const STOP: &str = "phone_stop";
+/// An answer to the pilot's question of a team's task card, said or typed on
+/// the phone (lot C7.6, pass 2). Its `call_id` names the question
+/// (`answer:<card>:<question>`, [`answer_call_id`]), its text is the answer.
+pub const ANSWER: &str = "phone_answer";
 /// The tools of a phone turn: a closed list.
-pub const TURN_TOOLS: &[&str] = &[SAY, STOP];
+pub const TURN_TOOLS: &[&str] = &[SAY, STOP, ANSWER];
 /// The rule a phone turn's row names, and only a phone turn's.
 pub const TURN_RULE: &str = "phone";
 /// The word a stop carries: nothing the person said is needed to stop. A
@@ -74,6 +80,13 @@ pub const OUTCOMES: &[&str] = &[
     "not_accepted:expired",
     "not_accepted:clock",
     "not_accepted:invalid",
+    // An answer to the pilot (lot C7.6, pass 2): kept and the team goes on,
+    // or not kept because the question is no longer open, the gesture was
+    // refused, or the desk could not record it.
+    "answered",
+    "not_answered:closed",
+    "not_answered:refused",
+    "not_answered:failed",
 ];
 /// The engines a phone turn may be given to: the ones the app hands a turn
 /// to through its runtime's gateway. A run of another engine is answered at
@@ -101,6 +114,35 @@ const INTENT_DOMAIN: &str = "subrosa-code-phone-intent-v1";
 #[must_use]
 pub fn turn_hash(tool: &str, run_id: &str, call_id: &str, text: &str) -> String {
     approvals::framed_sha256(TURN_DOMAIN, &[tool, run_id, call_id, text])
+}
+
+/// The call id of the gesture that answers question `question` of the task
+/// card at position `card` (the number the digest shows, from 1).
+#[must_use]
+pub fn answer_call_id(card: i64, question: i64) -> String {
+    format!("answer:{card}:{question}")
+}
+
+/// The card and the question an answer's call id names, or `None` for any
+/// other text: two plain decimal numbers, no sign, no leading zero, in the
+/// ranges the digest carries (`mirror::team`).
+#[must_use]
+pub fn parse_answer_call(call_id: &str) -> Option<(i64, i64)> {
+    let rest = call_id.strip_prefix("answer:")?;
+    let (card, question) = rest.split_once(':')?;
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text.len() <= 5
+            && !text.starts_with('0')
+            && text.bytes().all(|b| b.is_ascii_digit())
+    };
+    if !plain(card) || !plain(question) {
+        return None;
+    }
+    let (card, question) = (card.parse().ok()?, question.parse().ok()?);
+    (crate::code::mirror::team::CARD_RANGE.contains(&card)
+        && crate::code::mirror::team::QUESTION_RANGE.contains(&question))
+    .then_some((card, question))
 }
 
 /// What an intent binds: the run, its call id and the summary the phone is
@@ -376,7 +418,7 @@ pub async fn send(
     now: chrono::DateTime<chrono::Utc>,
     wake: impl Fn(),
 ) -> Result<String, AppError> {
-    if !TURN_TOOLS.contains(&tool) {
+    if ![SAY, STOP].contains(&tool) {
         return Err(AppError::new(
             "code_phone_kind_invalid",
             "A phone turn is an instruction or a stop.",
@@ -470,6 +512,90 @@ pub async fn send(
     }
 }
 
+/// Signs and writes the answer to the pilot's open question of a team that
+/// works on another device (lot C7.6, pass 2): the same row and the same
+/// signature as a phone turn, its `call_id` naming the question
+/// ([`answer_call_id`]). The phone sends it only for the question its
+/// mirror's digest shows open, and the desk judges it against its own loop
+/// (`answer::target`), so a stale or invented question is refused there too.
+pub async fn send_answer(
+    pool: &SqlitePool,
+    run_id: &str,
+    card: i64,
+    question: i64,
+    text: &str,
+    signer: std::sync::Arc<dyn approvals::device_key::Signer>,
+    now: chrono::DateTime<chrono::Utc>,
+    wake: impl Fn(),
+) -> Result<String, AppError> {
+    let text = normalize_prose(text);
+    if !turn_text_ok(&text) {
+        return Err(AppError::new(
+            "code_phone_text_invalid",
+            "Say it in a few lines, without a full path or a secret.",
+        ));
+    }
+    let (Some(me), Some(_)) = approvals::me(pool).await? else {
+        return Err(AppError::new(
+            "account_not_connected",
+            "Connect your account to answer from this device.",
+        ));
+    };
+    let mirror = query("SELECT device_id, team FROM code_run_mirrors WHERE run_id=?1")
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?;
+    let elsewhere = mirror.as_ref().is_some_and(|row| {
+        row.get::<Option<String>, _>("device_id")
+            .is_some_and(|device| device != me)
+    });
+    let team: Option<serde_json::Value> = mirror
+        .as_ref()
+        .and_then(|row| row.get::<Option<String>, _>("team"))
+        .and_then(|text| serde_json::from_str(&text).ok());
+    let open = team.as_ref().is_some_and(|team| {
+        team["waiting"] == "answer" && team["ask"]["n"] == card && team["ask"]["q"] == question
+    });
+    if !elsewhere || !open {
+        return Err(AppError::new(
+            "code_phone_question_closed",
+            "The pilot is not waiting for this answer any more.",
+        ));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let call_id = answer_call_id(card, question);
+    let expires = now + chrono::Duration::seconds(TURN_TTL_SECONDS);
+    query(
+        "INSERT INTO code_approval_requests(id,run_id,device_id,call_id,tool,summary,rule,args_sha256,nonce,expires_at,status,outcome,created_at,updated_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'open',NULL,?11,?11)",
+    )
+    .bind(&id)
+    .bind(run_id)
+    .bind(&me)
+    .bind(&call_id)
+    .bind(ANSWER)
+    .bind(&text)
+    .bind(TURN_RULE)
+    .bind(turn_hash(ANSWER, run_id, &call_id, &text))
+    .bind(random_hex(16))
+    .bind(expires.to_rfc3339())
+    .bind(now.to_rfc3339())
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    match approvals::decide(pool, &id, "once", signer, now, wake).await {
+        Ok(_) => Ok(id),
+        Err(error) => {
+            let _ = query("DELETE FROM code_approval_requests WHERE id=?1")
+                .bind(&id)
+                .execute(pool)
+                .await;
+            Err(error)
+        }
+    }
+}
+
 /// The phone turns this device sent for `run_id`, the newest first, at
 /// most 50: what the run's screen shows as sent from here.
 pub async fn list_turns(pool: &SqlitePool, run_id: &str) -> Result<Vec<PhoneTurn>, AppError> {
@@ -482,7 +608,7 @@ pub async fn list_turns(pool: &SqlitePool, run_id: &str) -> Result<Vec<PhoneTurn
                     AND o.device_id = (SELECT m.device_id FROM code_run_mirrors m WHERE m.run_id = r.run_id)
                   ORDER BY o.updated_at DESC, o.id LIMIT 1) AS outcome
          FROM code_approval_requests r
-         WHERE r.run_id=?1 AND r.device_id IS ?2 AND r.rule=?3 AND r.tool IN (?4, ?5)
+         WHERE r.run_id=?1 AND r.device_id IS ?2 AND r.rule=?3 AND r.tool IN (?4, ?5, ?7)
          ORDER BY r.created_at DESC, r.id LIMIT 50",
     )
     .bind(run_id)
@@ -491,6 +617,7 @@ pub async fn list_turns(pool: &SqlitePool, run_id: &str) -> Result<Vec<PhoneTurn
     .bind(SAY)
     .bind(STOP)
     .bind(OUTCOME_RULE)
+    .bind(ANSWER)
     .fetch_all(pool)
     .await
     .map_err(failed)?;
@@ -526,7 +653,28 @@ pub async fn code_phone_send(
     run_id: String,
     kind: String,
     text: String,
+    card: Option<i64>,
+    question: Option<i64>,
 ) -> Result<String, AppError> {
+    if kind == "answer" {
+        let (Some(card), Some(question)) = (card, question) else {
+            return Err(AppError::new(
+                "code_phone_kind_invalid",
+                "An answer names its question.",
+            ));
+        };
+        return send_answer(
+            &pool_of(&app).await?,
+            &run_id,
+            card,
+            question,
+            &text,
+            std::sync::Arc::new(approvals::device_key::Platform),
+            chrono::Utc::now(),
+            crate::account::poke,
+        )
+        .await;
+    }
     let tool = match kind.as_str() {
         "say" => SAY,
         "stop" => STOP,

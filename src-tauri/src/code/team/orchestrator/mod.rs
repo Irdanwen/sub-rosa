@@ -124,16 +124,21 @@ pub async fn cut_here(name: &str) {
 }
 
 pub mod budget;
+pub mod causes;
 pub mod decision;
 pub mod drive;
 pub mod effects;
+pub mod executor;
 pub mod ledger;
 pub mod plan;
+pub mod reader;
 pub mod surface;
 pub mod turns;
 pub mod verdict;
 pub mod wire;
 
+#[cfg(all(test, target_os = "macos"))]
+mod app_run_tests;
 #[cfg(test)]
 mod budget_tests;
 #[cfg(test)]
@@ -142,6 +147,8 @@ mod cuts;
 mod decision_tests;
 #[cfg(test)]
 mod drive_tests;
+#[cfg(test)]
+mod executor_tests;
 #[cfg(test)]
 mod ledger_tests;
 #[cfg(test)]
@@ -155,11 +162,21 @@ mod plan_tests;
 #[cfg(test)]
 mod race_tests;
 #[cfg(test)]
+mod reader_tests;
+#[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
+#[cfg(test)]
+mod unstarted4_tests;
+#[cfg(test)]
+mod unstarted5_tests;
+#[cfg(test)]
+mod unstarted6_tests;
+#[cfg(test)]
+mod unstarted_tests;
 
 use serde::Serialize;
 

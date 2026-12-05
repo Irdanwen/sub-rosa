@@ -157,15 +157,78 @@ static LEDGER: Mutex<CacheStats> = Mutex::new(CacheStats {
     estimated_turns: 0,
 });
 
+/// One run's own ledger (lot C7.6, pass 3, D3). The process's ledger counts
+/// every completion of the app, so a run made inside the app could not tell
+/// its own cost from what a chat or a summary spent meanwhile and said it
+/// did not know it. A run in the app gives its completions' proxy this
+/// ledger: whatever passes through that proxy is counted here as well as in
+/// the process's, and nothing else is.
+pub type RunLedger = std::sync::Arc<Mutex<CacheStats>>;
+
+tokio::task_local! {
+    /// The run whose proxy is forwarding this completion, when it is one.
+    static RUN: RunLedger;
+}
+
+/// A run's empty ledger.
+#[must_use]
+pub fn new_run_ledger() -> RunLedger {
+    std::sync::Arc::new(Mutex::new(CacheStats::default()))
+}
+
+/// Runs `work` with `ledger` as the run's: every completion it forwards is
+/// counted in the process's ledger and in `ledger`.
+pub async fn scoped<F: std::future::Future>(ledger: RunLedger, work: F) -> F::Output {
+    RUN.scope(ledger, work).await
+}
+
+/// The run ledger of the task this is called from, if it has one.
+#[must_use]
+pub fn current_run() -> Option<RunLedger> {
+    RUN.try_with(Clone::clone).ok()
+}
+
+/// The totals of one run's ledger.
+#[must_use]
+pub fn run_snapshot(ledger: &RunLedger) -> CacheStats {
+    ledger.lock().map(|stats| *stats).unwrap_or_default()
+}
+
+/// Applies `change` to the process's ledger and to `run`'s.
+fn count(run: Option<&RunLedger>, change: impl Fn(&mut CacheStats)) {
+    count_on(&LEDGER, run, change);
+}
+
+/// [`count`], on the ledger `process` stands for: the process's own in the
+/// app, a ledger of its own in a test, so that what the process's counts is
+/// read exactly and not against what the other tests add meanwhile (lot
+/// C7.6, pass 4, B5).
+fn count_on(
+    process: &Mutex<CacheStats>,
+    run: Option<&RunLedger>,
+    change: impl Fn(&mut CacheStats),
+) {
+    if let Ok(mut stats) = process.lock() {
+        change(&mut stats);
+    }
+    if let Some(Ok(mut stats)) = run.map(|run| run.lock()) {
+        change(&mut stats);
+    }
+}
+
 /// Records one completion. Never fails and never blocks the turn: a poisoned
 /// lock costs a data point, not a reply.
 pub fn record(turn: TurnUsage) {
+    record_in(current_run().as_ref(), turn);
+}
+
+/// [`record`], for the run `run` (the one a tap captured when its stream
+/// opened, whatever task reads its end).
+pub(crate) fn record_in(run: Option<&RunLedger>, turn: TurnUsage) {
     if !turn.is_measured() {
         return;
     }
-    if let Ok(mut stats) = LEDGER.lock() {
-        stats.add(turn);
-    }
+    count(run, |stats| stats.add(turn));
     if let Ok(mut each) = EACH.lock() {
         if let Some(each) = each.as_mut() {
             if each.len() < MAX_EACH {
@@ -198,27 +261,25 @@ pub fn kept() -> Vec<TurnUsage> {
 }
 
 /// A streamed completion started; its usage comes with its last frame.
-pub(crate) fn stream_opened() {
-    if let Ok(mut stats) = LEDGER.lock() {
+pub(crate) fn stream_opened_in(run: Option<&RunLedger>) {
+    count(run, |stats| {
         stats.open_streams = stats.open_streams.saturating_add(1);
-    }
+    });
 }
 
 /// A streamed completion ended: `metered` when its usage frame was seen,
 /// `complete` when its body was read to the end (so a missing usage is the
 /// upstream's, not a cut).
-pub(crate) fn stream_ended(metered: bool, complete: bool) {
-    if !metered && complete {
-        if let Ok(mut stats) = LEDGER.lock() {
+pub(crate) fn stream_ended_in(run: Option<&RunLedger>, metered: bool, complete: bool) {
+    count(run, |stats| {
+        if !metered && complete {
             stats.usage_missing_streams = stats.usage_missing_streams.saturating_add(1);
         }
-    }
-    if let Ok(mut stats) = LEDGER.lock() {
         stats.open_streams = stats.open_streams.saturating_sub(1);
         if !metered {
             stats.unmetered_streams = stats.unmetered_streams.saturating_add(1);
         }
-    }
+    });
 }
 
 /// The totals so far. Returns the default (all zeros, `hit_ratio` `None`) if
@@ -424,5 +485,45 @@ mod tests {
 
         assert_eq!(stats.prompt_tokens, u64::MAX);
         assert_eq!(stats.cached_tokens, u64::MAX);
+    }
+    /// A run's ledger counts what is recorded in its scope and nothing else;
+    /// the process's counts both (lot C7.6, pass 3, D3).
+    #[tokio::test]
+    async fn a_runs_ledger_counts_only_what_was_recorded_in_its_scope() {
+        let run = super::new_run_ledger();
+        let before = super::snapshot();
+        super::record(turn(10, 0));
+        super::scoped(run.clone(), async {
+            super::record(turn(20, 0));
+            // A task the scope spawns is not in it.
+            tokio::spawn(async { super::record(turn(30, 0)) })
+                .await
+                .unwrap();
+        })
+        .await;
+        let own = super::run_snapshot(&run);
+        assert_eq!((own.turns, own.prompt_tokens), (1, 20));
+        let all = super::snapshot();
+        assert!(all.turns >= before.turns + 3);
+        assert!(all.prompt_tokens >= before.prompt_tokens + 60);
+        assert!(super::current_run().is_none(), "the scope ended");
+    }
+
+    /// What a completion counts, exactly: in the process's ledger and in its
+    /// run's, once each; and, with no run, in the process's alone. Read on a
+    /// ledger of the test's own, so no other test adds to it meanwhile.
+    #[test]
+    fn a_completion_is_counted_once_in_the_process_and_once_in_its_run() {
+        use std::sync::Mutex;
+        let process = Mutex::new(super::CacheStats::default());
+        let run = super::new_run_ledger();
+        let add = |stats: &mut super::CacheStats| stats.add(turn(20, 5));
+        super::count_on(&process, Some(&run), add);
+        super::count_on(&process, Some(&run), add);
+        super::count_on(&process, None, add);
+        let all = *process.lock().unwrap();
+        assert_eq!((all.turns, all.prompt_tokens), (3, 60));
+        let own = super::run_snapshot(&run);
+        assert_eq!((own.turns, own.prompt_tokens), (2, 40));
     }
 }

@@ -145,6 +145,13 @@ pub struct RunLock {
     path: PathBuf,
 }
 
+/// How every refusal to TAKE the lock begins (not to find it held): the team's
+/// loop reads this form to tell a lock that cannot be taken at all, which no
+/// wait changes, from one another run holds (`team::orchestrator::causes`,
+/// C7.6 pass 6, D1). Opening the lock file, making its folder and `flock`
+/// failing for any reason but "held" all say it.
+pub const LOCK_FAILED: &str = "The run lock could not be taken: ";
+
 impl RunLock {
     #[cfg(unix)]
     pub fn acquire(data_dir: &Path) -> Result<Self, String> {
@@ -156,7 +163,7 @@ impl RunLock {
             .create(true)
             .truncate(false)
             .open(&path)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("{LOCK_FAILED}{error}"))?;
         // A lock just released can read as held for an instant: a process
         // spawned at that moment carries a copy of the descriptor from its
         // fork until its `exec` (the timeline's lock, `timeline::lock`, has
@@ -174,7 +181,7 @@ impl RunLock {
             }
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::EWOULDBLOCK) {
-                return Err(format!("The run lock could not be taken: {error}"));
+                return Err(format!("{LOCK_FAILED}{error}"));
             }
             if std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(25));
@@ -211,14 +218,14 @@ impl RunLock {
                 "Another code run is in progress in this data folder, or one crashed: delete {} if none runs.",
                 path.display()
             )),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(format!("{LOCK_FAILED}{error}")),
         }
     }
 }
 
 fn lock_path(data_dir: &Path) -> Result<PathBuf, String> {
     let dir = data_dir.join(crate::hermes_bridge::headless::CODE_CLI_DIR);
-    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    fs::create_dir_all(&dir).map_err(|error| format!("{LOCK_FAILED}{error}"))?;
     Ok(dir.join("run.lock"))
 }
 
@@ -306,6 +313,29 @@ mod tests {
         // A file left by a crashed run, whatever pid it names, is no lock.
         fs::write(data.path().join("code-cli/run.lock"), "999999999").unwrap();
         assert!(RunLock::acquire(data.path()).is_ok());
+    }
+
+    /// Every refusal to TAKE the lock (not to find it held) begins with the
+    /// form the team's loop reads to bound it (C7.6 pass 6, D1): a data
+    /// folder that cannot be made, a lock file that cannot be opened.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_cannot_be_taken_says_so_in_the_form_the_loop_reads() {
+        let data = tempfile::tempdir().unwrap();
+        // The folder the lock lives in is a file: it cannot be made.
+        fs::write(
+            data.path()
+                .join(crate::hermes_bridge::headless::CODE_CLI_DIR),
+            "",
+        )
+        .unwrap();
+        let refused = RunLock::acquire(data.path()).unwrap_err();
+        assert!(refused.starts_with(LOCK_FAILED), "{refused}");
+        // The lock file is a folder: it cannot be opened for writing.
+        let data = tempfile::tempdir().unwrap();
+        fs::create_dir_all(data.path().join("code-cli/run.lock")).unwrap();
+        let refused = RunLock::acquire(data.path()).unwrap_err();
+        assert!(refused.starts_with(LOCK_FAILED), "{refused}");
     }
 
     /// The cause of the lock read as held just after its release: a process

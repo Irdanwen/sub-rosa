@@ -1,7 +1,5 @@
-// Desktop-only surfaces: HUD windows, tray/menu bar, the Hermes agent
-// runtime (spawned as a subprocess — forbidden on iOS), the dictation
-// helper, meeting detection, and the Tauri updater. The mobile (iOS) build
-// compiles only the shared core below.
+// Desktop-only surfaces: HUD windows, tray/menu bar, the Hermes agent runtime (a subprocess,
+// forbidden on iOS), the dictation helper, meeting detection and the updater. iOS builds the shared core.
 pub mod account;
 pub mod actions;
 #[cfg(desktop)]
@@ -233,9 +231,8 @@ pub fn run() {
     providers::load_local_env();
     let context = tauri::generate_context!();
     let mut builder = tauri::Builder::default();
-    // The Studio gallery streams to media elements by byte range (both shells).
+    // The gallery streams by byte range (both shells); connector views are served apart (ADR-0092).
     builder = carpe_diem::media_protocol::register(builder);
-    // Connector views, served apart from the app's page (ADR-0092).
     builder = connectors::apps::register(builder);
     #[cfg(target_os = "android")]
     {
@@ -850,6 +847,10 @@ pub fn run() {
             code::team::commands::code_team_loop_report,
             code::team::commands::code_team_loop_decide,
             code::team::commands::code_team_loop_status,
+            code::team::commands::code_team_loop_quote,
+            code::team::commands::code_team_loop_lane,
+            code::team::commands::code_team_turn,
+            code::team::commands::code_team_turn_ready,
             code::phone::code_phone_send,
             code::phone::code_phone_turns_list,
             code::phone::desk::code_phone_turn_claim,
@@ -973,10 +974,9 @@ pub fn run() {
             carpe_diem::workflow_runs::workflow_run_dismiss,
         ]);
 
-    // Mobile invoke surface: the shared core (notes, folders, recording,
-    // dictionary, agent tasks, providers, Carpe Diem) without the desktop-only
-    // commands. `generate_handler!` cannot gate individual entries, so the two
-    // lists live side by side: keep both in sync when adding a shared command.
+    // Mobile invoke surface: the shared core (notes, folders, recording, agent tasks, providers,
+    // Carpe Diem) without the desktop-only commands. `generate_handler!` cannot gate entries:
+    // keep the desktop and mobile lists in sync when adding a shared command.
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::bootstrap_app,

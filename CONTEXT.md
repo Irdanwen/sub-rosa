@@ -692,7 +692,11 @@ _Avoid_: retry, iteration, loop.
 A mode of a code run where a **lead**, a **builder** and checks share a
 mandate the council issued (lots C7.1 to C7.7). Solo is the default; the team
 is proposed, never imposed. The app orchestrates: who acts next, how many
-retakes, when it stops are rows, never a model's choice.
+retakes, when it stops are rows, never a model's choice. A team's **turn**
+is one run of the app's own code runtime made in the app's process, never the
+`subrosa-code` program, on the role's own model and with the role bound to its
+session by the guard. The phone may answer the pilot's open question by a signed
+gesture the desk judges from its own rows.
 _Avoid_: swarm, agents that talk to each other, crew.
 
 **Team role**:
@@ -834,12 +838,28 @@ checks, code, control, decision, finish), each a **line** of a ledger
 model chooses.
 _Avoid_: agents talking, swarm, orchestration by the lead.
 
+**Team surface** (surface de l'équipe):
+The Team tab of the Code dock: the bar of the roles, the queue of the tasks,
+the conversation with the pilot, the folded lanes and the verdict, read from
+the loop's rows and its two events. It holds no phase and no clock, shows a
+model's text only as text, and sends only what the person did.
+_Avoid_: dashboard, control panel.
+
+**Lane** (couloir):
+The text of the coder's or of the checks' turns, folded until the person opens
+it, and read from the desktop only then.
+_Avoid_: thread, log.
+
 **Line** (ligne de la boucle):
 One turn or step of a phase, written before a paid call is made (its
 reservation with it) and settled after. `intended`: the call may be in
 flight. `answered`: the reply is kept and only the app's free step is left.
 `settled`: done. `lost`: left open by a process that is gone, possibly billed,
-counted as spent, never replayed but as a reprise.
+counted as spent, never replayed but as a reprise. A line whose turn **never
+started** (its place was taken between the check and the call, or the run was
+refused before it went) stays `intended`, marked `unstarted` with its reason:
+nothing ran, so no attempt is spent and nothing is counted, and the same turn
+is handed again.
 _Avoid_: job, task row, step row.
 
 **Reprise** (reprise):

@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "status": "waiting",
+  "waiting": "answer",
+  "composition": "confidential",
+  "spent": 1.04,
+  "cap": 3.0,
+  "maybe": 0.24,
+  "tasks": [
+    {
+      "n": 3,
+      "title": "Caps and low balance",
+      "kind": "red_green",
+      "status": "paused",
+      "phase": "code",
+      "outcome": "pilot",
+      "retry": 2,
+      "spent": 0.4,
+      "budget": 0.6
+    }
+  ],
+  "ask": { "n": 3, "q": 1, "text": "Should a low balance cut a stream that already started?" }
+}

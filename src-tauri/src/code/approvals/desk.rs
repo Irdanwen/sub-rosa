@@ -784,6 +784,7 @@ pub async fn settle(
         // nothing the turn's row says of itself but its text.
         let mut turn = None;
         let mut early = None;
+        let first_judgment = pending.is_none();
         if pending.is_none() {
             match crate::code::phone::desk::turn_pending(&mut tx, &decision, me.as_deref(), now)
                 .await?
@@ -900,6 +901,12 @@ pub async fn settle(
                 tracing::warn!(request = %decision.request_id, decision = %decision.id, reason = refusal.as_str(), "code approvals: a phone decision was refused");
                 if was_turn {
                     crate::code::phone::desk::publish_refusal(pool, &decision.request_id, refusal)
+                        .await;
+                }
+                // An answer to the pilot refused at its first judgment: the
+                // phone is told (a replay, which has its record, is not).
+                if first_judgment {
+                    crate::code::phone::desk::note_refusal(pool, &decision.request_id, refusal)
                         .await;
                 }
             }

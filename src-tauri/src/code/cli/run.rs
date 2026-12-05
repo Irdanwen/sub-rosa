@@ -31,6 +31,12 @@ use crate::code::hermes_adapter::{self, HermesAdapter};
 use crate::hermes_bridge::headless::{self, HeadlessOptions};
 use crate::redacted::Redacted;
 
+mod app;
+mod backend;
+use app::{cli_completion_proxy, follow_continuation};
+pub(crate) use app::{run_in_app, AppHost, TeamSeat};
+pub(super) use backend::{start_backend, start_backend_for};
+
 pub const EXIT_COMPLETED: i32 = 0;
 pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
@@ -233,6 +239,48 @@ struct Ctx<'a, W: Write> {
     timeline: Option<super::timeline::CliTimeline>,
     /// The run's guards (C1.6): a repetition refused, the budget's wrap-up.
     guard: Option<Arc<RunGuard>>,
+    /// The run is made inside the app (lot C7.6, pass 2), by [`run_in_app`].
+    app: Option<AppHost>,
+    /// The completions the run's own proxy forwarded, when the run is made
+    /// in the app: the process's ledger counts every completion of the app,
+    /// and a run that cannot tell its own apart says its cost is not known.
+    own_completions: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// The run's own ledger, when it is made in the app (C7.6, pass 3, D3):
+    /// the process's counts the whole app, this counts the run.
+    ledger: Option<cache_stats::RunLedger>,
+}
+
+impl<W: Write> Ctx<'_, W> {
+    /// The team's seat, when the run is a team's.
+    fn team(&self) -> Option<&TeamSeat> {
+        self.app.as_ref().and_then(|app| app.team.as_ref())
+    }
+}
+
+/// What an invocation holds before it drives: the data folder's lock, and
+/// the run's state.
+struct Began {
+    _lock: RunLock,
+    state: RunState,
+    resumed: bool,
+}
+
+/// The lock, the orphans of a crashed run, the run's state and its folder:
+/// the same in the command line and in the app. `Err` is the sentence and
+/// the exit code.
+fn begin(args: &RunArgs, data_dir: &Path) -> Result<Began, (String, i32)> {
+    let lock = RunLock::acquire(data_dir).map_err(|message| (message, EXIT_FAILED))?;
+    reap_orphans(data_dir);
+    let (state, resumed) =
+        prepare_state(args, data_dir).map_err(|message| (message, EXIT_USAGE))?;
+    // A resumed run names its folder in its state, not on the command line.
+    headless::checked_data_dir(data_dir, Some(&state.dir))
+        .map_err(|message| (message, EXIT_USAGE))?;
+    Ok(Began {
+        _lock: lock,
+        state,
+        resumed,
+    })
 }
 
 pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32 {
@@ -261,49 +309,70 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         }
     };
     let stops = listen_for_stops();
-    let _lock = match RunLock::acquire(&data_dir) {
-        Ok(lock) => lock,
-        Err(message) => {
+    let began = match begin(&args, &data_dir) {
+        Ok(began) => began,
+        Err((message, code)) => {
             eprintln!("{message}");
-            return EXIT_FAILED;
+            return code;
         }
     };
-    reap_orphans(&data_dir);
-    let (state, resumed) = match prepare_state(&args, &data_dir) {
-        Ok(prepared) => prepared,
-        Err(message) => {
-            eprintln!("{message}");
-            return EXIT_USAGE;
-        }
-    };
-    // A resumed run names its folder in its state, not on the command line.
-    if let Err(message) = headless::checked_data_dir(&data_dir, Some(&state.dir)) {
-        eprintln!("{message}");
-        return EXIT_USAGE;
-    }
+    let Began {
+        _lock,
+        state,
+        resumed,
+    } = began;
+    execute(
+        super::sink::Out,
+        &args,
+        env_key,
+        &prompt,
+        &data_dir,
+        (state, resumed),
+        stops,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn execute<W: Write>(
+    out: W,
+    args: &RunArgs,
+    env_key: Option<Redacted<String>>,
+    prompt: &str,
+    data_dir: &Path,
+    (state, resumed): (RunState, bool),
+    stops: watch::Receiver<u32>,
+    app: Option<AppHost>,
+) -> i32 {
     let turn_running = Arc::new(AtomicBool::new(false));
     // A run whose key came from the keychain may sign its journal there;
     // one that took it from elsewhere never touches the keychain (ADR-0123).
     let keychain = env_key.is_none();
+    let in_app = app.is_some();
+    let ledger = in_app.then(cache_stats::new_run_ledger);
     let mut ctx = Ctx {
         out: Emitter {
             lines: LineWriter::new(state.run_id.clone(), state.last_seq),
-            out: super::sink::Out,
+            out,
         },
-        budget: BudgetMeter::new(state.budget_usd, state.spent_usd, cache_stats::snapshot()),
+        budget: BudgetMeter::new(state.budget_usd, state.spent_usd, app::stats_of(&ledger)),
         state,
-        session: Session::new(&data_dir),
+        session: Session::new(data_dir),
         adapter: HermesAdapter::new(),
         resumed,
-        args: &args,
-        data_dir: &data_dir,
+        args,
+        data_dir,
         turn_running: turn_running.clone(),
         timeline: None,
         guard: None,
+        app,
+        own_completions: None,
+        ledger,
     };
 
     let finish = tokio::select! {
-        finish = drive(&mut ctx, &prompt, env_key, stops.clone()) => finish,
+        finish = drive(&mut ctx, prompt, env_key, stops.clone()) => finish,
         () = stop_at_once(stops, turn_running) => {
             if let Some(event) = ctx.adapter.end_turn(TurnStatus::Interrupted) {
                 ctx.out.emit(event);
@@ -320,6 +389,9 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         mut budget,
         timeline,
         guard,
+        own_completions,
+        ledger,
+        app,
         ..
     } = ctx;
     if let (Some(guard), Some(session_id)) = (&guard, &state.hermes_session_id) {
@@ -335,14 +407,19 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     if started_a_turn {
         let deadline = Instant::now() + SETTLE_WAIT;
         tokio::time::sleep(Duration::from_millis(400)).await;
-        while cache_stats::snapshot().open_streams > 0 && Instant::now() < deadline {
+        while app::stats_of(&ledger).open_streams > 0 && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
     session.stop().await;
-    local_session::clear();
+    // The process's session is the run's to forget only in the command line:
+    // in the app it is the sidecar's, and a run's own backend was never
+    // published.
+    if !in_app {
+        local_session::clear();
+    }
     let egress_lost = session.egress_lost;
-    let stats = cache_stats::snapshot();
+    let stats = app::stats_of(&ledger);
     if let Some(usage) = budget.report(stats) {
         out.emit(usage);
     }
@@ -374,7 +451,25 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     } else {
         finish
     };
-    let cost_incomplete = budget.cost_incomplete(stats);
+    // In the app the ledger counts every completion of the process: when it
+    // counted more than the run's own proxy forwarded, what the app did
+    // meanwhile is in the cost, which is then not this run's to say.
+    let cost_incomplete = budget.cost_unknown(
+        stats,
+        own_completions
+            .as_ref()
+            .map(|own| own.load(Ordering::SeqCst)),
+    );
+    // What the run sent to the model, said to whoever made it in the app: a
+    // run that sent nothing cannot have been billed (lot C7.6, pass 4, M1).
+    if let Some(host) = &app {
+        host.forwarded.store(
+            own_completions
+                .as_ref()
+                .map_or(0, |own| own.load(Ordering::SeqCst)),
+            Ordering::SeqCst,
+        );
+    }
     if cost_incomplete {
         eprintln!("A completion ended before the operator reported its cost, so the cost shown may be short of what was billed.");
     }
@@ -397,7 +492,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     // a clean tree (lot C8.1, pass 3), kept beside the run's records.
     if state.mode == RunMode::Auto {
         if let Some(run) = verdict_of {
-            clean_verdict_of_run(&data_dir, &state, run).await;
+            clean_verdict_of_run(data_dir, &state, run).await;
         }
     }
     if let Some(reason) = finish.reason.as_deref() {
@@ -419,10 +514,10 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         remaining: finish.remaining,
     });
     state.last_seq = out.lines.last_seq();
-    if let Err(error) = state::save(&data_dir, &mut state) {
+    if let Err(error) = state::save(data_dir, &mut state) {
         eprintln!("The run's state could not be saved: {error}");
     }
-    crate::code::provenance::close_cli_run(&data_dir, &state.run_id, keychain).await;
+    crate::code::provenance::close_cli_run(data_dir, &state.run_id, keychain).await;
     match finish.status {
         RunStatus::Completed => EXIT_COMPLETED,
         RunStatus::Failed => EXIT_FAILED,
@@ -482,6 +577,9 @@ struct Session {
     /// The watch that stops the runtime's run and the backend when this
     /// process dies (`engine_run::start_watch`).
     watch: Option<Child>,
+    /// The backend a run made in the app started for itself, never
+    /// published (lot C7.6, pass 2): its proxy sends to it.
+    own_backend: Option<local_session::LocalSession>,
     records: PathBuf,
 }
 
@@ -496,6 +594,7 @@ impl Session {
             runtime: None,
             gateway: None,
             watch: None,
+            own_backend: None,
             records: data_dir.join(headless::CODE_CLI_DIR),
         }
     }
@@ -506,6 +605,10 @@ impl Session {
         }
         if let Some(mut runtime) = self.runtime.take() {
             let pid = runtime.pid();
+            // A test that makes a run in this process owns its runtime for
+            // the reaper's barrier (the binary's own tests are not under it).
+            #[cfg(all(test, unix))]
+            runtime.test_owns_its_tree();
             runtime.shutdown();
             if let Some(pid) = pid {
                 orphan::forget(&self.records.join(RUNTIME_RECORD), pid);
@@ -564,7 +667,7 @@ async fn drive<W: Write>(
     mut stops: watch::Receiver<u32>,
 ) -> Finish {
     let data_dir = ctx.data_dir;
-    if ctx.budget.exhausted(cache_stats::snapshot()) {
+    if ctx.budget.exhausted(app::stats_of(&ctx.ledger)) {
         return Finish::new(
             RunStatus::BudgetExceeded,
             Some(format!(
@@ -599,7 +702,11 @@ async fn drive<W: Write>(
     // protected-mode switches that the guard ledger, the rendered config and
     // the chat proxy (`protected_mode::check_chat`) enforce. Without the
     // second load they all read protected mode as off.
-    load_settings(&config_dir_of(data_dir));
+    // The app has its own, already loaded: a run made in it never rereads
+    // them from the disk under the app's feet.
+    if ctx.app.is_none() {
+        load_settings(&config_dir_of(data_dir));
+    }
     // A bundle's replay (lot C8.8, ADR-0143) asks no model: no key, no
     // backend, the recorded answers served by its player.
     let player = ctx
@@ -662,10 +769,11 @@ async fn drive<W: Write>(
         if rail != base_url {
             eprintln!("This run uses the {rail} rail, which reports what each completion cost.");
         }
-        match start_backend(data_dir, &rail, key.expose_str()).await {
-            Ok(child) => {
+        match start_backend_for(data_dir, &rail, key.expose_str(), ctx.app.is_none()).await {
+            Ok((child, own)) => {
                 orphan::remember(&ctx.session.records.join(BACKEND_RECORD), child.id());
                 ctx.session.backend = Some(child);
+                ctx.session.own_backend = own;
             }
             Err(message) => return Finish::failed(message),
         }
@@ -695,12 +803,17 @@ async fn drive<W: Write>(
         ctx.state.model.clone(),
         context_length,
         Some(tap),
+        ctx.session.own_backend.clone(),
+        ctx.ledger.clone(),
     )
     .await
     {
         Ok(proxy) => proxy,
         Err(error) => return Finish::failed(error.message),
     };
+    if ctx.app.is_some() {
+        ctx.own_completions = Some(proxy.completions.clone());
+    }
     // The run's egress proxy (lot C4.1, ADR-0127), opened before the
     // runtime under the jail: its one way out. Its ledger is the app's
     // database, written before each connection opens; a database that
@@ -759,12 +872,15 @@ async fn drive<W: Write>(
         context_length,
         supervised,
         acp: None,
+        team: ctx.team().is_some(),
+        runtime: ctx.app.as_ref().and_then(|app| app.runtime.clone()),
     })
     .await
     {
         Ok(runtime) => runtime,
         Err(error) => return Finish::failed(error.message),
     };
+    let team_spawn = runtime.team_spawn().map(str::to_owned);
     if let Some(pid) = runtime.pid() {
         orphan::remember(&ctx.session.records.join(RUNTIME_RECORD), pid);
     }
@@ -839,12 +955,45 @@ async fn drive<W: Write>(
             ))
         }
     };
+    // The team's seat, taken before the gateway borrows the context.
+    let team: Option<(String, crate::code::team::roles::Roster)> = ctx
+        .team()
+        .map(|seat| (seat.role.clone(), seat.roster.clone()));
     let gateway = ctx.session.gateway.insert(gateway);
 
-    let runtime_session = match open_session(gateway, &mut ctx.state, &dir, ctx.resumed).await {
-        Ok(id) => id,
-        Err(message) => return Finish::failed(message),
+    // A team's session is created on its role's model, fixed there, and
+    // bound to its role before its first prompt (lot C7.6, pass 2).
+    let create = match &team {
+        Some((role, roster)) => match crate::code::team::guard::session_create_params(
+            roster,
+            role,
+            &format!("Team {role} run {}", ctx.state.run_id),
+            &dir,
+        ) {
+            Ok(params) => Some(params),
+            Err(error) => return Finish::failed(error.message),
+        },
+        None => None,
     };
+    let runtime_session =
+        match open_session(gateway, &mut ctx.state, &dir, ctx.resumed, create).await {
+            Ok(id) => id,
+            Err(message) => return Finish::failed(message),
+        };
+    if let (Some((role, roster)), Some(spawn), Some(stored)) = (
+        &team,
+        team_spawn.as_deref(),
+        ctx.state.hermes_session_id.as_deref(),
+    ) {
+        if let Err(error) =
+            crate::code::team::guard::bind(spawn, stored, role, &ctx.state.run_id, roster)
+        {
+            return Finish::failed(format!(
+                "The team's role could not be bound to its session, so the run did not start: {}",
+                error.message
+            ));
+        }
+    }
     if let Err(error) = state::save(data_dir, &mut ctx.state) {
         return Finish::failed(format!("The run's state could not be saved: {error}"));
     }
@@ -860,7 +1009,7 @@ async fn drive<W: Write>(
     }
     let mut timeline_error = None;
     if ctx.state.mode != RunMode::Plan {
-        let spent = ctx.budget.spent_usd(cache_stats::snapshot());
+        let spent = ctx.budget.spent_usd(app::stats_of(&ctx.ledger));
         match super::timeline::attach(data_dir, &ctx.state, &dir, spent).await {
             Ok(timeline) => ctx.timeline = Some(timeline),
             Err(error) => timeline_error = Some(error),
@@ -985,6 +1134,11 @@ async fn drive<W: Write>(
                 };
                 if let Some(file) = trace.as_mut() {
                     let _ = writeln!(file, "{frame}");
+                }
+                // The runtime forked this session at a compaction: its
+                // continuation is the same role, or it would have none.
+                if let (Some((role, roster)), Some(spawn)) = (&team, team_spawn.as_deref()) {
+                    follow_continuation(&frame, &runtime_session, spawn, role, &ctx.state.run_id, roster);
                 }
                 if let Some(request_id) = hermes_adapter::terminal_read_request(&frame) {
                     // No window, so no terminal to read: answer at once rather
@@ -1123,7 +1277,7 @@ async fn drive<W: Write>(
                     }
                 }
                 if let Some(timeline) = ctx.timeline.as_mut() {
-                    let spent = ctx.budget.spent_usd(cache_stats::snapshot());
+                    let spent = ctx.budget.spent_usd(app::stats_of(&ctx.ledger));
                     for event in timeline.flush(spent).await {
                         ctx.out.emit(event);
                     }
@@ -1145,7 +1299,7 @@ async fn drive<W: Write>(
                 }
             }
             _ = meter.tick() => {
-                let stats = cache_stats::snapshot();
+                let stats = app::stats_of(&ctx.ledger);
                 ctx.state.spent_usd = ctx.budget.spent_usd(stats);
                 if let Some(usage) = ctx.budget.report(stats) {
                     ctx.out.emit(usage);
@@ -1279,6 +1433,7 @@ async fn open_session(
     state: &mut RunState,
     dir: &Path,
     resumed: bool,
+    create: Option<Value>,
 ) -> Result<String, String> {
     if let (true, Some(stored)) = (resumed, state.hermes_session_id.clone()) {
         let reopened = gateway
@@ -1297,11 +1452,13 @@ async fn open_session(
     let created = gateway
         .request(
             "session.create",
-            json!({
-                "title": format!("Code run {}", state.run_id),
-                "cols": 96,
-                "model": state.model,
-                "cwd": dir.to_string_lossy(),
+            create.unwrap_or_else(|| {
+                json!({
+                    "title": format!("Code run {}", state.run_id),
+                    "cols": 96,
+                    "model": state.model,
+                    "cwd": dir.to_string_lossy(),
+                })
             }),
             REQUEST_TIMEOUT,
         )
@@ -1762,96 +1919,6 @@ pub(super) fn resolve_key(env_key: Option<Redacted<String>>) -> Option<(String, 
     }
 }
 
-/// Starts this build's `june` backend on a free port, hands it its secrets on
-/// stdin, waits for `/livez`, and points this process's client at it.
-pub(super) async fn start_backend(
-    data_dir: &Path,
-    base_url: &str,
-    key: &str,
-) -> Result<Child, String> {
-    let port = sidecar::free_port().map_err(|error| format!("No free local port: {error}"))?;
-    let token = local_session::new_bearer_token();
-    let mut command = sidecar::backend_program(resource_dir());
-    if let Some(bin) = std::env::var_os(BACKEND_BIN_ENV).filter(|bin| !bin.is_empty()) {
-        let cwd = command.get_current_dir().map(Path::to_path_buf);
-        command = Command::new(bin);
-        command.arg("serve");
-        // Only a folder that is there: a debug build's names the source
-        // tree it was built from, which another machine does not have
-        // (the run then failed with ENOENT, lot C6.4's machine trial).
-        if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
-            command.current_dir(cwd);
-        }
-    }
-    // Nothing credential-shaped from this process's environment: the key
-    // travels on the backend's stdin only, as the app's sidecar does.
-    crate::child_env::scrub(&mut command);
-    sidecar::configure_backend(&mut command, port, base_url);
-    // Its own process group: a Ctrl-C in the terminal reaches this process,
-    // which stops the turn and then the backend, instead of killing the
-    // backend under a turn that is still closing.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
-    }
-    let log_path = data_dir.join(headless::CODE_CLI_DIR).join("june-api.log");
-    let _ = std::fs::create_dir_all(data_dir.join(headless::CODE_CLI_DIR));
-    // Never stdout: it carries the run's events.
-    match crate::app_paths::open_capped_log(&log_path, 4 * 1024 * 1024)
-        .and_then(|out| out.try_clone().map(|err| (out, err)))
-    {
-        Ok((out, err)) => {
-            command.stdout(Stdio::from(out)).stderr(Stdio::from(err));
-        }
-        Err(_) => {
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-    }
-    let mut child = sidecar::spawn_with_secrets(command, &token, key)
-        .map_err(|error| format!("The local backend could not start: {error}"))?;
-    let started = Instant::now();
-    loop {
-        if sidecar::probe(port).await {
-            break;
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!(
-                "The local backend stopped ({status}); see {}.",
-                log_path.display()
-            ));
-        }
-        if started.elapsed() > sidecar::HEALTH_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "The local backend did not answer in time; see {}.",
-                log_path.display()
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    local_session::publish(local_session::LocalSession {
-        api_url: format!("http://127.0.0.1:{port}"),
-        bearer_token: crate::redacted::Redacted::new(token),
-        user_id: sidecar::LOCAL_USER_ID.to_string(),
-    });
-    Ok(child)
-}
-
-/// Where a release build's `config.toml` sits next to the executable.
-fn resource_dir() -> Option<PathBuf> {
-    if cfg!(debug_assertions) {
-        return None;
-    }
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let bundle_resources = exe_dir.parent().map(|contents| contents.join("Resources"));
-    match bundle_resources {
-        Some(resources) if resources.join("config.toml").exists() => Some(resources),
-        _ => Some(exe_dir),
-    }
-}
-
 fn open_trace() -> Option<std::fs::File> {
     let path = std::env::var_os(TRACE_ENV).filter(|path| !path.is_empty())?;
     open_owner_only_append(Path::new(&path)).ok()
@@ -1943,27 +2010,6 @@ fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-}
-
-/// The run's completion proxy (lot C4.1b, fourth pass follow-up, M-1): it
-/// serves the CLI's home and its conversation, both the CLI's to say,
-/// never a request's; the run's secret marks are filed in that home,
-/// whatever home its plugin names (`code_runtime::file_run_home`).
-pub(crate) async fn cli_completion_proxy(
-    data_dir: &Path,
-    run_id: &str,
-    session: Option<String>,
-    model: String,
-    context_length: Option<i64>,
-    tap: Option<headless::Tap>,
-) -> Result<headless::HeadlessProxy, crate::domain::types::AppError> {
-    let home = headless::code_hermes_home(data_dir);
-    crate::hermes_bridge::code_runtime::file_run_home(run_id, &home);
-    let scope = headless::RunScope {
-        home: home.to_string_lossy().into_owned(),
-        sessions: session.into_iter().collect(),
-    };
-    headless::start_tapped_completion_proxy(None, model, context_length, Some(scope), tap).await
 }
 
 /// Resolves once `player`'s replay stopped on a missing answer; never

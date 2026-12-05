@@ -336,6 +336,9 @@ async fn write(
                 .get::<Option<i64>, _>("sandboxed")
                 .map(|flag| i64::from(flag == 1))),
         ),
+        // The team's queue is written apart (`team_writer::refresh_team`): a
+        // run's own refresh neither reads it nor rewrites it.
+        ("team", Value::Null),
     ] {
         row.insert(column.to_string(), value);
     }
@@ -348,6 +351,7 @@ async fn write(
         row.insert("project".into(), json!(""));
         rows.iter_mut().for_each(|step| step.files.clear());
         row.insert("steps".into(), json!(digest(&rows)));
+        row.insert("team".into(), Value::Null);
         if admit_row(&id, &row, None).is_err() {
             tracing::warn!("a run mirror was not written: it would not pass its own check");
             return Ok(());
@@ -360,7 +364,7 @@ async fn write(
         .join(" OR ");
     let assignments = COLUMNS
         .iter()
-        .filter(|c| **c != "id")
+        .filter(|c| **c != "id" && **c != "team")
         .map(|c| format!("{c}=excluded.{c}"))
         .collect::<Vec<_>>()
         .join(",");
