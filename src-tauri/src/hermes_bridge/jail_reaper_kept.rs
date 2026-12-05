@@ -225,8 +225,10 @@ pub(super) const KEPT_LOCK_WAIT: std::time::Duration = std::time::Duration::from
 /// The kept marks' lock (an exclusive `flock` on a file beside them), held
 /// for one read-modify-write: the installed app and a development build
 /// share the file, and two writers at once would lose an entry. Waited for
-/// `KEPT_LOCK_WAIT` at most; `None` past that. Released when dropped.
-pub(super) fn kept_lock(path: &std::path::Path) -> Option<std::fs::File> {
+/// `KEPT_LOCK_WAIT` at most (the other installation's read-modify-write);
+/// `None` past that. Given back by an unlock when dropped
+/// (`file_lock::Locked`).
+pub(super) fn kept_lock(path: &std::path::Path) -> Option<crate::file_lock::Locked> {
     use std::os::fd::AsRawFd;
     let lock = path.with_extension("lock");
     if let Some(dir) = lock.parent() {
@@ -243,7 +245,7 @@ pub(super) fn kept_lock(path: &std::path::Path) -> Option<std::fs::File> {
         // SAFETY: flock(2) on a descriptor this function owns.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             CONTENDED.store(0, std::sync::atomic::Ordering::SeqCst);
-            return Some(file);
+            return Some(crate::file_lock::Locked::new(file));
         }
         if std::time::Instant::now() >= until {
             let times = CONTENDED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;

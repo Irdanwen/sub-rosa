@@ -1245,7 +1245,13 @@ fn locks_exclude(dir: &std::path::Path) -> bool {
             .open(&path)
     };
     let answer = match (open(), open()) {
-        (Ok(first), Ok(second)) => exclusive(first.try_lock(), second.try_lock()),
+        (Ok(first), Ok(second)) => {
+            let answer = exclusive(first.try_lock(), second.try_lock());
+            // Given back by an unlock before the files close (see
+            // `file_lock`): a process spawned now does not keep it held.
+            let _ = first.unlock();
+            answer
+        }
         _ => false,
     };
     let _ = std::fs::remove_file(&path);
@@ -1308,9 +1314,10 @@ fn follow_lock_path(dir: &std::path::Path, follower: &str, run_id: &str) -> std:
 /// for as long as its mark stands (`File::try_lock`: `flock` on a Unix,
 /// `LockFileEx` on Windows). The kernel releases it when the process
 /// ends, however it ends: a lock no one holds is a follower that is gone,
-/// without the doubt of a pid used again.
+/// without the doubt of a pid used again. A follower that lets go gives it
+/// back by an unlock (`file_lock::Locked`).
 struct FollowLock {
-    file: std::fs::File,
+    file: crate::file_lock::Locked,
     path: std::path::PathBuf,
 }
 
@@ -1331,7 +1338,12 @@ impl FollowLock {
         let since = std::time::Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Self { file, path }),
+                Ok(()) => {
+                    return Ok(Self {
+                        file: crate::file_lock::Locked::new(file),
+                        path,
+                    })
+                }
                 Err(std::fs::TryLockError::WouldBlock)
                     if since.elapsed() < FOLLOW_LOCK_PATIENCE =>
                 {
@@ -1374,11 +1386,11 @@ pub async fn probe(pool: &SqlitePool, run_id: &str, follower: &str) -> Follower 
     let path = follow_lock_path(&dir, follower, run_id);
     let held = {
         let path = path.clone();
-        tokio::task::spawn_blocking(move || -> Result<Option<std::fs::File>, ()> {
+        tokio::task::spawn_blocking(move || -> Result<Option<crate::file_lock::Locked>, ()> {
             match std::fs::File::open(&path) {
-                Ok(file) => match file.try_lock() {
-                    Ok(()) => Ok(Some(file)),
-                    Err(_) => Err(()),
+                Ok(file) => match crate::file_lock::Locked::try_take(file) {
+                    Ok(Some(file)) => Ok(Some(file)),
+                    Ok(None) | Err(_) => Err(()),
                 },
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(_) => Err(()),
@@ -1399,7 +1411,7 @@ pub async fn probe(pool: &SqlitePool, run_id: &str, follower: &str) -> Follower 
         .await;
     match mark {
         Ok(None) => Follower::Gone,
-        Ok(Some(_)) if same_file(file.as_ref(), &path) => Follower::Dead,
+        Ok(Some(_)) if same_file(file.as_deref(), &path) => Follower::Dead,
         // Followed anew since (another file at that name), or unreadable.
         _ => Follower::Alive,
     }
@@ -1531,9 +1543,12 @@ pub fn die_for_tests(run_id: &str) {
         .remove(run_id)
     {
         run.writer.abort();
-        // The kernel lets go of a dead process's lock; its file and its
-        // mark stay.
-        drop(run.lock);
+        // The kernel lets go of a dead process's lock by closing its file,
+        // never by an unlock (so a child spawned at that instant can keep
+        // it held a moment); its file and its mark stay.
+        if let Some(lock) = run.lock {
+            lock.file.close_as_a_crash();
+        }
     }
     LOST.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -681,53 +681,54 @@ fn a_repository_that_configures_programs_runs_none_of_them() {
     assert!(!witness.exists(), "a program of the repository ran");
 }
 
-/// A pass takes a store's lock twice (to pack it, then to prune it). A
-/// child another thread spawns between the two carries a copy of the first
-/// descriptor until its `exec`, and the lock reads as held, naming this
-/// process: it is waited out, and the pass still prunes the store. Stood in for here by a descriptor of its own
-/// that is let go after a moment, which the kernel reads the same way.
+/// A pass takes a store's lock twice (to pack it, then to prune it), while
+/// other threads spawn processes: a child spawned between the two carries a
+/// copy of the first descriptor until its `exec`. The lock is given back by
+/// an unlock (`file_lock::Locked`), which frees it for that copy too, so the
+/// pass never reads its own lock as another process's, never waits, and
+/// prunes the store every time. (Before, a lock given back by a close alone
+/// was waited out when it named this process, `try_settled`.)
 #[cfg(unix)]
 #[test]
-fn a_store_held_for_an_instant_by_a_spawned_childs_copy_is_still_pruned() {
-    let bench = bench();
-    let one = bench.folder.join("one");
-    write(&one, "a.txt", b"one\n");
-    let store = Store::open(&bench.root, &one).unwrap();
-    RunTimeline::start("run_0001", store.clone()).unwrap();
-    RunTimeline::start("run_0002", store.clone()).unwrap();
-    let path = store.dir().join("live.lock");
-    // A pass takes the lock, works, lets go and takes it again for the
-    // prune: the first hold writes this process's pid in the file.
-    drop(super::lock::acquire(store.dir()).unwrap());
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap().trim(),
-        std::process::id().to_string()
-    );
-    let copy = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    // Other tests spawn processes meanwhile, and one of them may carry a copy
-    // of the descriptor the hold above just let go: the very thing this test
-    // is about. Take the stand-in once it is gone.
-    let give_up = std::time::Instant::now() + Duration::from_secs(10);
-    while copy.try_lock().is_err() {
-        assert!(std::time::Instant::now() < give_up, "the lock never freed");
-        std::thread::sleep(Duration::from_millis(5));
+fn a_store_whose_lock_was_let_go_while_processes_spawn_is_still_pruned() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawners: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = Command::new("true").output();
+                }
+            })
+        })
+        .collect();
+    let mut kept = Vec::new();
+    for round in 0..5 {
+        let bench = bench();
+        let one = bench.folder.join("one");
+        write(&one, "a.txt", b"one\n");
+        let store = Store::open(&bench.root, &one).unwrap();
+        RunTimeline::start("run_0001", store.clone()).unwrap();
+        RunTimeline::start("run_0002", store.clone()).unwrap();
+        super::maintain::maintain_with(
+            &bench.root,
+            &["run_0002".to_string()].into(),
+            1,
+            Duration::from_secs(3600),
+        )
+        .unwrap();
+        let pinned = store.pinned_runs().unwrap();
+        if pinned != vec!["run_0002"] {
+            kept.push((round, pinned));
+        }
     }
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(400));
-        drop(copy);
-    });
-    let started = std::time::Instant::now();
-    super::maintain::maintain_with(
-        &bench.root,
-        &["run_0002".to_string()].into(),
-        1,
-        Duration::from_secs(3600),
-    )
-    .unwrap();
-    release.join().unwrap();
-    assert!(started.elapsed() >= Duration::from_millis(300), "it waited");
-    assert!(started.elapsed() < super::lock::TRANSIENT + Duration::from_secs(5));
-    assert_eq!(store.pinned_runs().unwrap(), vec!["run_0002"]);
+    stop.store(true, Ordering::Relaxed);
+    for spawner in spawners {
+        spawner.join().unwrap();
+    }
+    assert!(kept.is_empty(), "a pass skipped its store: {kept:?}");
 }
 
 /// The ceiling counts every store together, drops the oldest run wherever
@@ -1033,7 +1034,7 @@ fn an_untouchable_store_never_makes_the_others_pay() {
     .unwrap();
     // The store another process holds is skipped at once, not waited for.
     assert!(
-        started.elapsed() < super::lock::TRANSIENT,
+        started.elapsed() < Duration::from_secs(2),
         "{:?}",
         started.elapsed()
     );

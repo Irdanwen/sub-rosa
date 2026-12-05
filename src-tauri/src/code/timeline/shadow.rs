@@ -1153,14 +1153,14 @@ impl Store {
     /// Removes the store's own `index.lock` when no git of the store can be
     /// running: this process holds the store's mutex (every git of the
     /// store here runs under it) and no other process holds the store's
-    /// lock (`lock::try_now` succeeds, or this process holds it). Never the
+    /// lock (`lock::acquire` succeeds, or this process holds it). Never the
     /// person's repository's.
     fn clear_orphan_index_lock(&self) {
         let lock = self.dir.join("index.lock");
         if std::fs::symlink_metadata(&lock).is_err() {
             return;
         }
-        if let Ok(_held) = super::lock::try_now(&self.dir) {
+        if let Ok(_held) = super::lock::acquire(&self.dir) {
             if std::fs::remove_file(&lock).is_ok() {
                 tracing::info!("timeline: removed an index.lock a killed git left");
             }

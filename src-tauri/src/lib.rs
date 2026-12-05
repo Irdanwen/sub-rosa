@@ -56,6 +56,7 @@ pub mod domain;
 pub mod egress;
 pub mod egress_ledger;
 mod errands;
+pub mod file_lock;
 pub mod finance;
 pub mod health;
 #[cfg(desktop)]

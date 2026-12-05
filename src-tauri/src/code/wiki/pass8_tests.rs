@@ -121,14 +121,9 @@ fn b35_the_lock_is_held_through_every_write_of_a_reading_and_of_a_question() {
         free.is_empty(),
         "a write of a question without the lock: {free:?}"
     );
-    // And once it is over, the lock is free again.
-    // (A child another test spawns meanwhile may carry a copy of the
-    // descriptor for an instant: the lock is waited for, not asked once.)
-    let mut after = None;
-    crate::test_settle::until("the lock is still held after the work", || {
-        after = store::try_lock(&dir, &f.folder).unwrap();
-        after.is_some()
-    });
+    // And once it is over, the lock is free again, at once (it is given
+    // back by an unlock, which a child spawned meanwhile does not keep).
+    let after = store::try_lock(&dir, &f.folder).unwrap();
     assert!(after.is_some(), "the lock is still held after the work");
 }
 
@@ -503,15 +498,9 @@ fn b32_a_wiki_another_process_is_writing_is_left_and_counted() {
     );
     assert!(!manifest_of(&o, 93, &o.f.folder));
     drop(held);
-    // The lock just let go reads as held while a child another test spawns
-    // carries a copy of its descriptor: asked again until it does not.
-    let mut later = store::Others::default();
-    crate::test_settle::until("the wiki's lock to be free again", || {
-        later = rt()
-            .block_on(super::forget_others_with(&mine, &o.f.folder, true))
-            .unwrap();
-        later.busy == 0
-    });
+    let later = rt()
+        .block_on(super::forget_others_with(&mine, &o.f.folder, true))
+        .unwrap();
     assert_eq!(
         later,
         store::Others {

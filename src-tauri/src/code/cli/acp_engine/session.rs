@@ -67,8 +67,9 @@ pub(crate) fn lock_path(data_dir: &Path, id: &str) -> PathBuf {
 /// The lock held is the one at the path (N8): a sweep unlinks a lock file
 /// only while it holds it, so a file opened before that unlink and locked
 /// after is no longer the path's; it is let go and the path opened again.
-/// A lock held for a moment (a sweep's look) is waited for, a little.
-pub(crate) fn hold(data_dir: &Path, id: &str) -> Result<std::fs::File, String> {
+/// A lock held for a moment (a sweep's look) is waited for, a little. It is
+/// given back by an unlock when the value drops (`file_lock::Locked`).
+pub(crate) fn hold(data_dir: &Path, id: &str) -> Result<crate::file_lock::Locked, String> {
     std::fs::create_dir_all(records(data_dir)).map_err(|error| error.to_string())?;
     let path = lock_path(data_dir, id);
     for _ in 0..HOLD_TRIES {
@@ -78,10 +79,10 @@ pub(crate) fn hold(data_dir: &Path, id: &str) -> Result<std::fs::File, String> {
             .write(true)
             .open(&path)
             .map_err(|error| error.to_string())?;
-        if file.try_lock().is_err() {
+        let Ok(Some(file)) = crate::file_lock::Locked::try_take(file) else {
             std::thread::sleep(HOLD_PAUSE);
             continue;
-        }
+        };
         if is_the_paths(&file, &path)? {
             return Ok(file);
         }

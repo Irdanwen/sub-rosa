@@ -4,10 +4,10 @@
 use super::*;
 
 /// The locks this process holds on its live run folders (lot C8.1, pass 6):
-/// one `flock` per folder, held while the run lives, released when it ends
-/// (or when the process does).
+/// one `flock` per folder, held while the run lives, given back by an unlock
+/// when it ends (`file_lock::Locked`), or when the process does.
 pub(super) static HELD: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<PathBuf, std::fs::File>>,
+    std::sync::Mutex<std::collections::HashMap<PathBuf, crate::file_lock::Locked>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// Whether `file` (a folder opened) takes `flock`'s exclusive lock now.
@@ -53,7 +53,7 @@ pub(super) fn hold(dir: &Path) -> std::io::Result<()> {
             "a live run holds this folder",
         ));
     }
-    held.insert(dir.to_path_buf(), file);
+    held.insert(dir.to_path_buf(), crate::file_lock::Locked::new(file));
     Ok(())
 }
 
@@ -73,13 +73,13 @@ pub(super) fn release(dir: &Path) {
 /// The root's own lock, around a sweep or a run folder's making. None on
 /// Windows (no `flock`): a sweep then removes nothing (lot X1).
 #[cfg(not(unix))]
-pub(super) fn root_lock(_root: &Path) -> Option<std::fs::File> {
+pub(super) fn root_lock(_root: &Path) -> Option<crate::file_lock::Locked> {
     None
 }
 
 /// [`root_lock`] on macOS and Linux.
 #[cfg(unix)]
-pub(super) fn root_lock(root: &Path) -> Option<std::fs::File> {
+pub(super) fn root_lock(root: &Path) -> Option<crate::file_lock::Locked> {
     use std::os::fd::AsRawFd as _;
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -87,7 +87,8 @@ pub(super) fn root_lock(root: &Path) -> Option<std::fs::File> {
         .open(root.join(".lock"))
         .ok()?;
     // SAFETY: a file descriptor this process owns.
-    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0)
+        .then(|| crate::file_lock::Locked::new(file))
 }
 
 /// Whether `name` is a run's own folder (`sr-jc…`, `sr-wc…`, pass 7): never
@@ -126,9 +127,14 @@ pub(crate) fn sweep_run_folders(root: &Path) -> Vec<String> {
         let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        if try_lock(&file) && std::fs::remove_dir_all(&path).is_ok() {
+        if !try_lock(&file) {
+            continue;
+        }
+        let file = crate::file_lock::Locked::new(file);
+        if std::fs::remove_dir_all(&path).is_ok() {
             removed.push(name);
         }
+        drop(file);
     }
     removed
 }
@@ -149,7 +155,9 @@ pub(super) fn fresh_held(dir: &Path) -> std::io::Result<()> {
             ));
         }
         release(dir);
-        drop(file);
+        // Given back by an unlock (a no-op when this process held it through
+        // `HELD`, whose own unlock went with `release`).
+        drop(crate::file_lock::Locked::new(file));
         std::fs::remove_dir_all(dir)?;
     }
     create_private_dir(dir)?;
@@ -192,7 +200,7 @@ pub(crate) fn remove_run_folders(name: &str) {
 /// live run's is: removed with the test, never swept while it runs.
 #[cfg(test)]
 pub(crate) struct TestRunDir {
-    _lock: std::fs::File,
+    _lock: crate::file_lock::Locked,
     dir: tempfile::TempDir,
 }
 
@@ -221,7 +229,10 @@ pub(crate) fn test_run_dir(prefix: &str) -> TestRunDir {
         .expect("a test's run folder");
     let lock = std::fs::File::open(dir.path()).expect("its lock");
     assert!(try_lock(&lock));
-    TestRunDir { _lock: lock, dir }
+    TestRunDir {
+        _lock: crate::file_lock::Locked::new(lock),
+        dir,
+    }
 }
 
 /// The run's own scratch folder, told to a code run (lot C8.1, pass 5): a

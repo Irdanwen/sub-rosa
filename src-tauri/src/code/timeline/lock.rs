@@ -16,13 +16,13 @@
 //! [`begin_rewind`]): a rewind is refused while another run of the folder
 //! has a call open, and maintenance never unpins a run being rewound.
 //!
-//! A lock just released can read as held for an instant: a process this one
-//! spawns at that moment (git, a test's helper) carries a copy of the
-//! descriptor from its fork until its `exec` closes it, and the kernel's
-//! lock follows the open file, not the descriptor. Measured on macOS: about
-//! 7% of re-acquisitions fail while four threads spawn processes, none
-//! without them. So taking the lock waits out [`TRANSIENT`] before calling
-//! it held by another process; a real holder holds for the length of a run.
+//! A lock given back by closing its file alone could read as held for an
+//! instant: a process this one spawns at that moment (git, a test's helper)
+//! carries a copy of the descriptor from its fork until its `exec`, and the
+//! kernel's lock follows the open file. The lock is therefore held through a
+//! [`Locked`], which unlocks it before the file closes (test hygiene, second
+//! pass): a lock this process lets go is free at once, and nothing here
+//! waits out a lock that only reads as held.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -32,13 +32,12 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::domain::types::AppError;
+use crate::file_lock::Locked;
 
 const LOCK_NAME: &str = "live.lock";
-/// How long a lock that reads as held may only be a spawning child's copy.
-pub const TRANSIENT: Duration = Duration::from_secs(2);
 
 struct Held {
-    _file: fs::File,
+    _file: Locked,
     count: usize,
 }
 
@@ -94,15 +93,16 @@ pub fn held_here(dir: &Path) -> bool {
 }
 
 /// Takes `dir`'s lock, or shares it when this process already holds it.
-/// Refused while another process holds it (past [`TRANSIENT`]).
+/// Refused at once while another process holds it (maintenance skips that
+/// store this time).
 pub fn acquire(dir: &Path) -> Result<FolderLock, AppError> {
-    acquire_waiting(dir, TRANSIENT)
+    try_acquire(dir)
 }
 
 /// [`acquire`], retried for up to `patience` while another process holds the
 /// lock (a maintenance pass holds it for the length of a `gc`).
 pub fn acquire_waiting(dir: &Path, patience: Duration) -> Result<FolderLock, AppError> {
-    let deadline = Instant::now() + patience.max(TRANSIENT);
+    let deadline = Instant::now() + patience;
     loop {
         match try_acquire(dir) {
             Err(error)
@@ -115,44 +115,6 @@ pub fn acquire_waiting(dir: &Path, patience: Duration) -> Result<FolderLock, App
     }
 }
 
-/// [`acquire`] without waiting: a lock held elsewhere is refused at once
-/// (maintenance skips that store; a spawning child's passing copy only
-/// makes it skip a store this time).
-pub fn try_now(dir: &Path) -> Result<FolderLock, AppError> {
-    try_acquire(dir)
-}
-
-/// [`try_now`] for a pass that must not skip a store for nothing (the
-/// maintenance pass, which enforces a ceiling over every store together).
-///
-/// A lock another process holds is refused at once, as in [`try_now`]: it
-/// names its holder, and a holder writes its own pid once it has the lock.
-/// A lock that reads as held while it names THIS process, and this process
-/// does not hold it, can only be the copy of a descriptor in a child being
-/// spawned (see the module): that copy goes at the child's `exec`, so it is
-/// waited out for [`TRANSIENT`] rather than taken for a follower. Without
-/// this a pass skipped a store at random, and the ceiling was not global.
-pub fn try_settled(dir: &Path) -> Result<FolderLock, AppError> {
-    match try_acquire(dir) {
-        Err(error)
-            if error.code == "code_timeline_folder_busy"
-                && recorded_pid(dir) == Some(std::process::id()) =>
-        {
-            acquire_waiting(dir, TRANSIENT)
-        }
-        other => other,
-    }
-}
-
-/// The pid the lock file names: the process that took the lock last.
-fn recorded_pid(dir: &Path) -> Option<u32> {
-    fs::read_to_string(dir.join(LOCK_NAME))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
 fn try_acquire(dir: &Path) -> Result<FolderLock, AppError> {
     let mut held = guard(&HELD);
     if let Some(entry) = held.get_mut(dir) {
@@ -163,23 +125,19 @@ fn try_acquire(dir: &Path) -> Result<FolderLock, AppError> {
     }
     fs::create_dir_all(dir)
         .map_err(|error| AppError::new("code_timeline_failed", error.to_string()))?;
-    let mut file = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(dir.join(LOCK_NAME))
         .map_err(|error| AppError::new("code_timeline_failed", error.to_string()))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => return Err(busy()),
-        Err(fs::TryLockError::Error(error)) => {
-            return Err(AppError::new("code_timeline_failed", error.to_string()))
-        }
-    }
+    let file = Locked::try_take(file)
+        .map_err(|error| AppError::new("code_timeline_failed", error.to_string()))?
+        .ok_or_else(busy)?;
     // The pid only names the holder to someone reading the file.
     let _ = file.set_len(0);
-    let _ = write!(file, "{}", std::process::id());
+    let _ = write!(&*file, "{}", std::process::id());
     held.insert(
         dir.to_path_buf(),
         Held {
@@ -253,8 +211,8 @@ mod tests {
     }
 
     /// The cause of a lock read as held just after its release: a process
-    /// spawned at that moment. Re-acquiring while four threads spawn
-    /// processes never fails.
+    /// spawned at that moment. Given back by an unlock, the lock is taken
+    /// again at once, without any wait, while four threads spawn processes.
     #[test]
     fn a_lock_released_while_processes_spawn_is_taken_again() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -280,7 +238,7 @@ mod tests {
             })
             .collect();
         let mut refused = 0;
-        for _ in 0..300 {
+        for _ in 0..1000 {
             match acquire(&store) {
                 Ok(hold) => drop(hold),
                 Err(_) => refused += 1,

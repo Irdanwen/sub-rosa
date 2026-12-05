@@ -1169,16 +1169,13 @@ pub fn lock_path(dir: &Path, folder: &Path) -> PathBuf {
 
 /// Takes the wiki's lock unless another holder has it (`Ok(None)`): an
 /// exclusive `flock` on Unix, `LockFileEx` on Windows
-/// (`std::fs::File::try_lock`). It is given back when the file returned is
-/// dropped, or when the process ends, however it ends.
-pub fn try_lock(dir: &Path, folder: &Path) -> Result<Option<std::fs::File>, String> {
+/// (`std::fs::File::try_lock`). It is given back by an unlock when the
+/// value returned is dropped (`file_lock::Locked`: a process spawned at that
+/// moment does not keep it held), or when the process ends, however it ends.
+pub fn try_lock(dir: &Path, folder: &Path) -> Result<Option<crate::file_lock::Locked>, String> {
     create_private_dir(dir).map_err(|error| error.message)?;
     let file = open_lock(&lock_path(dir, folder)).map_err(|error| error.to_string())?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(error)) => Err(error.to_string()),
-    }
+    crate::file_lock::Locked::try_take(file).map_err(|error| error.to_string())
 }
 
 #[cfg(unix)]

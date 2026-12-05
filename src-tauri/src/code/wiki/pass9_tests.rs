@@ -637,14 +637,6 @@ fn b39_finishing_a_cut_forgetting_never_takes_the_parts_of_a_wiki_kept_since() {
     let s = status(&c92, &o.f.folder).wiki;
     assert!(s.read && s.damaged_parts == 0, "{s:?}");
     let id = store::folder_id(&o.f.folder);
-    // A status finishes the cut forgetting under the wiki's lock. It waits
-    // out a spawned child's copy of the lock's descriptor for a moment
-    // (`store::forget`, `LOCK_TRANSIENT`); on a machine loaded past that
-    // moment it is Busy, so it is asked again until the mark is gone.
-    crate::test_settle::until("the mark is cleared", || {
-        let _ = status(&c92, &o.f.folder);
-        !left(&o, 92).contains(&format!(".forgetting-{id}"))
-    });
     assert!(
         !left(&o, 92).contains(&format!(".forgetting-{id}")),
         "the mark is cleared"
@@ -655,56 +647,6 @@ fn b39_finishing_a_cut_forgetting_never_takes_the_parts_of_a_wiki_kept_since() {
         store::load(&o.f.data, &o.f.folder, c92.key.as_ref()).is_some_and(|w| w.damaged_parts == 0),
         "the wiki kept since lost parts to the finishing"
     );
-}
-
-/// (test hygiene, 2026-12-05) A wiki's lock that reads as held for an
-/// instant is not another process's: a process this one spawns while the
-/// lock is let go carries a copy of its descriptor from its fork to its
-/// `exec`. The forgetting waits that moment out and goes through; a lock
-/// held past it is still Busy (`b32_a_wiki_another_process_is_writing_is_left_and_counted`).
-#[cfg(unix)]
-#[test]
-fn a_lock_let_go_within_an_instant_is_not_another_process_s() {
-    let o = others();
-    let d93 = dir_of(&o, 93);
-    let held = store::try_lock(&d93, &o.f.folder)
-        .unwrap()
-        .expect("control: the lock is taken");
-    let slot = Arc::new(Mutex::new(Some(held)));
-    let (hand, released) = (slot.clone(), Arc::new(AtomicBool::new(false)));
-    let flag = released.clone();
-    store::on_forget_step(
-        &o.f.folder,
-        Some(Box::new(move |step, key| {
-            // Right before the lock is asked for: it is let go a moment
-            // later, as a spawned child's copy is.
-            if step == "opened" && Some(key) == d93.file_name() {
-                if let Some(lock) = hand.lock().unwrap().take() {
-                    let flag = flag.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(150));
-                        flag.store(true, Ordering::SeqCst);
-                        drop(lock);
-                    });
-                }
-            }
-            Ok(())
-        })),
-    );
-    let done = forget(&o);
-    store::on_forget_step(&o.f.folder, None);
-    assert!(slot.lock().unwrap().is_none(), "control: the hook ran");
-    assert_eq!(
-        done,
-        store::Others {
-            forgotten: 2,
-            ..store::Others::default()
-        },
-        "a lock let go within an instant was counted another process's"
-    );
-    assert!(released.load(Ordering::SeqCst), "control: it was let go");
-    assert!(!manifest_of(&o, 93, &o.f.folder));
-    assert!(o.own_whole());
 }
 
 /// (ninth pass, B39) A key's folder that goes while the forgetting runs is

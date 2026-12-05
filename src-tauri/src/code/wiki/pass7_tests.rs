@@ -574,14 +574,10 @@ fn m10_a_wiki_another_process_holds_is_waited_for_then_refused_before_anything_i
         .lock()
         .unwrap()
         .insert(f.data.clone(), std::time::Duration::from_millis(300));
-    // The reading above let its lock go: free once no spawned child still
-    // carries a copy of its descriptor.
-    let mut taken = None;
-    crate::test_settle::until("the wiki's lock to be free", || {
-        taken = store::try_lock(&kdir(&f, ctx.key.as_ref()), &f.folder).unwrap();
-        taken.is_some()
-    });
-    let held = taken.expect("the lock was free");
+    // The reading above let its lock go by an unlock: free at once.
+    let held = store::try_lock(&kdir(&f, ctx.key.as_ref()), &f.folder)
+        .unwrap()
+        .expect("the lock was free");
     std::fs::write(f.folder.join("src/a.py"), code("CANARY-L1B", 3)).unwrap();
     let (calls, texts) = (reader.count(), embedder.count());
     let started = std::time::Instant::now();
@@ -617,10 +613,9 @@ fn m10_a_wiki_another_process_holds_is_waited_for_then_refused_before_anything_i
     );
     assert!(status(&ctx, &f.folder).wiki.read, "status took the lock");
     drop(held);
-    // Back to the product's own wait, which absorbs a spawned child's copy.
-    super::LOCK_WAITS.lock().unwrap().remove(&f.data);
     ask(&ctx, &f.folder, "what does step_1 return").unwrap();
     read_folder(&ctx, &f.folder).unwrap();
+    super::LOCK_WAITS.lock().unwrap().remove(&f.data);
 }
 
 // ---------------------------------------------------------------------------

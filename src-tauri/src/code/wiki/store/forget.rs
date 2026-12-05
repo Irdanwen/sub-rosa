@@ -160,9 +160,6 @@ enum Mode {
     Finish,
 }
 
-/// How long a lock that reads as held may only be a spawning child's copy.
-const LOCK_TRANSIENT: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// Forgets the wiki of `folder` kept in the key's folder `name` of `root`
 /// (the store's folder), working by descriptor and never by a path built
 /// again (ninth pass, B36, B39):
@@ -220,22 +217,12 @@ fn forget_named(
     // person asked for, and it is told apart from "nothing was kept".
     let remains_only = !kept && half;
     let lock = std::ffi::OsString::from(format!("{id}.lock"));
-    // A lock another process holds is Busy; one that reads as held for an
-    // instant is not: a process this one spawns while it lets go of the
-    // lock carries a copy of its descriptor from its fork to its `exec`
-    // (as `code::timeline::lock::TRANSIENT`), so it is asked again for a
-    // moment before it is called another's.
-    let give_up = std::time::Instant::now() + LOCK_TRANSIENT;
-    let held = loop {
-        match dir.lock(&lock).map_err(failed)? {
-            Some(held) => break Some(held),
-            None if std::time::Instant::now() < give_up => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            None => break None,
-        }
-    };
-    let Some(_held) = held else {
+    // A lock another holder has is Busy, at once: no wait here, so a
+    // status (which finishes a cut forgetting) never pays for a wiki
+    // another process is writing. A lock this process let go is free at
+    // once: every holder gives it back by an unlock (`file_lock::Locked`),
+    // which a process spawned at that moment does not keep held.
+    let Some(_held) = dir.lock(&lock).map_err(failed)? else {
         return Ok(Forgetting::Busy);
     };
     step(folder, "locked", name)?;
@@ -552,8 +539,9 @@ mod at {
 
         /// Takes the exclusive lock in the file `name` of this folder (made
         /// if it is not there, a link never followed), `None` when another
-        /// holder has it. Given back when the file returned is dropped.
-        pub fn lock(&self, name: &OsStr) -> io::Result<Option<std::fs::File>> {
+        /// holder has it. Given back by an unlock when the value returned is
+        /// dropped.
+        pub fn lock(&self, name: &OsStr) -> io::Result<Option<crate::file_lock::Locked>> {
             let name = c_name(name)?;
             // SAFETY: `name` is NUL-terminated and outlives the call.
             let fd = unsafe {
@@ -569,11 +557,7 @@ mod at {
             }
             // SAFETY: `fd` is a new descriptor nothing else owns.
             let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-            match file.try_lock() {
-                Ok(()) => Ok(Some(file)),
-                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-                Err(std::fs::TryLockError::Error(error)) => Err(error),
-            }
+            crate::file_lock::Locked::try_take(file)
         }
 
         /// Removes the file `name` of this folder (a link itself, never
@@ -692,18 +676,14 @@ mod at {
                 .collect()
         }
 
-        pub fn lock(&self, name: &OsStr) -> io::Result<Option<std::fs::File>> {
+        pub fn lock(&self, name: &OsStr) -> io::Result<Option<crate::file_lock::Locked>> {
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
                 .open(self.0.join(name))?;
-            match file.try_lock() {
-                Ok(()) => Ok(Some(file)),
-                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-                Err(std::fs::TryLockError::Error(error)) => Err(error),
-            }
+            crate::file_lock::Locked::try_take(file)
         }
 
         pub fn unlink(&self, name: &OsStr) -> io::Result<()> {
@@ -754,5 +734,88 @@ mod layer_tests {
             .expect("a link is opened");
         assert!(at::is_link_refusal(&refused), "{refused:?}");
         assert!(root.open_dir(OsStr::new("real")).is_ok());
+    }
+}
+
+/// A status finishes a cut forgetting under the wiki's lock (ninth pass,
+/// B39); it never waits for that lock (test hygiene, second pass).
+#[cfg(test)]
+mod lock_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// A kept wiki of a folder, in a key's folder of its own.
+    fn kept() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let dir = tmp.path().join("store").join("k1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = super::folder_id(&folder);
+        std::fs::write(dir.join(format!("{id}.wiki")), b"x").unwrap();
+        (tmp, folder, dir)
+    }
+
+    /// (audit of the first pass, M1) A status of a wiki another holder is
+    /// writing answers at once: the forgetting it finishes is Busy without
+    /// a wait (it waited 2 s, asleep on a thread of the runtime).
+    #[test]
+    fn a_status_never_waits_for_a_wiki_another_holder_writes() {
+        let (_tmp, folder, dir) = kept();
+        let held = super::super::try_lock(&dir, &folder)
+            .unwrap()
+            .expect("control: the lock is taken");
+        let started = std::time::Instant::now();
+        let got = super::finish_interrupted(&dir, &folder).unwrap();
+        let waited = started.elapsed();
+        drop(held);
+        assert_eq!(got, super::Forgetting::Busy, "control: the lock was held");
+        assert!(
+            waited < std::time::Duration::from_millis(500),
+            "a status's finish waited {waited:?} on a lock another holder keeps"
+        );
+    }
+
+    /// The cause of b39's mark left behind and of b32's wiki counted as
+    /// another process's: a lock this process let go, read as held while a
+    /// child spawned at that moment carried a copy of its descriptor. Given
+    /// back by an unlock, it is free at once, every time, while four threads
+    /// spawn processes (no wait, no second try).
+    #[test]
+    fn a_wiki_lock_let_go_while_processes_spawn_is_never_another_holders() {
+        let (_tmp, folder, dir) = kept();
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let mut command = if cfg!(windows) {
+                            let mut command = std::process::Command::new("cmd");
+                            command.args(["/C", "exit"]);
+                            command
+                        } else {
+                            std::process::Command::new("true")
+                        };
+                        let _ = command.output();
+                    }
+                })
+            })
+            .collect();
+        let mut busy = 0;
+        for _ in 0..500 {
+            let held = super::super::try_lock(&dir, &folder)
+                .unwrap()
+                .expect("free");
+            drop(held);
+            if super::finish_interrupted(&dir, &folder).unwrap() == super::Forgetting::Busy {
+                busy += 1;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        for spawner in spawners {
+            spawner.join().unwrap();
+        }
+        assert_eq!(busy, 0, "a lock let go read as another holder's");
     }
 }

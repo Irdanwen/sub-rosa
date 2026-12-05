@@ -318,9 +318,10 @@ async fn holds_ten_thousand_empty_connections_are_ten_thousand_rows() {
     // The default soft limit on Linux is 1 024 descriptors for the whole
     // test binary: connections that wait to be closed would run it out here
     // and, worse, in every test running beside this one (`EMFILE`, "unable
-    // to open database file").
+    // to open database file"). The limit it found is put back when the
+    // guard drops, at the end of the test.
     #[cfg(unix)]
-    crate::test_settle::raise_open_files(65_536);
+    let _open_files = crate::test_settle::raise_open_files(65_536);
     let net = Arc::new(Played::default());
     let (server, _) = upstream(b"server-bytes").await;
     net.answer("api.audit-c41.dev", &["93.184.216.34"]);

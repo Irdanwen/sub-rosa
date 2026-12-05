@@ -398,8 +398,10 @@ async fn a_follower_is_alive_while_its_lock_is_held_and_dead_after() {
     );
     // The process dies: its lock goes, its mark stays.
     journal::die_for_tests("run_probe");
-    // A child another test spawns at this instant carries a copy of the
-    // descriptor until its `exec`: the lock reads as held (alive) until then.
+    // A dead process's lock goes with the close of its file, not by an
+    // unlock (`die_for_tests` closes it so): a child another test spawns at
+    // this instant carries a copy of the descriptor until its `exec`, and
+    // the lock reads as held (alive) until then.
     // (What the probe that finds it free says is what is asserted: asking
     // again would lock the file anew, for another copy to carry.)
     let seen = std::cell::Cell::new(journal::Follower::Alive);
