@@ -123,3 +123,34 @@ phone's stage keeps its own. The quality the box offers is the model's
 published resolutions, which change what is made; the price shown is the
 model's own estimate and does not follow them. `quality` itself is honoured
 only on multi-edit by the operator and is not offered.
+
+## Addendum 2026-12-04: migration 111 files a queued render where it lands
+
+Decision 5, as built by B3a:
+
+- `media_jobs.project_id` (migration 111) is written when a render is
+  queued, by `media_job_queue` and `media_job_start`, from an optional
+  `projectId`. A project id `studio_project` could not have is dropped, not
+  refused: on `media_job_start` the upstream job is already paid for, and a
+  bad id must only lose the filing.
+- When the file lands, `deliver` files the generation and the membership in
+  one transaction (`record_landed`). It writes the file's
+  `studio_artifact_metadata.project_ids` only: no project revision is taken,
+  so an editor open on the project cannot be put in conflict by a render
+  landing behind it. A project deleted while the render was on its way is
+  not resurrected; the file stays in the gallery alone. The project's
+  `artifactIds` gains the file when a webview files it (the home does, from
+  the membership already recorded), for the readers that look there.
+- The same migration copies every project document's `artifactIds` into
+  `project_ids`, once. It is a union, so it is idempotent, and it rewrites no
+  project document. `list_artifacts` already read the union, so nothing a
+  person sees changes; what changes is that the canonical copy is complete.
+- The home asks for its project only when a picture is actually queued, so
+  a render answered on the spot still makes "Untitled project" only once it
+  lands, and a project made for a queued render that then fails is taken
+  away again. One case is left: a queued render whose submission is
+  uncertain and whose project was taken away lands in the gallery alone.
+- The bar's count of renders in flight lost a synchronous render when the
+  home or the image desk was left mid-render. That was not this gap: a
+  synchronous render writes no row, and its count lived in the surface's
+  state. It now lives beside the job rows for as long as the request does.
