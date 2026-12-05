@@ -412,6 +412,45 @@ fn the_kept_folder_is_swept_at_the_start_but_never_a_live_quotes() {
     assert_eq!(paid_for(prompt).len(), 1);
 }
 
+/// A quote being generated leaves the quotes while the person is asked
+/// (and while the list is read again), which can outlast the grace: a sweep
+/// another quote makes meanwhile never takes the picture that was paid for.
+/// (Test hygiene, 2026-12-05: the test above was red on the NUC when a
+/// neighbouring test quoted during its Generate; the picture was swept and
+/// the Generate the person gave wrote nothing.)
+#[test]
+fn a_kept_picture_is_never_swept_while_its_quote_is_being_generated() {
+    let run = run_of("sweep-in-hand", Driver::App, 1.0);
+    let prompt = "A teal anchor icon, its picture is in hand";
+    let (id, answer) = in_flight(&run, prompt, "gated-p3-7", "call-in-hand-1", || {
+        std::fs::create_dir_all(run.root.join(SET)).unwrap();
+        put(&run, SECOND, b"mine B");
+        std::fs::remove_file(run.root.join(SECOND)).unwrap();
+        put(&run, FIRST, b"mine A");
+    });
+    assert_eq!(answer["replaces_changed"], true, "{answer}");
+    let kept = kept_files(&run);
+    assert_eq!(kept.len(), 1, "control: one picture kept: {kept:?}");
+    let kept = kept[0].clone();
+    // Past the grace: only a quote holding it keeps it from a sweep.
+    aged(&kept, 5);
+    assert_eq!(run.step("begin", "call-in-hand-2", &id)["tracked"], true);
+    let waiting = run.generate(&id);
+    // The card waits for the person: the quote is no longer in the quotes.
+    let card = run.card();
+    studio::sweep_kept_at_start(run.run.store().dir().parent().unwrap());
+    assert!(
+        kept.exists(),
+        "the picture paid for was swept while the person was asked"
+    );
+    yes(&card);
+    let (status, made) = waiting.join().unwrap();
+    assert_eq!(status, 200, "{made}");
+    let _ = run.step("end", "call-in-hand-2", &id);
+    assert_eq!(made["generated"], true, "{made}");
+    assert_eq!(paid_for(prompt).len(), 1, "paid twice");
+}
+
 /// The folder has a ceiling in number and in size: the oldest goes first,
 /// what no quote holds before what one does.
 #[test]

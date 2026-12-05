@@ -159,12 +159,44 @@ const KEPT_GRACE: Duration = Duration::from_secs(60);
 static KEPT_ROOTS: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
-/// The kept pictures a live quote holds.
+/// The kept pictures a live quote holds, and those of a quote being
+/// generated: it leaves the quotes while the person is asked and the list
+/// is read again, which can last longer than [`KEPT_GRACE`], and a sweep
+/// another quote makes then must not take the picture that was paid for.
 fn live_kept() -> std::collections::HashSet<PathBuf> {
-    lock(&QUOTES)
+    let mut live: std::collections::HashSet<PathBuf> = lock(&QUOTES)
         .values()
         .filter_map(|quote| quote.kept.as_ref().map(|kept| kept.file.clone()))
-        .collect()
+        .collect();
+    live.extend(lock(&IN_HAND).iter().cloned());
+    live
+}
+
+/// The kept pictures of the quotes being generated right now.
+static IN_HAND: LazyLock<Mutex<Vec<PathBuf>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Holds a kept picture out of every sweep until dropped.
+struct InHand(Option<PathBuf>);
+
+impl InHand {
+    fn new(kept: &Option<Kept>) -> Self {
+        let file = kept.as_ref().map(|kept| kept.file.clone());
+        if let Some(file) = &file {
+            lock(&IN_HAND).push(file.clone());
+        }
+        Self(file)
+    }
+}
+
+impl Drop for InHand {
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            let mut held = lock(&IN_HAND);
+            if let Some(at) = held.iter().position(|held| held == file) {
+                held.swap_remove(at);
+            }
+        }
+    }
 }
 
 /// Sweeps one `studio-kept` folder: a picture older than a quote lives goes;
@@ -1049,6 +1081,9 @@ async fn generate(root: &Path, id: &str) -> (u16, Value) {
             }
         }
     };
+    // Held out of the sweeps from here to the end, whatever happens to the
+    // quote meanwhile (it leaves the quotes while the person is asked).
+    let _in_hand = InHand::new(&quote.kept);
     let window = lock(&WINDOWS).remove(id).filter(|window| {
         window
             .run
