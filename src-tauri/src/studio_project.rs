@@ -1637,6 +1637,11 @@ mod tests {
         )
         .await
         .expect("project with a file");
+        // Only the project's own list names it: no native membership left.
+        query("UPDATE studio_artifact_metadata SET project_ids = '[]'")
+            .execute(&pool)
+            .await
+            .expect("empty the memberships");
         let refused = delete_project(
             &pool,
             DeleteProjectRequest {
