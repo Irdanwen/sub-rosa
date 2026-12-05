@@ -3489,8 +3489,7 @@ impl Repositories {
     pub async fn get_media_job(&self, id: &str) -> Result<Option<MediaJobDto>, sqlx::error::Error> {
         let row = query(
             "SELECT id, kind, model, prompt, extension, status, error, error_status, artifact_path,
-                    artifact_file_name, artifact_bytes, parent_artifact_id,
-                    parent_handoff_seconds, cost_credits, source, project_id, created_at, updated_at, retrieve_body != '{}' AS submission_confirmed
+                    artifact_file_name, artifact_bytes, parent_artifact_id, parent_handoff_seconds, cost_credits, source, project_id, created_at, updated_at, retrieve_body != '{}' AS submission_confirmed
              FROM media_jobs WHERE id = ?",
         )
         .bind(id)
