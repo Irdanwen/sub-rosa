@@ -7,6 +7,7 @@ use super::*;
 
 /// Who a checks' jail is for (pass 3 of C7.3/C7.4, the separation).
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum ChecksRole<'a> {
     /// A runner the project's code shares (Cargo, vitest, jest), or a
     /// test of the jail itself.
@@ -223,16 +224,6 @@ pub(crate) fn checks_jail_profile_for(
     _run_dir: &Path,
     _jail_tmp: &Path,
     _role: ChecksRole<'_>,
-) -> Option<String> {
-    None
-}
-
-/// Off macOS there is no jail: no profile, and nothing runs.
-#[cfg(all(test, not(target_os = "macos")))]
-pub(crate) fn checks_jail_profile(
-    _data_dir: &Path,
-    _run_dir: &Path,
-    _jail_tmp: &Path,
 ) -> Option<String> {
     None
 }

@@ -14,7 +14,9 @@ use super::executor::{
 };
 use super::ledger;
 use super::reader;
-use super::test_support::{mandate_with_cards, places, pool, seats, started, Script, HANDOFF};
+#[cfg(unix)]
+use super::test_support::places;
+use super::test_support::{mandate_with_cards, pool, seats, started, Script, HANDOFF};
 use super::turns::TurnReport;
 use super::unstarted_tests::{declared, quiet, report_of, the_line, Refuses};
 use super::{Outcome as Ended, State, Status};

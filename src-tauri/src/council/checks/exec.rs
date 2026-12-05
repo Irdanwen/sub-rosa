@@ -157,6 +157,8 @@ fn write_file(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String>
 /// A named pipe at `path`, the app's own: the only thing the checks' runner
 /// and the project's process share (the separation, pass 3).
 fn make_fifo(path: &Path) -> Result<(), String> {
+    #[cfg(not(unix))]
+    let _ = path;
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt as _;
@@ -266,6 +268,8 @@ fn export(
         if link.symlink_metadata().is_ok() {
             return Err(failed(format!("the capture holds {name}")));
         }
+        #[cfg(not(unix))]
+        let _ = target;
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, &link).map_err(|e| failed(e.to_string()))?;
     }
@@ -305,6 +309,8 @@ fn export(
             }
         }
         for (name, target) in &extra.links {
+            #[cfg(not(unix))]
+            let _ = (name, target);
             #[cfg(unix)]
             std::os::unix::fs::symlink(target, made.checks.join(name))
                 .map_err(|e| failed(e.to_string()))?;

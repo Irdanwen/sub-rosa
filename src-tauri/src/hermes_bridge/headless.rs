@@ -573,6 +573,7 @@ fn runtime_version(data_dir: &Path, root: Option<&Path>) -> Option<String> {
 /// check that found it up to date, dated now: the runtime reads it instead
 /// of asking PyPI. Without the version, nothing is written (the runtime then
 /// asks, the proxy refuses, and the ledger shows it).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn write_update_check(data_dir: &Path, hermes_home: &Path) {
     write_update_check_of(data_dir, None, hermes_home);
 }
@@ -1568,6 +1569,7 @@ pub(crate) async fn start_gated_completion_proxy(
 }
 
 /// [`start_completion_proxy`] with a [`Tap`].
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) async fn start_tapped_completion_proxy(
     app: Option<tauri::AppHandle>,
     model: String,

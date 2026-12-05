@@ -380,8 +380,11 @@ fn named_in_crate(word: &str) -> Vec<(String, usize)> {
             let name = file
                 .strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
                 .unwrap()
-                .display()
-                .to_string();
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                // One spelling on every system (Windows writes `\`).
+                .join("/");
             found.push((name, count));
         }
     }

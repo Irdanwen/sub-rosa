@@ -532,6 +532,7 @@ mod tests {
         assert!(!lent(&print(&folder), "node_modules"));
     }
 
+    #[cfg(unix)]
     fn package(dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join("package.json"), "{\"name\": \"p\"}").unwrap();

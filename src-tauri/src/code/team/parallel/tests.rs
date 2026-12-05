@@ -7,13 +7,15 @@ use std::path::Path;
 
 use serde_json::json;
 
+#[cfg(unix)]
+use super::clean;
 use super::layout;
 use super::merge::{self, Merged, Sent, CUTS, HOOKS};
 use super::rows::{self, TreeRow};
 use super::schedule::{admit, overlaps, would_cycle, Candidate, Wait};
 use super::tests_support::{bench, card, card_ids, sh, skip, Bench};
 use super::watch;
-use super::{clean, trees, Phase};
+use super::{trees, Phase};
 use crate::code::team::orchestrator::ledger::{self, Intent};
 use crate::code::team::orchestrator::{Outcome, Phase as LoopPhase};
 
