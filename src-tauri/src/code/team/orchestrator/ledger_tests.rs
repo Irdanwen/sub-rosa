@@ -63,6 +63,7 @@ async fn no_cards_no_loop_and_one_loop_a_tree() {
     let none = ledger::start(
         &pool,
         &ledger::Start {
+            parallel: 0,
             mandate_id: "m0",
             composition: "power",
             seats: &super::test_support::seats(),
@@ -80,6 +81,7 @@ async fn no_cards_no_loop_and_one_loop_a_tree() {
         &pool,
         &super::test_support::price_of,
         &super::drive::Launch {
+            parallel: 0,
             mandate_id: "m2",
             composition: "power",
             seats: &super::test_support::seats(),

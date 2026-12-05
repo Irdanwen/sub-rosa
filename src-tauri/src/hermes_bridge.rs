@@ -1102,16 +1102,10 @@ async fn start_hermes_bridge_inner(
         .iter()
         .find(|connection| connection.full_mode == full_mode)
     {
-        let working_dir_matches = match &working_dir_requirement {
-            None => true,
-            Some(required) => {
-                connection.working_dir.as_deref()
-                    == required
-                        .as_ref()
-                        .map(|path| path.to_string_lossy())
-                        .as_deref()
-            }
-        };
+        let working_dir_matches = crate::hermes_working_dir::serves(
+            connection.working_dir.as_deref(),
+            &working_dir_requirement,
+        );
         if working_dir_matches && folder_trust::holds(app, connection) {
             return Ok(status_for(connections, Some(full_mode)));
         }

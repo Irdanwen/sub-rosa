@@ -130,7 +130,9 @@ pub mod drive;
 pub mod effects;
 pub mod executor;
 pub mod ledger;
+pub mod parallel_glue;
 pub mod plan;
+pub mod plan_set;
 pub mod reader;
 pub mod surface;
 pub mod turns;
@@ -158,7 +160,11 @@ mod pass3_tests;
 #[cfg(test)]
 mod pass4_tests;
 #[cfg(test)]
+mod pass5_tests;
+#[cfg(test)]
 mod plan_tests;
+#[cfg(test)]
+mod private_tests;
 #[cfg(test)]
 mod race_tests;
 #[cfg(test)]
@@ -363,9 +369,12 @@ pub enum Outcome {
     Finished,
     /// A call that did not come back, counted (what a lost line ends as).
     Lost,
+    /// The builder's turn wrote outside its own tree (lot C7.7): the card
+    /// is paused, and the pilot decides.
+    Escaped,
 }
 
-const OUTCOMES: [Outcome; 19] = [
+const OUTCOMES: [Outcome; 20] = [
     Outcome::Ok,
     Outcome::Adopted,
     Outcome::Refused,
@@ -385,6 +394,7 @@ const OUTCOMES: [Outcome; 19] = [
     Outcome::Pilot,
     Outcome::Finished,
     Outcome::Lost,
+    Outcome::Escaped,
 ];
 
 impl Outcome {
@@ -410,6 +420,7 @@ impl Outcome {
             Self::Pilot => "pilot",
             Self::Finished => "finished",
             Self::Lost => "lost",
+            Self::Escaped => "escaped",
         }
     }
 

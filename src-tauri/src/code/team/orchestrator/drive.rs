@@ -18,7 +18,9 @@ use sqlx_sqlite::SqlitePool;
 use super::budget::{self, Price, Prices};
 pub use super::decision::{decide, Decision};
 use super::ledger::{self, Intent, LoadError, Refusal, SeatRow, Snapshot};
+use super::parallel_glue;
 use super::plan::{self, Idle, Next, Step};
+use super::plan_set;
 use super::turns::{self, BuilderReply, TurnReport, TurnRequest};
 use super::verdict;
 pub use super::verdict::{Case, Judged};
@@ -144,6 +146,9 @@ pub struct Work<'a> {
     pub base_tree: Option<&'a str>,
     /// The print of the adopted batch, once adopted.
     pub batch: Option<&'a str>,
+    /// The team is confidential: what `Effects::case` hands to
+    /// `Case::new`, which has no default (audit of 2026-12-04, B10).
+    pub private_only: bool,
 }
 
 /// What the check author's reply became.
@@ -167,6 +172,12 @@ pub struct Controlled {
 #[allow(async_fn_in_trait)]
 pub trait Effects: Sync {
     fn price(&self, model: &str) -> Option<Price>;
+    /// What the operator declares of a model's privacy now. The default
+    /// declares nothing, so a confidential team asks no seat of an effect
+    /// that did not say (it fails closed).
+    fn privacy(&self, _model: &str) -> Option<String> {
+        None
+    }
     /// Asks the window to make a turn: `Ok` once it is handed over.
     fn emit(&self, turn: &TurnRequest) -> Result<(), String>;
     /// The tree before the builder's code, taken for this card.
@@ -192,6 +203,12 @@ pub trait Effects: Sync {
     async fn judge(&self, models: &[String], case: &Case) -> Judged;
     /// The whole mandate is done: the global verdict, the review, the PR.
     async fn finish(&self, mandate_id: &str) -> Result<(), String>;
+    /// The app's data folder, where the trees of parallel builders are
+    /// watched (lot C7.7). `None` for effects that have no trees: a loop in
+    /// parallel then stops, said, rather than work in the person's folder.
+    fn team_data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 // --- The loop -----------------------------------------------------------------
@@ -369,6 +386,7 @@ fn wake_after(mandate_id: &str, drove: &Drove) {
 async fn drive_steps<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> Drove {
     // A loop is a bounded thing: a plan that never settles would be a bug,
     // and stops here rather than spins.
+    let mut recovered = false;
     for _ in 0..10_000 {
         let snapshot = match ledger::load(pool, mandate_id).await {
             Ok(snapshot) => snapshot,
@@ -382,67 +400,107 @@ async fn drive_steps<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) ->
         if let Some(later) = hand_again(pool, fx, &snapshot).await {
             return later;
         }
-        match plan::next(&snapshot, &live) {
-            Next::Idle(Idle::NotRunning) => return Drove::NotRunning,
-            Next::Idle(Idle::InFlight(line)) => return Drove::Parked(line),
-            Next::Idle(Idle::Finished) => {
-                if let Err(error) = ledger::set_status(pool, mandate_id, Status::Finished, "").await
-                {
-                    return Drove::Later(storage(&error));
+        // What a restart finds of merges and trees is settled FIRST, so that
+        // the plan reads the rows as they stand after it.
+        if snapshot.row.parallel > 0 && !recovered {
+            recovered = true;
+            if let Err(error) = parallel_glue::recover(pool, fx, mandate_id).await {
+                if !ledger::transient(&error) {
+                    return stop(pool, mandate_id, storage(&error)).await;
                 }
-                return Drove::Finished;
+                return Drove::Later(storage(&error));
             }
-            Next::Idle(Idle::WaitingPilot(task)) => {
-                return wait(pool, mandate_id, &format!("decision:{task}")).await;
+        }
+        let owned = match parallel_glue::context(pool, &snapshot).await {
+            Ok(owned) => owned,
+            Err(error) => {
+                return match on_error(&error) {
+                    Flow::Later(why) => Drove::Later(why),
+                    _ => Drove::Stopped(storage(&error)),
+                }
             }
-            Next::Idle(Idle::WaitingAnswer(task)) => {
-                return wait(pool, mandate_id, &format!("answer:{task}")).await;
-            }
-            Next::Recover(ids) => {
-                for id in ids {
-                    if let Err(error) = ledger::lose(pool, &id).await {
+        };
+        let parallel = owned.is_some();
+        let nexts = match &owned {
+            Some(owned) => plan_set::next_set(&snapshot, &live, &owned.ctx()),
+            None => vec![plan::next(&snapshot, &live)],
+        };
+        for next in nexts {
+            match next {
+                Next::Idle(Idle::NotRunning) => return Drove::NotRunning,
+                Next::Idle(Idle::InFlight(line)) => return Drove::Parked(line),
+                Next::Idle(Idle::Finished) => {
+                    if let Err(error) =
+                        ledger::set_status(pool, mandate_id, Status::Finished, "").await
+                    {
+                        return Drove::Later(storage(&error));
+                    }
+                    return Drove::Finished;
+                }
+                Next::Idle(Idle::WaitingPilot(task)) => {
+                    return wait(pool, mandate_id, &format!("decision:{task}")).await;
+                }
+                Next::Idle(Idle::WaitingAnswer(task)) => {
+                    return wait(pool, mandate_id, &format!("answer:{task}")).await;
+                }
+                Next::Recover(ids) => {
+                    for id in ids {
+                        if let Err(error) = ledger::lose(pool, &id).await {
+                            return match on_error(&error) {
+                                Flow::Later(why) => Drove::Later(why),
+                                _ => Drove::Stopped(storage(&error)),
+                            };
+                        }
+                    }
+                }
+                Next::Resume(id) => {
+                    if let Err(error) = resume_line(pool, fx, &snapshot, &id).await {
+                        if let Some(drove) = ended(pool, mandate_id, on_error(&error)).await {
+                            return drove;
+                        }
+                    }
+                }
+                Next::MarkDone(task) => {
+                    if let Err(error) = ledger::set_card_status(pool, &task, "done").await {
                         return match on_error(&error) {
                             Flow::Later(why) => Drove::Later(why),
                             _ => Drove::Stopped(storage(&error)),
                         };
                     }
                 }
-            }
-            Next::Resume(id) => {
-                if let Err(error) = resume_line(pool, fx, &snapshot, &id).await {
-                    if let Some(drove) = ended(pool, mandate_id, on_error(&error)).await {
+                Next::Pilot { task_id, why } => {
+                    let _ = ledger::set_card_status(pool, &task_id, "paused").await;
+                    return wait(
+                        pool,
+                        mandate_id,
+                        &format!("decision:{task_id}:{}", why.as_str()),
+                    )
+                    .await;
+                }
+                Next::Stop(bad) => return stop(pool, mandate_id, bad.sentence()).await,
+                Next::Finish => match finish(pool, fx, &snapshot).await {
+                    Ok(()) => return Drove::Finished,
+                    Err(Flow::Stop(why)) => return stop(pool, mandate_id, why).await,
+                    Err(Flow::Later(why)) => return Drove::Later(why),
+                    Err(_) => return Drove::Finished,
+                },
+                Next::Run(step) => {
+                    let flow = run_step(pool, fx, &snapshot, &step).await;
+                    // With builders in parallel a turn that is out is no end
+                    // of the drive: the others go on.
+                    let flow = match flow {
+                        Flow::Parked(_) if parallel => Flow::Continue,
+                        other => other,
+                    };
+                    if let Some(drove) = ended(pool, mandate_id, flow).await {
                         return drove;
                     }
                 }
-            }
-            Next::MarkDone(task) => {
-                if let Err(error) = ledger::set_card_status(pool, &task, "done").await {
-                    return match on_error(&error) {
-                        Flow::Later(why) => Drove::Later(why),
-                        _ => Drove::Stopped(storage(&error)),
-                    };
-                }
-            }
-            Next::Pilot { task_id, why } => {
-                let _ = ledger::set_card_status(pool, &task_id, "paused").await;
-                return wait(
-                    pool,
-                    mandate_id,
-                    &format!("decision:{task_id}:{}", why.as_str()),
-                )
-                .await;
-            }
-            Next::Stop(bad) => return stop(pool, mandate_id, bad.sentence()).await,
-            Next::Finish => match finish(pool, fx, &snapshot).await {
-                Ok(()) => return Drove::Finished,
-                Err(Flow::Stop(why)) => return stop(pool, mandate_id, why).await,
-                Err(Flow::Later(why)) => return Drove::Later(why),
-                Err(_) => return Drove::Finished,
-            },
-            Next::Run(step) => {
-                let flow = run_step(pool, fx, &snapshot, &step).await;
-                if let Some(drove) = ended(pool, mandate_id, flow).await {
-                    return drove;
+                Next::Merge(task) => {
+                    let flow = parallel_glue::merge_step(pool, fx, &snapshot, &task).await;
+                    if let Some(drove) = ended(pool, mandate_id, flow).await {
+                        return drove;
+                    }
                 }
             }
         }
@@ -520,6 +578,17 @@ fn families_hold(row: &ledger::LoopRow) -> Result<(), String> {
     Ok(())
 }
 
+/// The run a card's builder kept within `attempt` (parallel loops).
+fn card_session(snapshot: &Snapshot, task: &str, attempt: i64) -> Option<String> {
+    snapshot
+        .lines_of(task)
+        .into_iter()
+        .rev()
+        .filter(|line| line.phase == Phase::Code && line.attempt == attempt)
+        .find_map(|line| line.detail["session"].as_str().map(str::to_string))
+        .filter(|session| !session.is_empty())
+}
+
 fn card_of<'a>(cards: &'a [Card], id: &str) -> Option<&'a Card> {
     cards.iter().find(|card| card.id == id)
 }
@@ -548,16 +617,21 @@ async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, st
         return Flow::Stop(why);
     }
     let row = &snapshot.row;
+    let tree = match parallel_glue::card_tree(pool, fx, snapshot, &card.id).await {
+        Ok(tree) => tree,
+        Err(flow) => return flow,
+    };
     let base_tree = detail_of(snapshot, &card.id, Phase::Checks, "baseTree");
     let batch = detail_of(snapshot, &card.id, Phase::Checks, "batch").filter(|b| !b.is_empty());
     let work = Work {
         mandate_id: mandate,
         card,
-        tree: &row.tree,
+        tree: &tree,
         author_model: row.model_of("check_author").unwrap_or_default(),
         builder_model: row.model_of("builder").unwrap_or_default(),
         base_tree: base_tree.as_deref(),
         batch: batch.as_deref(),
+        private_only: row.composition == roles::CONFIDENTIAL,
     };
     let note = |role: &'static str, outcome: Outcome, detail: Value| {
         let intent = Intent {
@@ -567,7 +641,7 @@ async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, st
             attempt: step.attempt,
             turn: step.turn,
             role,
-            tree: &row.tree,
+            tree: &tree,
             paid: false,
             wanted_usd: 0.0,
             floor_usd: 0.0,
@@ -592,6 +666,7 @@ async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, st
                 snapshot,
                 step,
                 card,
+                &tree,
                 &prompt,
                 json!({"baseTree": base}),
                 None,
@@ -610,8 +685,20 @@ async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, st
                 &visible,
                 failing.as_deref(),
             );
-            let session = Some(row.builder_session.clone()).filter(|s| !s.is_empty());
-            turn(pool, fx, snapshot, step, card, &prompt, json!({}), session).await
+            let mut detail = json!({});
+            let session = if row.parallel > 0 {
+                // A card's builder is its own, never another card's: its run
+                // is kept for the card's attempt only.
+                let session = card_session(snapshot, &card.id, step.attempt);
+                detail["resume"] = json!(session);
+                session
+            } else {
+                Some(row.builder_session.clone()).filter(|s| !s.is_empty())
+            };
+            turn(
+                pool, fx, snapshot, step, card, &tree, &prompt, detail, session,
+            )
+            .await
         }
         Phase::Control => {
             let _ = ledger::set_card_status(pool, &card.id, "checking").await;
@@ -745,6 +832,7 @@ async fn turn<E: Effects>(
     snapshot: &Snapshot,
     step: &Step,
     card: &Card,
+    tree: &str,
     prompt: &str,
     mut detail: Value,
     session: Option<String>,
@@ -779,6 +867,14 @@ async fn turn<E: Effects>(
         budget::estimate(price, prompt.len(), 8_000)
     };
     let floor = budget::estimate(price, prompt.len(), 1_000);
+    // Every turn that runs in a tree of a parallel loop is watched, whatever
+    // its role: what it may do is not what it did.
+    if row.parallel > 0 {
+        match parallel_glue::marks_for(pool, fx, snapshot, &card.id, tree).await {
+            Ok(marks) => detail["marks"] = marks,
+            Err(flow) => return flow,
+        }
+    }
     detail["model"] = json!(model);
     detail["promptChars"] = json!(prompt.len());
     // What a window is later handed to make: the registry holds the turn, so a
@@ -795,7 +891,7 @@ async fn turn<E: Effects>(
             attempt: step.attempt,
             turn: step.turn,
             role: step.role,
-            tree: &row.tree,
+            tree,
             paid: true,
             wanted_usd: wanted,
             floor_usd: floor,
@@ -819,7 +915,7 @@ async fn turn<E: Effects>(
         attempt: step.attempt,
         turn: step.turn,
         session,
-        tree: row.tree.clone(),
+        tree: tree.to_string(),
         prompt: prompt.to_string(),
         reserved_usd: line.reserved_usd,
     };
@@ -1044,6 +1140,16 @@ async fn seats<E: Effects>(
     if models.is_empty() {
         return Flow::Stop("The roster has no verdict seat.".into());
     }
+    // A confidential team's seats are all private or none is asked, and
+    // nothing is reserved for a question that would not be sent.
+    let private_only = row.composition == roles::CONFIDENTIAL;
+    if private_only {
+        for model in &models {
+            if !roles::declared_private(fx.privacy(model).as_deref()) {
+                return Flow::Stop(verdict::not_private_sentence(model));
+            }
+        }
+    }
     let mut prices = Vec::with_capacity(models.len());
     for model in &models {
         let Some(price) = fx.price(model) else {
@@ -1073,6 +1179,14 @@ async fn seats<E: Effects>(
         Ok(case) => case,
         Err(why) => return Flow::Stop(format!("The evidence could not be gathered: {why}")),
     };
+    // The effects built the case with the flag the loop gave them. One that
+    // lowers it is a bug, and a confidential team never reserves on it.
+    if private_only && !case.private_only() {
+        return Flow::Stop(
+            "The evidence was made without the confidential flag of this team: nothing was asked."
+                .into(),
+        );
+    }
     let estimates = verdict::estimates(&prices, case.chars());
     let wanted = verdict::reservation(&estimates);
     let line = match ledger::intend(
@@ -1084,7 +1198,7 @@ async fn seats<E: Effects>(
             attempt: step.attempt,
             turn: 1,
             role: "verdict",
-            tree: &row.tree,
+            tree: work.tree,
             paid: true,
             wanted_usd: wanted,
             // All the seats or none: a part of the sum would be a call the
@@ -1269,16 +1383,34 @@ async fn resume_line<E: Effects>(
         ));
     };
     let mut detail = line.detail.clone();
+    // A turn that ran in a tree of a parallel loop (it was handed a prompt
+    // to make: the seats of the verdict were not) is looked at first,
+    // whatever its role, and a write outside what it may touch is the card's
+    // pause whatever the reply says (lot C7.7). What its tree holds now is
+    // the next link of the chain.
+    if snapshot.row.parallel > 0 && line.detail["prompt"].is_string() {
+        let seen = parallel_glue::escaped(pool, fx, snapshot, line, &card.scope).await?;
+        detail["treeEnd"] = json!(seen.own_end);
+        if !seen.escapes.is_empty() {
+            let (text, found) = parallel_glue::said(&seen.escapes);
+            detail["escapes"] = found;
+            parallel_glue::pause(pool, &card.id, &text).await?;
+            kill_point!("escaped_before_settle");
+            ledger::settle(pool, line_id, Outcome::Escaped, &detail).await?;
+            return Ok(());
+        }
+    }
     let outcome = match line.phase {
         Phase::Checks => {
             let work = Work {
                 mandate_id: mandate,
                 card,
-                tree: &snapshot.row.tree,
+                tree: &line.tree,
                 author_model: snapshot.row.model_of("check_author").unwrap_or_default(),
                 builder_model: snapshot.row.model_of("builder").unwrap_or_default(),
                 base_tree: line.detail["baseTree"].as_str(),
                 batch: None,
+                private_only: snapshot.row.composition == roles::CONFIDENTIAL,
             };
             if line.reply.trim().is_empty() {
                 Outcome::Silent
@@ -1289,7 +1421,8 @@ async fn resume_line<E: Effects>(
                 adopted.outcome
             }
         }
-        Phase::Code => match turns::read_builder(&line.reply) {
+        Phase::Code => {
+            match turns::read_builder(&line.reply) {
             BuilderReply::Handoff(note) => {
                 detail["handoff"] = note;
                 if let Some(session) = line.detail["session"].as_str() {
@@ -1326,7 +1459,8 @@ async fn resume_line<E: Effects>(
                 ledger::set_builder_session(pool, mandate, "").await?;
                 Outcome::Silent
             }
-        },
+            }
+        }
         // The seats of the verdict: their judgement was kept with the answer,
         // and is read, never made again (a paid question stays asked).
         Phase::Control => match verdict::read(&line.detail) {
@@ -1418,6 +1552,8 @@ pub struct Launch<'a> {
     pub seats: &'a [SeatRow],
     pub tree: &'a str,
     pub brief: &'a str,
+    /// The builders at most at once, 0 for one tree (lot C7.7).
+    pub parallel: i64,
     /// The person has read the quote and accepts it past the cards' budgets.
     pub confirmed: bool,
     /// A surface listens to the turns (the handshake): a loop that starts
@@ -1455,6 +1591,7 @@ pub async fn start(
         caps: Default::default(),
         brief: String::new(),
         builder_session: String::new(),
+        parallel: 0,
         status: Status::Running,
         waiting: String::new(),
         updated_at: String::new(),
@@ -1465,6 +1602,21 @@ pub async fn start(
             "code_team_brief_too_long",
             "The repository brief is too long.",
         ));
+    }
+    if !(0..=crate::code::team::parallel::MAX_PARALLEL).contains(&launch.parallel) {
+        return Err(AppError::new(
+            "code_team_parallel_invalid",
+            "The number of builders at once is between 1 and 8.",
+        ));
+    }
+    // Where git cannot take the folder's path, builders in parallel are
+    // refused now, not at the first tree (audit of C7.7, pass 2, B6).
+    if let Some(refused) = crate::code::team::parallel::trees::verbatim_refusal(
+        launch.parallel,
+        launch.tree,
+        cfg!(windows),
+    ) {
+        return Err(refused);
     }
     let quote = budget::quote(launch.seats, cards.len(), prices)?;
     let total: f64 = cards.iter().map(|card| card.budget_usd).sum();
@@ -1497,6 +1649,7 @@ pub async fn start(
             tree: launch.tree,
             caps: &caps,
             brief: launch.brief,
+            parallel: launch.parallel,
         },
     )
     .await?;

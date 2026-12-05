@@ -40,6 +40,10 @@ pub struct AppEffects {
     /// so instead of guessing.
     app: Option<AppHandle>,
     prices: Arc<HashMap<String, Price>>,
+    /// What the operator declares of each text model's privacy, read when
+    /// the effects were made. Empty when it could not be read: nothing is
+    /// then private, and a confidential team asks no seat.
+    privacy: Arc<HashMap<String, Option<String>>>,
 }
 
 impl AppEffects {
@@ -49,6 +53,7 @@ impl AppEffects {
         Self {
             app: Some(app),
             prices: Arc::new(HashMap::new()),
+            privacy: Arc::new(HashMap::new()),
         }
     }
 
@@ -59,6 +64,7 @@ impl AppEffects {
         Self {
             app: None,
             prices: Arc::new(HashMap::new()),
+            privacy: Arc::new(HashMap::new()),
         }
     }
 
@@ -78,9 +84,14 @@ impl AppEffects {
             .into_iter()
             .map(|row| (row.model, (row.input_usd_per_mtok, row.output_usd_per_mtok)))
             .collect();
+        let privacy = crate::june_api::list_models("text")
+            .await
+            .map(|models| models.into_iter().map(|m| (m.id, m.privacy)).collect())
+            .unwrap_or_default();
         Self {
             app: Some(app),
             prices: Arc::new(prices),
+            privacy: Arc::new(privacy),
         }
     }
 
@@ -122,6 +133,13 @@ impl Effects for AppEffects {
         self.prices
             .get(crate::code::guard::priced_model(model))
             .copied()
+    }
+
+    fn privacy(&self, model: &str) -> Option<String> {
+        self.privacy
+            .get(crate::code::guard::priced_model(model))
+            .cloned()
+            .flatten()
     }
 
     fn emit(&self, turn: &TurnRequest) -> Result<(), String> {
@@ -331,9 +349,9 @@ impl Effects for AppEffects {
         let evidence =
             crate::council::evidence::gather(work.tree, work.base_tree, work.mandate_id, &data)
                 .await;
-        Ok(Case {
-            system: "You judge one task of a team against its objective, on the evidence given and nothing else. A criterion with no evidence is not held.".into(),
-            user: format!(
+        Ok(Case::new(
+            "You judge one task of a team against its objective, on the evidence given and nothing else. A criterion with no evidence is not held.",
+            format!(
                 "Task: {}\nObjective: {}\nInterface: {}\nControl: {} {}\n\nEvidence ({}):\n{}\n\nAnswer with one JSON object {{\"held\": true or false, \"why\": \"one sentence\"}}.",
                 work.card.title,
                 work.card.objective,
@@ -343,7 +361,8 @@ impl Effects for AppEffects {
                 evidence.kind,
                 evidence.text
             ),
-        })
+            work.private_only,
+        ))
     }
 
     async fn judge(&self, models: &[String], case: &Case) -> Judged {
@@ -356,8 +375,20 @@ impl Effects for AppEffects {
         ];
         let mut why = String::new();
         for (seat, model) in seats.iter_mut().zip(models) {
+            // Before every call: a confidential team never sends a seat's
+            // question to a model the operator does not declare private,
+            // whatever the roster said (audit of 2026-12-04, M1).
+            let cleared = match super::verdict::held_private(case, model, &|m| self.privacy(m)) {
+                Ok(cleared) => cleared,
+                Err(sentence) => {
+                    if why.is_empty() {
+                        why = sentence;
+                    }
+                    break;
+                }
+            };
             let (said, calls) = crate::council::deliberate::completion_counted(
-                model,
+                &cleared,
                 &case.system,
                 &case.user,
                 "code_team_verdict_failed",
@@ -380,6 +411,10 @@ impl Effects for AppEffects {
             }
         }
         Judged { why, seats }
+    }
+
+    fn team_data_dir(&self) -> Option<PathBuf> {
+        self.data_dir().ok()
     }
 
     async fn finish(&self, mandate_id: &str) -> Result<(), String> {

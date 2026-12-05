@@ -26,6 +26,7 @@ pub mod cards;
 pub mod commands;
 pub mod guard;
 pub mod orchestrator;
+pub mod parallel;
 pub mod pins;
 pub mod roles;
 

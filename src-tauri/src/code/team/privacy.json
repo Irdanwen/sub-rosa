@@ -1,0 +1,582 @@
+{
+ "version": 1,
+ "checkedAt": "2026-12-04",
+ "source": "the operator's public catalog (GET /v1/models, text models)",
+ "models": {
+  "abliteration-abliterated-model-large-flash": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "abliteration-abliterated-model-large-v2": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "aion-labs-aion-3-0": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "aion-labs-aion-3-0-mini": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "aion-labs-aion-3-5": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "aion-labs-aion-3-5-mini": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "amazon-ergo-1-0": {
+   "privacy": "private",
+   "code": true
+  },
+  "claude-fable-5": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-fable-5-1": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-fable-5-2": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-haiku-5-5": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-opus-4-5": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-opus-4-6": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-opus-4-7": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-opus-4-8": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-opus-5": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-opus-5-5": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-opus-5-5-fast": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-opus-5-fast": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-sonnet-4-6": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-sonnet-5": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "claude-sonnet-5-5": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "deepseek-v3.2": {
+   "privacy": "private",
+   "code": false
+  },
+  "deepseek-v4-1-flash": {
+   "privacy": "private",
+   "code": true
+  },
+  "deepseek-v4-1-flash-1017": {
+   "privacy": "private",
+   "code": true
+  },
+  "deepseek-v4-1-flash-1017-ultrafast": {
+   "privacy": "private",
+   "code": true
+  },
+  "deepseek-v4-1-flash-1017-uncensored": {
+   "privacy": "private",
+   "code": true
+  },
+  "deepseek-v4-1-flash-uncensored": {
+   "privacy": "private",
+   "code": true
+  },
+  "deepseek-v4-flash": {
+   "privacy": "private",
+   "code": true
+  },
+  "deepseek-v4-flash-0731": {
+   "privacy": "private",
+   "code": true
+  },
+  "deepseek-v4-flash-0731-fast": {
+   "privacy": "private",
+   "code": true
+  },
+  "deepseek-v4-pro": {
+   "privacy": "private",
+   "code": true
+  },
+  "deepseek-v4-pro-0813": {
+   "privacy": "private",
+   "code": true
+  },
+  "e2ee-deepseek-v4-1-flash-1017": {
+   "privacy": "private",
+   "code": true
+  },
+  "e2ee-deepseek-v4-1-flash-1017-abliterated": {
+   "privacy": "private",
+   "code": true
+  },
+  "e2ee-gemma-4-26b-a4b-uncensored-p": {
+   "privacy": "private",
+   "code": false
+  },
+  "e2ee-glm-5-3-flash": {
+   "privacy": "private",
+   "code": true
+  },
+  "e2ee-glm-5-3-p": {
+   "privacy": "private",
+   "code": true
+  },
+  "e2ee-kimi-k3-1-pro-p": {
+   "privacy": "private",
+   "code": true
+  },
+  "e2ee-qwen-2-5-7b-p": {
+   "privacy": "private",
+   "code": false
+  },
+  "e2ee-qwen3-6-35b-a3b": {
+   "privacy": "private",
+   "code": true
+  },
+  "e2ee-qwen3-8-27b": {
+   "privacy": "private",
+   "code": true
+  },
+  "e2ee-qwen3-vl-30b-a3b-p": {
+   "privacy": "private",
+   "code": false
+  },
+  "gemini-3-1-pro-preview": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-3-5-flash": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-3-5-flash-lite": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-3-6-flash": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-3-7-flash": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-3-8-flash": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-3-flash-preview": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-4-argon": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-4-carbon": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-4-hydrogen": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "gemini-4-neon": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "glm-5-3-flash-uncensored": {
+   "privacy": "private",
+   "code": true
+  },
+  "google-gemma-3-27b-it": {
+   "privacy": "private",
+   "code": false
+  },
+  "google-gemma-4-26b-a4b-it": {
+   "privacy": "private",
+   "code": false
+  },
+  "google-gemma-4-31b-it": {
+   "privacy": "private",
+   "code": false
+  },
+  "grok-4-20": {
+   "privacy": "private",
+   "code": false
+  },
+  "grok-4-20-multi-agent": {
+   "privacy": "private",
+   "code": false
+  },
+  "grok-4-3": {
+   "privacy": "private",
+   "code": false
+  },
+  "grok-4-5": {
+   "privacy": "private",
+   "code": true
+  },
+  "grok-4-6": {
+   "privacy": "private",
+   "code": true
+  },
+  "grok-4-7": {
+   "privacy": "private",
+   "code": true
+  },
+  "hy4": {
+   "privacy": "private",
+   "code": true
+  },
+  "inkling-2-mini": {
+   "privacy": "private",
+   "code": true
+  },
+  "kimi-k2-6": {
+   "privacy": "private",
+   "code": true
+  },
+  "kimi-k3": {
+   "privacy": "private",
+   "code": true
+  },
+  "kimi-k3-1-pro": {
+   "privacy": "private",
+   "code": true
+  },
+  "kimi-k3-1-pro-highspeed": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "kimi-k3-fast-api": {
+   "privacy": "private",
+   "code": true
+  },
+  "llama-3.2-3b": {
+   "privacy": "private",
+   "code": false
+  },
+  "llama-3.3-70b": {
+   "privacy": "private",
+   "code": false
+  },
+  "minimax-m3-1-flash": {
+   "privacy": "private",
+   "code": true
+  },
+  "minimax-m3-preview": {
+   "privacy": "private",
+   "code": true
+  },
+  "minimax-m4": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "mistral-small-3-2-24b-instruct": {
+   "privacy": "private",
+   "code": false
+  },
+  "muse-spark-open": {
+   "privacy": "private",
+   "code": true
+  },
+  "muse-wonder": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "nvidia-nemotron-3-5-lightning-30b-a3b": {
+   "privacy": "private",
+   "code": false
+  },
+  "nvidia-nemotron-3-5-super-vl-120b-a12b": {
+   "privacy": "private",
+   "code": true
+  },
+  "nvidia-nemotron-3-ultra-550b-a55b": {
+   "privacy": "private",
+   "code": false
+  },
+  "olafangensan-glm-4.7-flash-heretic": {
+   "privacy": "private",
+   "code": false
+  },
+  "openai-gpt-4o-2024-11-20": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-4o-mini-2024-07-18": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-52": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-53-codex": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "openai-gpt-54": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-54-mini": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-54-pro": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-55": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-55-pro": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-56-luna": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-56-luna-pro": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-56-sol": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-56-sol-pro": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-56-terra": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-56-terra-pro": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-6-astra": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-6-astra-pro": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-6-luna": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-6-sol": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-61-sol": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-61-sol-ultrafast": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-61-terra": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-62-astra": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-62-astra-pro": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-62-sol": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-62-sol-pro": {
+   "privacy": "anonymized",
+   "code": false
+  },
+  "openai-gpt-oss-120b": {
+   "privacy": "private",
+   "code": false
+  },
+  "qwen-3-6-plus": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "qwen-3-7-max": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "qwen-3-7-plus": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "qwen-3-8-2-4t-a95b": {
+   "privacy": "private",
+   "code": true
+  },
+  "qwen-3-8-27b": {
+   "privacy": "private",
+   "code": true
+  },
+  "qwen-3-8-flash": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "qwen-3-8-max": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "qwen-4-max": {
+   "privacy": "private",
+   "code": true
+  },
+  "qwen3-235b-a22b-instruct-2507": {
+   "privacy": "private",
+   "code": false
+  },
+  "qwen3-5-35b-a3b": {
+   "privacy": "private",
+   "code": true
+  },
+  "qwen3-5-397b-a17b": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "qwen3-6-27b": {
+   "privacy": "private",
+   "code": true
+  },
+  "qwen3-6-35b-a3b": {
+   "privacy": "private",
+   "code": true
+  },
+  "qwen3-coder-480b-a35b-instruct-turbo": {
+   "privacy": "private",
+   "code": true
+  },
+  "qwen3-next-80b": {
+   "privacy": "private",
+   "code": false
+  },
+  "qwen3-vl-235b-a22b": {
+   "privacy": "private",
+   "code": false
+  },
+  "seed-2-1-turbo": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "venice-uncensored-1-2": {
+   "privacy": "private",
+   "code": false
+  },
+  "venice-uncensored-role-play": {
+   "privacy": "private",
+   "code": false
+  },
+  "xiaomi-mimo-v2-6-flash": {
+   "privacy": "private",
+   "code": true
+  },
+  "z-ai-glm-5-3": {
+   "privacy": "private",
+   "code": true
+  },
+  "z-ai-glm-5-3-flash": {
+   "privacy": "private",
+   "code": true
+  },
+  "z-ai-glm-5-turbo": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "z-ai-glm-5v-turbo": {
+   "privacy": "anonymized",
+   "code": true
+  },
+  "zai-org-glm-4.6": {
+   "privacy": "private",
+   "code": false
+  },
+  "zai-org-glm-4.7": {
+   "privacy": "private",
+   "code": false
+  },
+  "zai-org-glm-5-2": {
+   "privacy": "private",
+   "code": true
+  }
+ },
+ "notServed": [
+  "claude-opus-4-8-fast",
+  "claude-sonnet-4-5",
+  "e2ee-deepseek-v4-flash",
+  "e2ee-glm-5-2-p",
+  "e2ee-gpt-oss-120b-p",
+  "e2ee-kimi-k2-6",
+  "e2ee-kimi-k3-p",
+  "gemma-4-uncensored",
+  "grok-build-0-1",
+  "hermes-3-llama-3.1-405b",
+  "hy4-preview",
+  "inkling",
+  "kimi-k2-5",
+  "kimi-k2-7-code",
+  "mercury-2",
+  "mercury-2-5",
+  "minimax-m25",
+  "minimax-m27",
+  "nvidia-nemotron-3-nano-30b-a3b",
+  "qwen3-235b-a22b-thinking-2507",
+  "qwen3-5-9b",
+  "xiaomi-mimo-v2-5",
+  "zai-org-glm-4.7-flash",
+  "zai-org-glm-5",
+  "zai-org-glm-5-1"
+ ]
+}

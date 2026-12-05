@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager};
 use super::cards::{self, Author, Card, LogEntry, LogKind};
 use super::orchestrator;
 use super::pins::{self, SETTINGS_FILE};
-use super::roles::{Roles, Roster};
+use super::roles::{Catalog, Roles, Roster};
 use crate::domain::types::AppError;
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, AppError> {
@@ -25,11 +25,12 @@ pub fn code_team_roles() -> Result<Roles, AppError> {
     super::guard::roles().cloned()
 }
 
-/// The text models the operator serves now; empty when that cannot be read.
-async fn catalog() -> Vec<String> {
+/// The text models the operator serves now, with what it declares of their
+/// privacy; empty when that cannot be read.
+async fn catalog() -> Catalog {
     crate::june_api::list_models("text")
         .await
-        .map(|models| models.into_iter().map(|model| model.id).collect())
+        .map(|models| Catalog::new(models.into_iter().map(|model| (model.id, model.privacy))))
         .unwrap_or_default()
 }
 
@@ -118,6 +119,7 @@ pub async fn code_team_loop_start(
     mandate_id: String,
     composition: String,
     confirmed: bool,
+    parallel: Option<i64>,
 ) -> Result<orchestrator::budget::Quote, AppError> {
     let roster = code_team_roster(app.clone(), composition.clone()).await?;
     let seats: Vec<orchestrator::ledger::SeatRow> = roster
@@ -151,6 +153,7 @@ pub async fn code_team_loop_start(
             seats: &seats,
             tree: &tree,
             brief: &brief,
+            parallel: parallel.unwrap_or(0),
             confirmed,
             surface_listening: orchestrator::drive::Effects::surface_listening(&fx),
         },
@@ -227,7 +230,8 @@ pub async fn code_team_loop_report(
 }
 
 /// What the pilot decides, or the person's answer given: `resume`,
-/// `replan`, `ask` or `stop`.
+/// `replan`, `serialize` (the card waits for the card whose id is in
+/// `text`), `ask` or `stop`.
 #[tauri::command]
 pub async fn code_team_loop_decide(
     app: AppHandle,
@@ -245,6 +249,13 @@ pub async fn code_team_loop_decide(
             let decision = orchestrator::drive::Decision::Replan {
                 task_id: task,
                 proposal: text,
+            };
+            orchestrator::drive::decide(&repos.pool, &fx, &mandate_id, decision).await?
+        }
+        "serialize" => {
+            let decision = orchestrator::drive::Decision::Serialize {
+                task_id: task,
+                after_task_id: text,
             };
             orchestrator::drive::decide(&repos.pool, &fx, &mandate_id, decision).await?
         }

@@ -78,6 +78,7 @@ async fn one_loop_a_folder_under_parallel_starts() {
                 &pool,
                 &price_of,
                 &drive::Launch {
+                    parallel: 0,
                     mandate_id: &format!("m{n}"),
                     composition: "power",
                     seats: &seats(),
@@ -248,6 +249,7 @@ async fn a_busy_database_never_stops_a_loop() {
                 &pool,
                 &price_of,
                 &drive::Launch {
+                    parallel: 0,
                     mandate_id: &m,
                     composition: "power",
                     seats: &seats(),

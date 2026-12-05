@@ -838,6 +838,21 @@ checks, code, control, decision, finish), each a **line** of a ledger
 model chooses.
 _Avoid_: agents talking, swarm, orchestration by the lead.
 
+**Team tree** (arbre de l'équipe):
+The git worktree of one card of a team that works in parallel (lot C7.7),
+`<granted folder>/.subrosa/worktrees/<card id>`, on a branch of its own. It
+is a durable row (migration 097): made once, adopted by a restart, merged into
+the person's branch by the app after the card's control, cleared by
+descriptor. A card has one builder at a time and one tree.
+_Avoid_: sandbox, clone, attempt (an attempt is a run's, lot C5.3).
+
+**Escape** (sortie de l'arbre):
+A write a builder's turn made outside its own tree (the person's folder,
+another tree, the git folder's rules), seen by a diff before and after the
+turn. The card is paused and the pilot decides; the pilot may **serialize**
+it: replace it by a copy that waits for another card to be done and merged.
+_Avoid_: leak, violation.
+
 **Team surface** (surface de l'équipe):
 The Team tab of the Code dock: the bar of the roles, the queue of the tasks,
 the conversation with the pilot, the folded lanes and the verdict, read from

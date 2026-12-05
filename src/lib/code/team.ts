@@ -171,7 +171,16 @@ export type TeamPreview = {
   cards: number;
 };
 
-export type TeamRosterSeat = { slot: string; role: string; model: string; family: string };
+export type TeamRosterSeat = {
+  slot: string;
+  role: string;
+  model: string;
+  family: string;
+  /** The model the team ships this seat on, when the seat runs another one. */
+  planned?: string;
+  /** Why: the model is no longer served, or still served but no longer declared private. */
+  plannedReason?: "not_served" | "not_private";
+};
 export type TeamRoster = {
   composition: string;
   seats: TeamRosterSeat[];

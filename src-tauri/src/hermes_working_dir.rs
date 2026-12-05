@@ -195,6 +195,24 @@ pub(crate) fn validate_working_dir_at(
     )
 }
 
+/// Whether the live process, spawned into `live` (its validated canonical
+/// folder, or `None` for the default workspace), serves `required`: outer
+/// `None` is no preference, inner `None` the default workspace. THE
+/// comparison of ADR-0014's restart-on-mismatch, extracted so a test can
+/// say what a process never restarts for (a session of a team working in a
+/// folder UNDER the granted one, lot C7.7, asks no other folder of it).
+pub(crate) fn serves(live: Option<&str>, required: &Option<Option<PathBuf>>) -> bool {
+    match required {
+        None => true,
+        Some(required) => {
+            live == required
+                .as_ref()
+                .map(|path| path.to_string_lossy())
+                .as_deref()
+        }
+    }
+}
+
 /// Canonicalizes a comparison anchor best-effort: symlinked anchors (macOS
 /// `/etc` -> `/private/etc`, tempdir homes under `/var/folders`) must compare
 /// in the same canonical space as the candidate; anchors that don't exist on
@@ -636,6 +654,17 @@ fn open_in_file_manager(path: &Path) -> Result<(), AppError> {
         .spawn()
         .map(|_| ())
         .map_err(|error| AppError::new("working_dir_reveal_failed", error.to_string()))
+}
+
+/// [`validate_working_dir_with`] with the machine's guarded places left to
+/// the caller (tests, lot C7.7: the one gate, on a path the test chose).
+#[cfg(test)]
+pub(crate) fn validate_for_tests(
+    raw: &str,
+    home: Option<&Path>,
+    app_data_dir: Option<&Path>,
+) -> Result<ValidatedWorkingDir, AppError> {
+    validate_working_dir_with(raw, home, app_data_dir, &[], &[])
 }
 
 #[cfg(test)]

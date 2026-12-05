@@ -332,6 +332,7 @@ async fn the_verdict_never_runs_on_the_builders_family() {
         &pool,
         &super::test_support::price_of,
         &drive::Launch {
+            parallel: 0,
             mandate_id: "m1",
             composition: "power",
             seats: &bad,
@@ -380,6 +381,7 @@ async fn the_check_author_never_runs_on_the_builders_family_either() {
         &pool,
         &super::test_support::price_of,
         &drive::Launch {
+            parallel: 0,
             mandate_id: "m1",
             composition: "power",
             seats: &bad,
@@ -729,6 +731,7 @@ async fn a_seat_on_weights_nobody_knows_is_refused_never_allowed() {
         &pool,
         &super::test_support::price_of,
         &drive::Launch {
+            parallel: 0,
             mandate_id: "m1",
             composition: "power",
             seats: &unknown,

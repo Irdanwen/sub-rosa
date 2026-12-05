@@ -17,7 +17,13 @@ run of the scenario. A scenario whose first run is not killed is a failure ("unk
 ends with `killed == scenarios`. A point that has no second pass (`mid_lose_tx` loses one line per restart, a
 finish happens once) is cut at its first pass with another seed, and the result says `nth_fallback`. The random
 scenarios kill at a fraction of the measured length of the run, so the first death always lands inside the run.
-`--find` prints the table of seeds."""
+`--find` prints the table of seeds.
+
+`trees` (C7.7, pass 2) cuts the team's parallel TREES instead (`parallel/cuts.rs`): the creation of a tree, the merge into
+the person's branch and the cleanup, each at every named point (`TREE_POINTS`) and at random instants, N trials each
+(`trees:N`, default 2). The worker is killed by SIGKILL (exact pid, or itself at its point), the restart is the
+launch's own (`ensure`, `merge::recover`, `clean::sweep`) and the invariants of ADR-0018 for trees are read. A worker
+that was NOT killed is a failure ("unkilled"): every death a scenario plans must happen."""
 import json, os, random, signal, subprocess, sys, tempfile, time, shutil
 
 EXE = sys.argv[1]
@@ -192,6 +198,56 @@ elif WHICH == "chain":
     for a in firsts:
         for b in seconds:
             scenario(f"{a}+{b}", kills=chain_plan(a, b))
+elif WHICH.startswith("trees"):
+    n = int(WHICH.split(":")[1]) if ":" in WHICH else 2
+    TREE_POINTS = [("create", "tree_after_row"), ("create", "tree_after_add"), ("merge", "merge_after_begin"),
+                   ("merge", "merge_between_tree_and_ref"), ("merge", "merge_after_apply"),
+                   ("clean", "clean_after_empty"), ("clean", "clean_after_forget")]
+    TNAME = "code::team::parallel::cuts::cuts_worker"
+    def trun(scen, phase, d, at=None, kill_after=None, timeout=300):
+        env = dict(ENV0, SUBROSA_TCUT_DIR=d, SUBROSA_TCUT_SCEN=scen, SUBROSA_TCUT_PHASE=phase)
+        if at:
+            env["SUBROSA_TCUT_AT"] = at
+        p = subprocess.Popen([EXE, "--exact", TNAME, "--ignored", "--nocapture", "--test-threads=1"], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        try:
+            if kill_after is not None:
+                time.sleep(kill_after)
+                if p.poll() is None:
+                    os.kill(p.pid, signal.SIGKILL)   # exact pid
+            out, _ = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.kill(p.pid, signal.SIGKILL); out, _ = p.communicate()
+            return -99, out
+        return p.returncode, out
+    def trial(name, scen, at=None, delay=None):
+        d = os.path.join(BASE, name); os.makedirs(d)
+        rc, out = trun(scen, "setup", d)
+        if rc != 0:
+            res = {"scenario": name, "killed": False, "violations": [("setup failed", out[-400:])]}
+        else:
+            t0 = time.time()
+            rc, out = trun(scen, "work", d, at=at, kill_after=delay)
+            killed = killed_by_sigkill(rc)
+            vrc, vout = trun(scen, "verify", d)
+            res = {"scenario": name, "at": at, "after": delay, "killed": killed, "rc": rc, "violations":
+                   [] if vrc == 0 else [l for l in vout.splitlines() if "VIOLATION" in l or "panicked" in l][:8] or [vout[-400:]]}
+        print(json.dumps(res), flush=True); RESULTS.append(res)
+        shutil.rmtree(d, ignore_errors=True)
+    for scen, point in TREE_POINTS:
+        for i in range(n):
+            trial(f"{scen}-{point}-{i}", scen, at=point)
+    # Random instants: the delay is searched down until the worker really dies inside its run.
+    for scen in ("create", "merge", "clean"):
+        for i in range(n):
+            rng = random.Random(f"{scen}{i}")
+            delay = rng.uniform(0.4, 2.5)
+            for _ in range(6):
+                before = len(RESULTS)
+                trial(f"{scen}-random-{i}", scen, delay=delay)
+                if RESULTS[-1]["killed"]:
+                    break
+                RESULTS.pop(); delay /= 2
 elif WHICH.startswith("random"):
     n = int(WHICH.split(":")[1]) if ":" in WHICH else 20
     for i in range(n):

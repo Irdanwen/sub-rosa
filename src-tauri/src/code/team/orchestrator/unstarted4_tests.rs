@@ -29,7 +29,7 @@ fn failed_start_lines() -> Vec<String> {
     vec![
         line(
             1,
-            r#""type":"run.started","engine":"hermes","model":"kimi-k2-7-code","mode":"build","dir":"/w","resumed":false,"sandboxed":true,"session_id":"s""#,
+            r#""type":"run.started","engine":"hermes","model":"kimi-k3","mode":"build","dir":"/w","resumed":false,"sandboxed":true,"session_id":"s""#,
         ),
         line(
             2,
@@ -124,7 +124,7 @@ async fn the_report_of_a_run_that_never_reached_the_model_says_not_started_at_no
         task_id: "t1".into(),
         phase: super::Phase::Code,
         role: "builder".into(),
-        model: "kimi-k2-7-code".into(),
+        model: "kimi-k3".into(),
         attempt: 0,
         turn: 0,
         session: Some("run-kept".into()),
@@ -152,7 +152,7 @@ fn refusal_call(mode: &'static str) -> Call {
             .iter()
             .map(|seat| (seat.role.clone(), seat.model.clone()))
             .collect(),
-        model: "kimi-k2-7-code".into(),
+        model: "kimi-k3".into(),
         mode,
         tree: "/work/app".into(),
         prompt: "Brief. Task.".into(),
@@ -247,7 +247,7 @@ async fn the_roles_bound_to_a_loops_runs_survive_a_wait_for_a_place_and_a_turn_t
         let fx = Script::default();
         let roster = crate::code::team::roles::Roster::frozen(
             "power",
-            &[("builder".to_string(), "kimi-k2-7-code".to_string())],
+            &[("builder".to_string(), "kimi-k3".to_string())],
         );
         let (spawn, stored, run) = ("spawn-t1", "stored-t1", "run-t1");
         assert!(matches!(

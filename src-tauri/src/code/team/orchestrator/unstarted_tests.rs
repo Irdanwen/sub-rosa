@@ -469,7 +469,7 @@ async fn the_roles_bound_to_a_loops_runs_are_forgotten_when_it_ends_and_not_befo
     let fx = Script::default();
     let roster = crate::code::team::roles::Roster::frozen(
         "power",
-        &[("builder".to_string(), "kimi-k2-7-code".to_string())],
+        &[("builder".to_string(), "kimi-k3".to_string())],
     );
     let (spawn, session) = ("spawn-b5".to_string(), "stored-b5".to_string());
     let (first, second) = ("run-b5-1".to_string(), "run-b5-2".to_string());
@@ -536,7 +536,7 @@ async fn the_roles_of_a_loop_the_pilot_stops_are_forgotten_too() {
     }
     let roster = crate::code::team::roles::Roster::frozen(
         "power",
-        &[("builder".to_string(), "kimi-k2-7-code".to_string())],
+        &[("builder".to_string(), "kimi-k3".to_string())],
     );
     let spawn = "spawn-b5s".to_string();
     let mut runs = Vec::new();

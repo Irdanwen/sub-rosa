@@ -49,7 +49,11 @@ impl Team {
         mark_spawn(&spawn);
         let roster = roles()
             .unwrap()
-            .roster("power", &Default::default(), &[])
+            .roster(
+                "power",
+                &Default::default(),
+                &crate::code::team::roles::Catalog::default(),
+            )
             .unwrap();
         let mut sessions = Vec::new();
         let mut models = Vec::new();

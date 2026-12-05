@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::roles::{check_model, Roles, Roster};
+use super::roles::{check_model, Catalog, Roles, Roster};
 use crate::domain::types::AppError;
 
 pub const SETTINGS_FILE: &str = "code-team.json";
@@ -55,7 +55,7 @@ pub fn set(
     composition: &str,
     slot: &str,
     model: &str,
-    catalog: &[String],
+    catalog: &Catalog,
 ) -> Result<(Pins, Roster), AppError> {
     let model = model.trim();
     // A pin is checked against what the operator serves: never saved on a
@@ -111,16 +111,20 @@ mod tests {
     }
 
     /// The frozen catalog's ids, the closest list of what is served.
-    fn catalog() -> Vec<String> {
+    fn catalog() -> Catalog {
         let snapshot: serde_json::Value =
             serde_json::from_str(include_str!("../../../../website/src/models/snapshot.json"))
                 .unwrap();
-        snapshot["models"]
+        let mut ids: Vec<String> = snapshot["models"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|model| model["id"].as_str().map(str::to_string))
-            .collect()
+            .collect();
+        // The frozen snapshot predates the shipped defaults of 2026-12-03.
+        ids.extend(["kimi-k3-1-pro".to_string(), "qwen-4-max".to_string()]);
+        // Every model declared private: what this file tests is the pins.
+        Catalog::new(ids.into_iter().map(|id| (id, Some("private".to_string()))))
     }
 
     #[test]
@@ -225,12 +229,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SETTINGS_FILE);
         assert_eq!(
-            set(&roles(), &path, "power", "lead", "claude-opus-5", &[])
-                .unwrap_err()
-                .code,
+            set(
+                &roles(),
+                &path,
+                "power",
+                "lead",
+                "claude-opus-5",
+                &Catalog::default()
+            )
+            .unwrap_err()
+            .code,
             "code_team_catalog_unavailable"
         );
-        let served = vec!["claude-opus-5-5".to_string()];
+        let served = Catalog::new([("claude-opus-5-5".to_string(), None)]);
         assert_eq!(
             set(&roles(), &path, "power", "lead", "claude-opus-5", &served)
                 .unwrap_err()

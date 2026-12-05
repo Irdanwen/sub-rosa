@@ -85,7 +85,7 @@ and their fingerprints, to hand to a reviewer.
 
 Options:
   --dir <folder>        The folder the run works in.
-  --model <id>          A Carpe Diem model id, for example kimi-k2-7-code.
+  --model <id>          A Carpe Diem model id, for example kimi-k3.
   --mode build|plan|auto
                         build may change the folder (default); plan reads it
                         and answers with a plan, the folder stays read-only;
@@ -572,7 +572,7 @@ where
             "--model" => {
                 let id = value()?.trim().to_string();
                 if id.is_empty() || id.chars().any(char::is_whitespace) {
-                    return Err("`--model` takes a model id, for example kimi-k2-7-code.".into());
+                    return Err("`--model` takes a model id, for example kimi-k3.".into());
                 }
                 set_once(&mut model, id, &name)?;
             }
@@ -937,6 +937,30 @@ mod tests {
             .unwrap_err()
             .contains("needs a value"));
         assert!(parse(["deploy"]).is_err());
+    }
+
+    /// The model the help and the refusal give as an example is one the
+    /// operator serves (audit of 2026-12-04, B4: it named a withdrawn one).
+    #[test]
+    fn the_examples_of_the_model_option_are_served_models() {
+        let Err(refusal) = parse(["run", "--model", ""]) else {
+            panic!("an empty model is refused");
+        };
+        for text in [USAGE.to_string(), refusal] {
+            let after = text
+                .split("for example ")
+                .nth(1)
+                .unwrap_or_else(|| panic!("no example in: {text}"));
+            let model: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+                .collect();
+            let model = model.trim_end_matches('.');
+            assert!(
+                crate::code::team::roles::tabled_privacy(model).is_some(),
+                "{model} is not a model the operator serves"
+            );
+        }
     }
 
     #[test]

@@ -141,10 +141,9 @@ fn held(policy: &Policy<'_>, turn: &TurnRequest) -> Result<(), String> {
             turn.model, turn.role
         ));
     }
-    if policy.composition == "confidential"
-        && !matches!(
+    if policy.composition == crate::code::team::roles::CONFIDENTIAL
+        && !crate::code::team::roles::declared_private(
             (policy.privacy)(crate::code::guard::priced_model(&turn.model)).as_deref(),
-            Some("e2ee" | "private")
         )
     {
         return Err(format!(
@@ -542,8 +541,19 @@ pub async fn claim(pool: &SqlitePool, line_id: &str) -> Result<TurnRequest, AppE
         .as_str()
         .unwrap_or_default()
         .to_string();
+    // A parallel loop's builder keeps the run of its own card (the line
+    // says it), never one that belongs to the loop as a whole.
     let session = (line.role == "builder")
-        .then(|| snapshot.row.builder_session.clone())
+        .then(|| {
+            if snapshot.row.parallel > 0 {
+                line.detail["resume"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            } else {
+                snapshot.row.builder_session.clone()
+            }
+        })
         .filter(|session| !session.is_empty());
     // The claim: one write that only one caller wins.
     let claimed = query(
@@ -572,7 +582,8 @@ pub async fn claim(pool: &SqlitePool, line_id: &str) -> Result<TurnRequest, AppE
         attempt: line.attempt,
         turn: line.turn,
         session,
-        tree: snapshot.row.tree.clone(),
+        // The folder the line works in: the card's own tree in parallel.
+        tree: line.tree.clone(),
         prompt: prompt.to_string(),
         reserved_usd: line.reserved_usd,
     })

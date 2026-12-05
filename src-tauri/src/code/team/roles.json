@@ -95,18 +95,57 @@
           "zai-org-glm-5-2"
         ],
         "builder": [
-          "kimi-k2-7-code"
+          "kimi-k3-1-pro"
         ],
         "check_author": [
-          "grok-build-0-1"
+          "grok-4-7"
         ],
         "objection": [
           "deepseek-v4-pro"
         ],
         "verdict": [
           "deepseek-v4-pro",
-          "grok-build-0-1",
+          "grok-4-7",
           "zai-org-glm-5-2"
+        ]
+      },
+      "fallbacks": {
+        "lead": [
+          [
+            "z-ai-glm-5-3",
+            "deepseek-v4-pro-0813"
+          ]
+        ],
+        "builder": [
+          [
+            "kimi-k3",
+            "kimi-k2-6",
+            "qwen3-coder-480b-a35b-instruct-turbo"
+          ]
+        ],
+        "check_author": [
+          [
+            "grok-4-6",
+            "grok-4-5",
+            "z-ai-glm-5-3"
+          ]
+        ],
+        "objection": [
+          [
+            "deepseek-v4-pro-0813"
+          ]
+        ],
+        "verdict": [
+          [
+            "deepseek-v4-pro-0813"
+          ],
+          [
+            "grok-4-6",
+            "grok-4-5"
+          ],
+          [
+            "z-ai-glm-5-3"
+          ]
         ]
       }
     },
@@ -117,7 +156,7 @@
           "claude-opus-5-5"
         ],
         "builder": [
-          "kimi-k2-7-code"
+          "kimi-k3"
         ],
         "check_author": [
           "openai-gpt-53-codex"
@@ -129,6 +168,45 @@
           "claude-sonnet-5-5",
           "openai-gpt-56-sol",
           "deepseek-v4-pro"
+        ]
+      },
+      "fallbacks": {
+        "lead": [
+          [
+            "claude-opus-5"
+          ]
+        ],
+        "builder": [
+          [
+            "kimi-k3-1-pro",
+            "kimi-k2-6"
+          ]
+        ],
+        "check_author": [
+          [
+            "qwen-3-8-max",
+            "openai-gpt-55",
+            "openai-gpt-54"
+          ]
+        ],
+        "objection": [
+          [
+            "claude-sonnet-5",
+            "claude-sonnet-4-6"
+          ]
+        ],
+        "verdict": [
+          [
+            "claude-sonnet-5",
+            "claude-sonnet-4-6"
+          ],
+          [
+            "openai-gpt-55",
+            "openai-gpt-54"
+          ],
+          [
+            "deepseek-v4-pro-0813"
+          ]
         ]
       }
     }

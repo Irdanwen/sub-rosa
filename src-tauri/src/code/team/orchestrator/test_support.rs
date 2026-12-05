@@ -66,7 +66,11 @@ pub async fn mandate_with_cards(pool: &SqlitePool, id: &str, kinds: &[&str]) {
 pub fn seats() -> Vec<SeatRow> {
     let roster = crate::code::team::guard::roles()
         .unwrap()
-        .roster("power", &Default::default(), &[])
+        .roster(
+            "power",
+            &Default::default(),
+            &crate::code::team::roles::Catalog::default(),
+        )
         .unwrap();
     roster
         .seats
@@ -87,6 +91,7 @@ pub async fn started(pool: &SqlitePool, id: &str, tree: &str) {
         pool,
         &price_of,
         &super::drive::Launch {
+            parallel: 0,
             mandate_id: id,
             composition: "power",
             seats: &seats(),
@@ -126,6 +131,15 @@ pub struct Script {
     pub judge_calls: Mutex<usize>,
     /// Prices that are not the table's, by model.
     pub dear: Mutex<Vec<(String, Price)>>,
+    /// What the operator declares of each model's privacy (nothing, when a
+    /// model is not here).
+    pub declared: Mutex<std::collections::HashMap<String, String>>,
+    /// Whether each case the seats were asked was a confidential team's.
+    pub private_cases: Mutex<Vec<bool>>,
+    /// Makes `case` forget the confidential flag, as a careless implementation would.
+    pub unflagged_cases: Mutex<bool>,
+    /// The confidential flag of the work each adoption was handed.
+    pub adopt_private: Mutex<Vec<bool>>,
 }
 
 impl Script {
@@ -139,6 +153,10 @@ impl Script {
 }
 
 impl Effects for Script {
+    fn privacy(&self, model: &str) -> Option<String> {
+        self.declared.lock().unwrap().get(model).cloned()
+    }
+
     fn price(&self, model: &str) -> Option<Price> {
         if self.unpriced.lock().unwrap().iter().any(|m| m == model) {
             return None;
@@ -158,8 +176,9 @@ impl Effects for Script {
         Ok("tree0".into())
     }
 
-    async fn adopt(&self, _work: &Work<'_>, _reply: &str) -> Adopted {
+    async fn adopt(&self, work: &Work<'_>, _reply: &str) -> Adopted {
         *self.adopt_calls.lock().unwrap() += 1;
+        self.adopt_private.lock().unwrap().push(work.private_only);
         let outcome = self
             .adopted
             .lock()
@@ -208,16 +227,20 @@ impl Effects for Script {
         !*self.no_runtime_place.lock().unwrap()
     }
 
-    async fn case(&self, _work: &Work<'_>, _control: &Controlled) -> Result<Case, String> {
+    async fn case(&self, work: &Work<'_>, _control: &Controlled) -> Result<Case, String> {
         let extra = *self.evidence_chars.lock().unwrap();
-        Ok(Case {
-            system: "You judge.".into(),
-            user: format!("Evidence: {}", "e".repeat(extra)),
-        })
+        // A faulty implementation that forgets the flag, for the loop's own check.
+        let private_only = work.private_only && !*self.unflagged_cases.lock().unwrap();
+        Ok(Case::new(
+            "You judge.",
+            format!("Evidence: {}", "e".repeat(extra)),
+            private_only,
+        ))
     }
 
-    async fn judge(&self, models: &[String], _case: &Case) -> Judged {
+    async fn judge(&self, models: &[String], case: &Case) -> Judged {
         *self.judge_calls.lock().unwrap() += 1;
+        self.private_cases.lock().unwrap().push(case.private_only());
         self.judge_models.lock().unwrap().push(models.to_vec());
         let held = self
             .judged

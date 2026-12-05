@@ -74,8 +74,8 @@ fn call_on(rig: &Rig, role: &str, resume: Option<&str>, cmds: &str, shared: bool
     // Models of the roster's own families: the guard confirms a session's
     // model by its family, and a played model must pass for a real one.
     let model_of = |role: &str| match role {
-        "builder" => "kimi-k2-7-code",
-        "check_author" if shared => "kimi-k2-7-code",
+        "builder" => "kimi-k3",
+        "check_author" if shared => "kimi-k3",
         "check_author" => "openai-gpt-53-codex",
         _ => "claude-opus-5-5",
     };
@@ -126,11 +126,7 @@ async fn a_builders_turn_is_made_in_the_app_and_its_run_is_kept() {
     let write = r#"[["write_file", {"path": "hello.txt", "content": "hi"}]]"#;
     let first = operator.run(&call(&rig, "builder", None, write)).await;
     assert_eq!(first.error, None, "{first:?}");
-    assert_eq!(
-        first.model.as_deref(),
-        Some("kimi-k2-7-code"),
-        "the role's model"
-    );
+    assert_eq!(first.model.as_deref(), Some("kimi-k3"), "the role's model");
     assert!(!first.incomplete, "a run alone on the ledger meters whole");
     let cost = first.cost_usd.expect("its cost is read");
     assert!(cost > 0.0 && cost < 0.01, "{cost}");

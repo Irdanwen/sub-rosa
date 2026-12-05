@@ -228,6 +228,108 @@ only for the lead and the check author), the jail, the rules and the diff
 checks of C7.3 and C7.4 (a diff touching a check or the harness fails the
 task). Binding the roles in the command line is a step of its own.
 
+## Addendum 2026-11-30: builders in parallel (lot C7.7)
+
+Tasks whose principal scopes differ may work at once, each in a git worktree
+of its own (ADR-0014 addendum of the same date: under the granted folder).
+`parallel` is a loop's number of builders at once (1 to 8, set at the start,
+migration 097); 0 is the loop above, unchanged. What the lot decides:
+
+1. **A scope is principal, never exclusive.** The schedule
+   (`parallel::schedule`, a pure function) starts a card only when its scope
+   cannot touch a file an active card's scope may touch (a scope that cannot
+   be read as plain places, an empty one, a glob, `..`, `.git`, may touch
+   anything and works alone), and a card done but not yet merged still
+   counts, so a card starts from what was merged. Leaving the scope is not an
+   error: it is seen by the diff, and the card is paused.
+2. **A write outside the tree pauses the card.** Before a builder's turn the
+   app takes the shadow store's snapshot of the person's folder, of the git
+   folder's rules (configuration, hooks, attributes) and of every tree no
+   builder works in; after it, the same. Any difference is an `escaped`
+   outcome (a new word of the Code phase) and the card is paused with the
+   sentence in its log. The marks are in the turn's line, so a restart reads
+   them; a parallel builder's line with no marks counts as an escape. What
+   the app's own merge wrote in the person's folder is not one. Said limit:
+   a write into the tree of a card whose builder is working at the same time
+   cannot be told from that builder's own, so it relies on the jail where
+   there is one, and two turns that overlap are both suspects of a write in
+   the person's folder.
+3. **The pilot serializes.** A paused card is replaced by an identical copy
+   that waits for another card to be done and merged (`serialize`, a decision
+   next to replan, ask and stop: same claim of the wait, same transaction,
+   the new card's budget is what the old one had left, no cycle, the cards
+   that waited for the old one wait for the copy, the old tree is given up).
+   A card that waits for one that failed goes to the pilot, said.
+4. **A merge is mechanical, serial, and after the control.** It is made by
+   the app's trusted git (`repo_git::on_repository`: no hook, no program of
+   the repository's, no global configuration): the tree's work committed on
+   its branch by `write-tree` and `commit-tree` (never a hook or a signing
+   program), the merge computed by `git merge-tree --write-tree` in the
+   object store alone, the paths it touches checked clean in the person's
+   tree, the merge commit made, and only then the person's tree moved by
+   `read-tree -m -u` (which refuses a path the person changed, before it
+   writes) and the branch by a compare-and-set. A conflict, a branch the
+   person moved since the loop left it, a dirty path, or a git older than
+   2.38 sends the card back to the pilot with nothing written. The card must
+   be `done` and its last decision line must say so. One merge at a time in a
+   folder: a lock of the process, and a unique index of the database on a
+   tree `merging`. The row says `merging`, with the commit it will make,
+   before anything of the person's is written; a restart finishes (the
+   branch is at the commit, or the tree was moved and the branch not) or
+   undoes (nothing was written) the merge, and hands anything else to the
+   pilot.
+5. **One builder per card and per tree, and the loop's budget holds.** A
+   card's builder run is its own, kept within an attempt, never another
+   card's; the reservation is the one transaction of every paid call, so N
+   builders never reserve past a role's cap or a card's budget; the verdict
+   and the check author stay off the builder's family, checked at every step.
+   Nothing new starts while a card waits for the pilot: what is live is
+   waited for.
+6. **Real parallelism is measured on a bench, never promised**
+   (`docs/qa/code-parallel-bench.md`): the same tasks run one at a time and
+   in parallel, with the pauses, the serializations and the conflicts
+   counted; the paid measure belongs to the gate of P7.
+
+The surface (C7.6) shows nothing of the trees yet; the phone's digest is
+unchanged. `serialize` rides the existing decision command (`action:
+"serialize"`, the other card's id in `text`).
+
+## Addendum 2026-11-30: what the security review of lot C7.7 changed
+
+Three medium defects of the first version of the watch, each with a test
+through the loop, the executor and real git, and a mutant:
+
+1. **A write into another tree was seen only in trees nobody worked in.**
+   The watch now attributes a change to a turn. Every turn that has a folder
+   in a tree writes its tree's snapshot into its line when it ends
+   (`treeEnd`), and that is the next link of a chain: the tree must still be
+   that when anything looks again, at the next turn of its own card (a
+   change made while no turn of its own was open pauses the card before
+   anything is asked of it), at the end of any other turn (an idle tree may
+   not change at all), and before its merge (`Sent::Changed`). A tree with a
+   turn open changes by that turn's own hand, so against another turn only a
+   file outside its principal scope counts. Said limit: a write into a live
+   neighbour's tree at a place of that neighbour's own scope cannot be told
+   from its own; where there is a jail, the jail refuses it. A task that
+   writes outside its own principal scope is paused too (the plan's rule).
+2. **The check ran after the builder's turns only.** It runs after every
+   turn that was handed a prompt to make in a tree of a parallel loop
+   (`detail.prompt`), whatever its role: the author of the checks was
+   outside it. A line with no marks counts as an escape.
+3. **The git folder's print was three names.** It now covers what git reads
+   to decide what to run, what to follow and what to ignore, from what the
+   app's trusted git already neutralizes or refuses (`repo_git::NEUTRAL`,
+   `repo_git::inspect`): the configuration (every key that names a program or
+   an include is in the file), `config.worktree`, `HEAD`, `packed-refs`,
+   `shallow`, `info/` (ignore rules, attributes, sparse checkout), `hooks/`,
+   `objects/info/` (alternates), every ref outside the app's own namespace
+   `refs/heads/subrosa/`, and a linked worktree's `HEAD`, `config.worktree`,
+   `commondir`, `gitdir` and `locked`. It is taken at the start and kept in
+   the marks; the end never decides what was compared, so a turn that
+   rewrites `info/exclude` to hide a write is flagged for the rewrite. A tree
+   the app's own git made or cleared meanwhile, and the branch a merge of
+   the app moved, are not changes.
+
 ## Addendum 2026-12-01: a team's turn is made in the app's process (lot C7.6, pass 2)
 
 The first pass made each turn by starting the `subrosa-code` program beside
@@ -375,6 +477,58 @@ lease the moment the holder's one runs out. `listening: false` answers
 `{"listening": false}` and frees the lease only when it comes from the holder.
 The event `june://code-team` is sent to the holder only.
 
+## Addendum 2026-12-02: the second pass of lot C7.7 (what the independent audit found)
+
+The audit scored the first pass 6.0 out of 10, with one high defect and one
+medium. Each fix below has a test that goes through the loop, the executor and
+git with a fake operator, and a mutant that the test kills.
+
+- **A task of more than 2,000 files is refused, never half merged (D1, high).**
+  `git status` stops at 2,000 entries and says `truncated`; `commit_work` and
+  the dirty-path check of `prepare` took the first 2,000 as the whole, merged
+  them, then cleared the tree. Both now refuse: the card is paused, nothing is
+  written, the tree is kept, the person reads why. The other callers of the
+  panel's status (the panel's own view and the GitHub action) show or use the
+  list for a gesture on named paths; `stage` refuses a path the list does not
+  hold, so a cut list fails closed there. None merges.
+- **A file the person's repository ignores is never written over (D2).** A path
+  the merge touches that exists in the person's folder without being in its
+  index (an ignored `secrets.local`, a folder where the merge wants a file) is
+  a dirty path.
+- **A merge driver is never run, and the refusal says so (D7).** A repository
+  that names `merge.<x>.driver` is refused before git is asked to merge, with
+  the names. A merge git did not compute says git's own words, never "git too
+  old" (the trusted git is already 2.40 or later). The merge is also refused
+  while `config`, `config.worktree` or `info/attributes` differ from the first
+  turn's print (D3).
+- **The watch prints the branches of the other cards (D4)**, and says what it
+  does not see (see the ADR-0014 addendum of the same date).
+- **The sentences of the merge and of the watch go through `tr!`, with named
+  arguments, in six languages (D6).**
+- **Windows (D5):** a launch with builders in parallel makes its trees or
+  is refused in a sentence that names Windows; a test says which.
+- **`layout::lands_inside` is deleted (D8):** nothing in production called it.
+- **The bench of cuts reaches the creation and the cleanup.** `parallel/cuts.rs`
+  and `scripts/code-team-cuts.py trees`: seven named points (a tree's row, its
+  git worktree, a merge's three, a cleanup's two) and random instants, a real
+  worker killed by SIGKILL, the launch's own restart, the invariants of
+  ADR-0018 for trees. A worker that was not killed is a failure. The gate of P7
+  runs it.
+
+- **The packed refs are read as git reads them, and rebuilt (review of pass 2).**
+  The watch prints `packed-refs` entry by entry (the header, every ref with its
+  peeled line, and the order of the refs), refuses what git would read
+  otherwise (a ref named twice, a `#` line that is not the header, an orphan
+  `^` line, an oid that is not 40 or 64 hexadecimal digits, a carriage return,
+  a blank line, no final newline, refs out of order under a `sorted` header,
+  bytes that are not UTF-8, a link, a file that is not a plain one or one over
+  16 MiB, opened with `O_NOFOLLOW` and `O_NONBLOCK`) and rebuilds the file from
+  the print. The refs the app moved itself (noted before the move) and the
+  merged branch are left out of BOTH rebuilt files, which must then be the same
+  bytes: any other ref added, changed, taken away or moved, and any byte no
+  entry shows, is a write. A write into a branch the app moved during the same
+  turn cannot be told from the app's own, and is said in `watch.rs`.
+
 ## Addendum 2026-12-02: the low defects of the third audit (pass 4)
 
 The third audit closed the lot at 9.6 with four low defects (N-F to N-I) and
@@ -517,6 +671,47 @@ the tests (T1 to T4) and six low ones. What changed in the conduct:
    test of the run's proxy, red in the suite and green alone because a test
    before it left a secret mark, which it now clears.
 
+
+## Addendum 2026-12-03: the low defects of the second audit of lot C7.7 (pass 3)
+
+The audit of pass 2 scored 9.2, with no medium or high defect. Each point has a
+test that fails on the old code and a mutant that it kills.
+
+- **B1.** The merge-driver pattern and the fingerprint of a link of the git
+  folder now have tests of their own: a driver named `my-evil_2`, `x.y`,
+  `UPPER-9` or set as `recursive` is refused with the reason `Driver`, and a
+  link of `hooks/` pointed elsewhere is a write.
+- **B2.** `Sent::Dirty` names paths: the ones git quotes when `read-tree`
+  refuses (a file hidden from the status by `assume-unchanged` or
+  `skip-worktree`), else every path the merge touches. Never git's text.
+- **B3, B4.** `watch.rs` states the true reach of its one limit: the window is
+  the writer's whole turn, so a branch of another card that the app moved in
+  that turn is covered; the person's branch is excused on any turn in which the
+  app merged, and the next merge refuses a branch that moved. The blind spots
+  now named: `objects/`, `worktrees/<other>/hooks/` and the files of a linked
+  worktree that are not its five rule files. The cleanup of a merged tree says
+  in the card's log which ignored FILES the task made and the cleanup erased
+  (ignored folders, such as build output, are not listed), in six languages.
+- **B5.** The macOS profile of the app's git denies reads outside the
+  repository, so a file the configuration includes from outside makes every git
+  command fail, and `symbolic-ref --quiet` was read as "no branch". `head_of`
+  now tells a detached head (exit 1, nothing said) from git failing, and gives
+  git's own words in `code_team_git_unreadable`.
+- **B6.** `drive::start` refuses `parallel > 0` at once where the path is
+  verbatim on Windows (`trees::verbatim_refusal`). `repo_git::canonical`, which
+  strips that prefix, is in `code-int`: after the merge of the stack the
+  refusal stays for a path that still is verbatim, and the Windows run must be
+  replayed, with the tests of the lot that today skip on Windows (see the pass
+  report).
+- **B7, limits said.**
+  - The merge stays refused while `config`, `config.worktree` or
+    `info/attributes` differ from the first turn's print, even when the person
+    changed them. What the person reads: "Your repository's configuration or
+    attributes are not what they were when the team started (<files>): nothing
+    was merged." They restore the files or start the team again.
+  - Past 50,000 entries in the git folder the print is refused and the team
+    does not run (it fails closed). What the person reads: "Too many files, or
+    too deep a folder, to check the tree: the task is paused."
 
 ## Addendum 2026-12-03: the audit of pass 3, answered (C7.6 pass 4)
 
@@ -678,3 +873,216 @@ What was decided:
    would give up on a turn while the person is away from the machine, when the
    loop is not trying at all. A counter per cause is the finer measure, and an
    unknown cause has none by design.
+
+## Addendum 2026-12-03: the shipped teams on models the operator serves (pass 3)
+
+Carpe Diem no longer serves `kimi-k2-7-code` and `grok-build-0-1` (read on
+`/api/operator/v1/models` and `/api/operator/pricing` on 2026-12-03), and the
+shipped compositions seated the builder, the check author and a verdict seat
+on them: `roster` refused with `code_team_model_unavailable`, so no shipped
+team started until the person pinned models themselves.
+
+- **Each seat of a shipped composition carries an ordered list of
+  candidates**: `models` holds the first, `fallbacks` the others, seat by seat.
+  `roster` takes, for an unpinned seat, the first candidate the catalog serves;
+  a fallback (never the first candidate) that would share a family the seat
+  never runs on, with a seat as it stands or with a seat the person pinned, is
+  skipped. A first candidate that is served stays, and a pin on its family is
+  refused as it always was: no seat is moved behind the person's back. Where no
+  candidate is served the error stays. **A pin is never replaced**: a pinned
+  model that is no longer served is the error, said by name.
+- **The file is checked against all candidates**: every candidate must have a
+  family in the table, and the constraints (the verdict and the check author
+  never on the builder's family, the objection never on the check author's)
+  must hold between ALL candidates of the roles, so any combination `roster`
+  makes is valid. `kimi-k3-1-pro` and `qwen-4-max` joined the family table.
+- **The choice** (privacy and code optimization as the public catalog states
+  them; prices in US dollars per million tokens, input / output, of the public
+  price table of the same day):
+  - *Confidential* (every candidate `private`, optimized for code where the
+    role writes or judges code):
+    lead `zai-org-glm-5-2` 0.77 / 2.42, then `z-ai-glm-5-3` 0.96 / 3.03,
+    `deepseek-v4-pro-0813` 0.91 / 2.72;
+    builder `kimi-k3-1-pro` 1.10 / 5.50, then `kimi-k3` 2.06 / 10.31,
+    `kimi-k2-6` 0.41 / 1.93, `qwen3-coder-480b-a35b-instruct-turbo` 0.19 / 0.83;
+    check author `grok-4-7` 1.25 / 3.74, then `grok-4-6`, `grok-4-5` (same
+    price), `z-ai-glm-5-3`;
+    objection `deepseek-v4-pro` 0.91 / 1.82, then `deepseek-v4-pro-0813`;
+    verdict `deepseek-v4-pro` (then `-0813`), `grok-4-7` (then `grok-4-6`,
+    `grok-4-5`), `zai-org-glm-5-2` (then `z-ai-glm-5-3`).
+  - *Power*: lead `claude-opus-5-5` 2.20 / 11.00, then `claude-opus-5` 2.75 /
+    13.75; builder `kimi-k3` 2.06 / 10.31 (private, code), then `kimi-k3-1-pro`,
+    `kimi-k2-6`; check author `openai-gpt-53-codex` 0.96 / 7.70, then
+    `openai-gpt-55` 2.75 / 16.50, `openai-gpt-54` 1.38 / 8.25; objection
+    `claude-sonnet-5-5` 1.10 / 5.50, then `claude-sonnet-5`,
+    `claude-sonnet-4-6` 1.65 / 8.25; verdict `claude-sonnet-5-5` (same
+    fallbacks), `openai-gpt-56-sol` 2.75 / 16.50 (then `openai-gpt-55`,
+    `openai-gpt-54`), `deepseek-v4-pro` (then `-0813`).
+  The builder stays in the kimi family it was in, the check author in the grok
+  family; no verdict candidate shares the builder's family.
+- **Not done, said.** The frozen snapshot of the website
+  (`website/src/models/snapshot.json`) still lists the two withdrawn models and
+  lacks `kimi-k3-1-pro` and `qwen-4-max`: it is regenerated by
+  `pnpm website:models`, which needs a Carpe Diem key. The two withdrawn ids
+  stay in the family table, so an old pin still reads as what it was. The tests
+  that cited them as the shipped models now cite `kimi-k3`.
+
+## Addendum 2026-12-04: a fallback never lowers the confidentiality (C7.7 pass 4)
+
+The audit of pass 3 scored 9.0 and found one medium defect, latent with today's
+catalog: nothing guaranteed that the confidential composition could not fall back
+on a model the operator does not declare private. `Roles::parse` accepted a
+`claude-opus-5` (anonymized) fallback, `roster` knew no privacy, and only the
+session seats (lead, builder, check author) were held to it at each turn
+(`executor::held`). The seats of the verdict were asked with no barrier.
+
+- **`roster` receives the privacy of every served model** (`roles::Catalog`: the
+  id and what the operator declares, read from the same call that gives the
+  ids). In the `confidential` composition a candidate that is not declared
+  `private` or `e2ee` is passed over, the first one included, and the next
+  candidate is tried. A candidate is private only if the operator says so:
+  a model with no declaration is not. Where no candidate is served and private
+  the seat is `code_team_model_unavailable`, and its details say why: `reason`
+  is `not_private` when a candidate is served but none is private, `not_served`
+  when none is served. A pin is held to the same rule in this composition (a pin
+  on a model that is not private is refused when it is saved, where the turn
+  would have refused it later). An unreadable catalog (empty) stays what it was:
+  no seat is judged, and the barriers of the run below hold.
+- **The file is held to it.** `PRIVACY_TABLE` (`privacy.json`) freezes what the
+  operator declared of every text model on 2026-12-04 (privacy and whether the
+  model is optimized for code). `Roles::parse` refuses a file whose confidential
+  composition names, first candidate or fallback, a model that table knows as
+  not private (`code_team_roles_invalid`, with the seat and the model). A model
+  the table does not know passes the file and is held by the live catalog: the
+  table can only be older than the catalog, never stricter. A test holds every
+  candidate of the shipped file to the table: all private, all known.
+- **The seats of the verdict have the barrier of the session seats.** Before
+  anything is reserved, `drive::seats` stops the loop (`Flow::Stop`) if one seat
+  of a confidential team is not declared private by the effects
+  (`Effects::privacy`, whose default declares nothing: an effect that says
+  nothing is held closed). The case the seats are sent carries `private_only`,
+  and the app's `judge` asks `verdict::held_private` BEFORE EACH CALL. What it
+  reads is `AppEffects.privacy`, taken once by `AppEffects::priced`, which each
+  report of a turn builds anew: the declaration is fresh per piloting, not per
+  call (corrected on 2026-12-04, pass 5, B11: the first wording claimed per call).
+  What the barrier at the call holds is the case itself: a model the loop never
+  checked, or a case flagged by another caller than the loop. The
+  objection seat is not asked by the loop today (C7.3, pass 5): when it is, it
+  goes through the same function.
+- **The surface says a seat was replaced (B5).** A `Seat` of the roster carries
+  `planned`, the model the shipped file seats first, when the seat runs a
+  fallback; never for a pinned seat. The start of a team shows it in the six
+  languages: "<model> takes this seat: <planned> is not served any more."
+- **Why the order of the checks of `power` changed (B6).** A seat's candidates
+  are tried in order, and the check author is the seat that writes the tests
+  every other seat is judged by. Its first candidate, `openai-gpt-53-codex`
+  (anonymized, optimized for code), fell back on `openai-gpt-55` then
+  `openai-gpt-54`, which the operator does not mark as optimized for code. At
+  equal privacy a model made for code now comes first: `qwen-3-8-max`
+  (anonymized, optimized for code, 1.38 / 4.13 dollars per million tokens, the
+  cheapest of the three), then the two generalists. It keeps the constraints:
+  not the builder's family (kimi), not the objection's (claude). A test holds
+  the order: no model optimized for code comes after a generalist in that list.
+- **Low defects.** B1: the audit's tests that kill A4, A6 and A8 (the last verdict
+  seat's fallback, `any` read as `all` when the pin is on one seat, a list of
+  fallbacks longer than the seats) and the shapes of a verbatim path (`V1`) are in
+  the suite; the last one is pure, so the PC runs it. B2: past ten ignored
+  files the sentence says "and N more". B3: `Sent::Dirty` names every flagged
+  path the merge touches (`ls-files -v`: a lower-case tag is `assume-unchanged`,
+  `S` is `skip-worktree`), with the ones git quotes, and never a flagged file the
+  task does not touch. B4: the help of `--model` and its refusal give `kimi-k3`,
+  which the operator serves, and a test reads the example against the table.
+- **Not done, said.** `privacy.json` is a copy of the public catalog of one day:
+  it is not regenerated by a script (the website's snapshot is, and needs a key),
+  and a model added since is "unknown" to the file check. The objection seat has no
+  call to hold. A pin that was saved before this change on a model that is not
+  private is refused at the next roster, not erased.
+
+## Addendum 2026-12-04: the fifth pass (low defects of the fourth audit)
+
+The fourth audit (9.3 out of 10, no medium or high defect) left low ones. None
+changes a decision above; each is closed with a test, and a mutant that the test kills.
+
+- **B9, the property no longer reads the code it tests.** `roles_pass5_tests.rs`
+  seats a confidential roster over 40 000 random catalogs (absent models, hostile
+  declarations such as `Private`, `private `, `E2EE`, hostile pins) and reads each seated
+  model's declaration in the test's own table, never through `Catalog::is_private`.
+  A second test serves every candidate with no declaration and demands no roster:
+  a model the live catalog is silent about is never read as private from the frozen table.
+- **B10, the confidential flag has no open default.** `verdict::Case` keeps
+  `private_only` private to its module and is made by `Case::new(system, user,
+  private_only)`; `Work` carries the flag the loop knows of the composition, so
+  `Effects::case` passes it on rather than inventing one. A literal `Case { .. }`
+  elsewhere does not compile, a test reads the sources for one, and the loop still
+  stops, before any reservation, on a case whose flag is lower than its team's.
+- **B11, no model call outside the barrier.** `orchestrator/pass5_tests.rs` reads the
+  non-test sources of `code::team` and fails unless (a) the only call of a model that is
+  not a session is `completion_counted` in `AppEffects::judge`, after `held_private`;
+  (b) the only `operator.run(` is in `make_turn`, after the turn gate; (c) the only
+  `.judge(` is the loop's, after its seat and flag checks. An objection seat wired
+  tomorrow without the guard turns this red. The sentence above on the freshness of the
+  barrier is corrected.
+- **B7, no list is cut without its count.** `parallel/named.rs` is the one way a sentence
+  names files: the first N, then "and N more" (one other in the singular), in the six
+  languages. The merge sentences (`Conflict`, `Dirty`, `Driver`, and also `Changed` and
+  `RulesChanged`), the watch's escapes and the ignored files all use it.
+- **B12, "no longer declared private" is not "no longer served".** `Seat` carries
+  `plannedReason` (`not_served` or `not_private`) next to `planned`, and the start of a
+  team says each in the six languages. The singular of one other file is said as one
+  ("et 1 autre", "e un altro"), no longer "et 1 autres".
+- **B14, the privacy file is regenerated, not hand-kept.** `scripts/code-team-privacy.mjs`
+  rewrites `privacy.json` from the operator's public catalog (a GET, no key; `--check`
+  compares, `--from` reads a saved answer). The file now lists in `notServed` the 25 models
+  of the family table the catalog does not serve (none is, on 2026-12-04, so none can be
+  completed with a declaration), and `privacy_file_covers_every_family_model` holds the
+  two files together. The 24 models the catalog serves that the family table does not place
+  (for instance `e2ee-kimi-k3-1-pro-p`) are never seated: an unplaced family is refused by
+  `check_composition`; adding them is a decision on their family, left to the file's owner.
+- **Left to the merge with `feat/code-p7-headless` (B8).** `HeadlessEffects` must implement
+  `Effects::privacy` from its own catalog and build its `Case` with `Case::new(.., work.private_only)`.
+
+## Addendum 2026-12-04: the barrier is a type, not a search (C7.7, last pass)
+
+The fifth audit closed the lot at 9.6 out of 10 and left four low defects. None changes a
+decision above; the sentence of the previous addendum that called the call-site test a
+guarantee is replaced by what follows. A search over text is a check against habit, never a
+proof, and the audit showed three ways round it.
+
+- **C1, the paid call needs a token only the barrier makes.**
+  `verdict::held_private` no longer returns `Ok(())`: it returns a `Cleared<'model>`, a type
+  whose only field is private to `verdict.rs`, with no `Default`, no `Clone` and no `Copy`.
+  `council::deliberate::completion_counted`, the one paid call a team makes outside a session,
+  takes `&Cleared` and sends to the model the token names, so it cannot be called without the
+  barrier and cannot be called for another model than the one the barrier cleared. The plain
+  council completion keeps its own private core (`completion_counted_unbarred`). A second
+  seat added tomorrow, through a braced import with an alias, a helper outside `team/` or a
+  macro, does not compile. The source test stays as a second layer, and now covers the whole
+  crate instead of `team/`: it counts, over every non-test source, the files that name
+  `completion_counted`, `completion_once` and `completion_counted_unbarred`, so an alias, a
+  helper or a macro body, which cannot do without the name, turns it red even if somebody
+  widens the signature.
+- **C2, `verdict.rs` is no longer exempt, and the flag has no default at the type.** The test
+  reads `verdict.rs` too: outside `Case::new` and `held_private` the file writes neither a
+  `Case { .. }`, a `Cleared { .. }` nor a `Self { .. }`, and neither type derives or
+  implements `Default` (nor `Copy`; `Cleared` is not `Clone` either).
+- **C3, `AppEffects::case` is read.** A test reads its body and holds that `Case::new`
+  receives `work.private_only` as its last argument, not a constant. Another gap of the same
+  kind, found while replaying the mutants (the flag of the `Work` handed to `adopt`, which the
+  app does not read yet), is closed by a test that makes the scripted effects record the flag
+  of every adoption in a confidential and in a power team.
+- **C4, the 25 models the family table keeps and the 24 it ignores are left as they are, and
+  that is safe.** `families.json` is a product decision and is not touched here.
+  - The 25 (`hy4-preview`, `inkling`, `kimi-k2-7-code` and the like, listed in `notServed` of
+    `privacy.json`) are models the operator's catalog no longer serves, mostly the
+    predecessors of the 24. A model that is not served is never seated (the roster takes only
+    served candidates), and `notServed` records that it carries no declaration, so a
+    confidential team cannot read one as private from the frozen table.
+  - The 24 (for example `hy4`, `minimax-m3-1-flash`, `deepseek-v4-1-flash-*`, the two
+    `e2ee-*`, `amazon-ergo-1-0`) are served but belong to no family. No shipped composition
+    names one (a test holds it for `power` and `confidential`), a pin on one is refused
+    (`code_team_model_unknown`, an unplaced family), and `Roles::clashes` treats an unplaced
+    family as a clash, so the rule "not the same family as the builder" never lets one through
+    by default. Both lists fail closed.
+  - What adding them would buy is only the right to pin them and the family rule with them.
+    It needs the family of the WEIGHTS (a model filed under the wrong family weakens the
+    separation rule), which is why it is left to the file's owner.

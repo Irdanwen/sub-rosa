@@ -102,6 +102,8 @@ pub struct LoopRow {
     pub caps: BTreeMap<String, f64>,
     pub brief: String,
     pub builder_session: String,
+    /// The builders at most at once (lot C7.7), 0 for the one-tree loop.
+    pub parallel: i64,
     pub status: Status,
     pub waiting: String,
     pub updated_at: String,
@@ -153,6 +155,8 @@ pub struct Line {
     pub attempt: i64,
     pub turn: i64,
     pub role: String,
+    /// The folder the line works in (a card's own tree in parallel).
+    pub tree: String,
     pub state: State,
     pub outcome: Option<Outcome>,
     pub paid: bool,
@@ -218,6 +222,8 @@ pub struct Start<'a> {
     pub tree: &'a str,
     pub caps: &'a BTreeMap<String, f64>,
     pub brief: &'a str,
+    /// The builders at most at once (lot C7.7), 0 for one tree.
+    pub parallel: i64,
 }
 
 fn now() -> String {
@@ -258,8 +264,8 @@ async fn start_once(pool: &SqlitePool, start: &Start<'_>) -> Result<(), AppError
     }
     let at = now();
     let inserted = query(
-        "INSERT INTO code_team_loops (mandate_id, format, composition, roster_json, tree, caps_json, brief, brief_sha256, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)",
+        "INSERT INTO code_team_loops (mandate_id, format, composition, roster_json, tree, caps_json, brief, brief_sha256, parallel, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)",
     )
     .bind(start.mandate_id)
     .bind(FORMAT)
@@ -269,6 +275,7 @@ async fn start_once(pool: &SqlitePool, start: &Start<'_>) -> Result<(), AppError
     .bind(serde_json::to_string(start.caps).unwrap_or_default())
     .bind(start.brief)
     .bind(print_of(start.brief))
+    .bind(start.parallel)
     .bind(&at)
     .bind(&at)
     .execute(&mut *tx)
@@ -534,6 +541,7 @@ fn read_line(row: &sqlx_sqlite::SqliteRow) -> Result<Line, Illegible> {
         attempt: row.get("attempt"),
         turn: row.get("turn"),
         role,
+        tree: word("tree"),
         state,
         outcome,
         paid: row.get::<i64, _>("paid") == 1,
@@ -587,6 +595,7 @@ pub async fn load(pool: &SqlitePool, mandate_id: &str) -> Result<Snapshot, LoadE
         caps,
         brief: row.get("brief"),
         builder_session: row.get("builder_session"),
+        parallel: row.get("parallel"),
         status,
         waiting: row.get("waiting"),
         updated_at: row.get("updated_at"),

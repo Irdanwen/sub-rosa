@@ -304,6 +304,10 @@ export function teamHandlers(state: {
   view: TeamView | null;
   quote?: typeof LAB_QUOTE;
   ready?: boolean;
+  /** Seats the roster says another model stands in for: slot to the planned model. */
+  planned?: Record<string, string>;
+  /** Why a planned seat stands down (slot to `not_served` or `not_private`). */
+  plannedReason?: Record<string, string>;
 }): Record<string, LabHandler> {
   const lane = (args: Record<string, unknown>) => {
     const found = state.view?.lines.find((entry) => entry.id === args.lineId);
@@ -336,7 +340,17 @@ export function teamHandlers(state: {
     code_team_cards: () => (state.view ? state.view.cards : labTeamView().cards),
     code_team_roster: (args) => ({
       composition: args.composition,
-      seats: SEATS.map((seat, index) => ({ slot: `${seat.role}_${index}`, ...seat, family: "x" })),
+      seats: SEATS.map((seat, index) => {
+        const slot = `${seat.role}_${index}`;
+        const planned = state.planned?.[slot];
+        const plannedReason = state.plannedReason?.[slot];
+        return {
+          slot,
+          ...seat,
+          family: "x",
+          ...(planned ? { planned, plannedReason: plannedReason ?? "not_served" } : {}),
+        };
+      }),
       reusedFamilies: [],
     }),
     code_team_loop_quote: () => state.quote ?? LAB_QUOTE,

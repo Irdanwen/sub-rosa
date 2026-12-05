@@ -19,6 +19,7 @@ async fn a_loop_does_not_start_without_a_surface() {
         &pool,
         &price_of,
         &drive::Launch {
+            parallel: 0,
             mandate_id: "m1",
             composition: "power",
             seats: &seats(),

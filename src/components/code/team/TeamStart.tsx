@@ -126,6 +126,19 @@ export function TeamStart({ mandateId, onStarted }: { mandateId: string; onStart
                       >
                         {privacy.label}
                       </span>
+                      {seat.planned ? (
+                        <span className="team-replaced" role="note">
+                          {seat.plannedReason === "not_private"
+                            ? t(
+                                "{model} takes this seat: {planned} is no longer declared private by the operator.",
+                                { model: seat.model, planned: seat.planned },
+                              )
+                            : t("{model} takes this seat: {planned} is not served any more.", {
+                                model: seat.model,
+                                planned: seat.planned,
+                              })}
+                        </span>
+                      ) : null}
                     </span>
                   );
                 })}
