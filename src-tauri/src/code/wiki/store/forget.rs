@@ -160,6 +160,9 @@ enum Mode {
     Finish,
 }
 
+/// How long a lock that reads as held may only be a spawning child's copy.
+const LOCK_TRANSIENT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Forgets the wiki of `folder` kept in the key's folder `name` of `root`
 /// (the store's folder), working by descriptor and never by a path built
 /// again (ninth pass, B36, B39):
@@ -217,7 +220,22 @@ fn forget_named(
     // person asked for, and it is told apart from "nothing was kept".
     let remains_only = !kept && half;
     let lock = std::ffi::OsString::from(format!("{id}.lock"));
-    let Some(_held) = dir.lock(&lock).map_err(failed)? else {
+    // A lock another process holds is Busy; one that reads as held for an
+    // instant is not: a process this one spawns while it lets go of the
+    // lock carries a copy of its descriptor from its fork to its `exec`
+    // (as `code::timeline::lock::TRANSIENT`), so it is asked again for a
+    // moment before it is called another's.
+    let give_up = std::time::Instant::now() + LOCK_TRANSIENT;
+    let held = loop {
+        match dir.lock(&lock).map_err(failed)? {
+            Some(held) => break Some(held),
+            None if std::time::Instant::now() < give_up => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            None => break None,
+        }
+    };
+    let Some(_held) = held else {
         return Ok(Forgetting::Busy);
     };
     step(folder, "locked", name)?;
