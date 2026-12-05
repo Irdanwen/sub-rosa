@@ -644,7 +644,8 @@ export const ProjectTimeline = forwardRef<TimelineHandle, Props>(function Projec
             {t(
               "A video file, saved in the gallery and the project. It records in real time: about {duration}. Keep the app open until it finishes.",
               { duration: formatElapsed(exportSeconds * 1000) },
-            )}
+            )}{" "}
+            {t("Its sound is set to one steady level.")}
           </p>
           <button
             type="button"

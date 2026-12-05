@@ -237,11 +237,15 @@ B3 gives decision 4 its first space. What it settled:
   the project's name on exports, the frame rate, the real recording time,
   "Review the cut", reopening a film an app produced, and a chain of shots
   handed over by the video (appended to the project's timeline, each shot cut
-  where its successor took over). Two things were not carried: the offline
-  loudness normalisation of Assemble's export (the timeline records its live
-  audio graph; normalising needs a second offline render of the whole mix,
-  left as a follow-up), and a "film handed over from the Film tab" input no
-  caller ever set. `GalleryStrip` went with Assemble, its only caller;
+  where its successor took over), and the offline loudness normalisation
+  (ADR-0033): before recording, the montage is described to the offline mix
+  (`planMix`, `renderMix`) with the buffers the export already decoded,
+  measured to BS.1770, and the export's single output stage takes the gain
+  that brings it to -14 LUFS, held so its loudest peak does not clip
+  (`editor/level.ts`). The measurement reads each clip at its base level and
+  speed; the monitor stays at unity. Measured on a real export in the bench:
+  sources at -34.7 and -5.1 LUFS both export at -14.0. One input was not
+  carried: a "film handed over from the Film tab" no caller ever set. `GalleryStrip` went with Assemble, its only caller;
   `GenerationLayout` (the Bible) and `Darkroom` (shots, Bible, music) stay.
 - **Old values.** "assemble", saved or asked by the shell, opens the timeline
   of the last project, or an untitled one when there is none; the home's
