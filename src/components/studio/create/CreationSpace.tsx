@@ -8,7 +8,6 @@
 // handed to the queue, a file saved, a file brought in), never by opening
 // the space: leaving an empty space leaves nothing behind.
 
-import { IconChevronDownSmall } from "central-icons/IconChevronDownSmall";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supportsBackgroundRemoval } from "../../../lib/studio/catalog";
 import { messageFromError } from "../../../lib/errors";
@@ -30,44 +29,34 @@ import {
   saveProject,
 } from "../../../lib/studio/projects";
 import type { MediaCatalog } from "../../../lib/studio/types";
-import { Popover } from "../../ui/Popover";
 import { SegmentedControl } from "../../ui/SegmentedControl";
 import { AudioStudio } from "../AudioStudio";
 import { DeskTools } from "../desk/StudioDesk";
 import { fileIntoProject } from "../home/home-request";
 import { ImageStudio } from "../ImageStudio";
 import { StudioGalleryDesktop } from "../StudioGalleryDesktop";
-import type { CreateMode, FilmSection, StudioPlace } from "../studio-place";
+import type { ChainShot } from "../../../lib/studio/chain";
+import type { CreateMode, StudioPlace } from "../studio-place";
 import { VideoStudio } from "../VideoStudio";
+import { ProjectSpaceHeader } from "./ProjectSpaceHeader";
 import "./create.css";
 
 type ImageCreateTool = "create" | "upscale" | "cutout";
-
-/** The film sections a project can open on, and whether it has them yet. */
-function filmSections(document: ProjectDocument | undefined): {
-  section: FilmSection;
-  label: string;
-  filled: boolean;
-}[] {
-  return [
-    { section: "script", label: t("Script"), filled: Boolean(document?.script?.trim()) },
-    { section: "shots", label: t("Shots"), filled: Boolean(document?.shots.length) },
-    { section: "bible", label: t("Bible"), filled: Boolean(document?.bible?.length) },
-    { section: "music", label: t("Music"), filled: Boolean(document?.score) },
-  ];
-}
 
 export function CreationSpace({
   projectId,
   mode,
   catalog,
   onPlace,
+  onAssembleChain,
 }: {
   projectId?: string;
   mode: CreateMode;
   catalog: MediaCatalog;
   /** Goes elsewhere, or names this space's project once it is made. */
   onPlace: (place: StudioPlace) => void;
+  /** Hands a chain of shots to this project's timeline. */
+  onAssembleChain?: (cuts: ChainShot[], projectId: string | undefined) => void;
 }) {
   const [project, setProject] = useState<{
     id: string;
@@ -229,9 +218,6 @@ export function CreationSpace({
     ) : undefined;
 
   const name = project?.name ?? t("Untitled project");
-  const sections = filmSections(project?.document);
-  const sectionsButton = useRef<HTMLButtonElement>(null);
-  const [sectionsOpen, setSectionsOpen] = useState(false);
   const unmade = !project;
 
   const imageTools = (
@@ -251,75 +237,25 @@ export function CreationSpace({
   return (
     <CreationContext.Provider value={place}>
       <div className="studio-create">
-        <header className="studio-create-head">
-          <h2 className="studio-create-name">{name}</h2>
-          <SegmentedControl
-            value="create"
-            onValueChange={(next) => {
-              if (next !== "timeline") return;
-              if (!project) {
-                setNotice(t("The project is made by its first render."));
-                return;
-              }
-              onPlace({
-                place: "projects",
-                section: "films",
-                open: { projectId: project.id, section: "montage" },
-              });
-            }}
-            aria-label={t("Project space")}
-            options={[
-              { value: "create", label: t("Create") },
-              { value: "timeline", label: t("Timeline") },
-            ]}
-          />
-          <button
-            ref={sectionsButton}
-            type="button"
-            className="btn btn-ghost studio-create-sections"
-            aria-haspopup="menu"
-            aria-expanded={sectionsOpen}
-            disabled={unmade}
-            title={unmade ? t("The project is made by its first render.") : undefined}
-            onClick={() => setSectionsOpen((open) => !open)}
-          >
-            {t("Film sections")}
-            <IconChevronDownSmall size={14} aria-hidden />
-          </button>
-          <Popover
-            anchorRef={sectionsButton}
-            open={sectionsOpen}
-            onClose={() => setSectionsOpen(false)}
-            label={t("Film sections")}
-            className="studio-create-workflow-menu"
-            role="menu"
-            tone="stage"
-            width={240}
-          >
-            {sections.map((entry) => (
-              <button
-                key={entry.section}
-                type="button"
-                role="menuitem"
-                className="studio-create-workflow-item"
-                onClick={() => {
-                  setSectionsOpen(false);
-                  if (!project) return;
-                  onPlace({
-                    place: "projects",
-                    section: "films",
-                    open: { projectId: project.id, section: entry.section },
-                  });
-                }}
-              >
-                <span className="studio-create-workflow-label">{entry.label}</span>
-                <span className="studio-create-workflow-hint">
-                  {entry.filled ? t("In this project") : t("Empty for now")}
-                </span>
-              </button>
-            ))}
-          </Popover>
-        </header>
+        <ProjectSpaceHeader
+          name={name}
+          space="create"
+          document={project?.document}
+          made={!unmade}
+          onSpace={(next) => {
+            if (next !== "timeline") return;
+            // An untitled project's timeline is made by its first edit.
+            onPlace({ place: "project", projectId: project?.id, mode, space: "timeline" });
+          }}
+          onSection={(section) => {
+            if (!project) return;
+            onPlace({
+              place: "projects",
+              section: "films",
+              open: { projectId: project.id, section },
+            });
+          }}
+        />
         {notice ? (
           <p className="studio-create-notice-line" role="status">
             {notice}
@@ -342,7 +278,14 @@ export function CreationSpace({
             {mode === "image" ? (
               <ImageStudio catalog={catalog} tool={imageTool} tools={imageTools} />
             ) : mode === "video" ? (
-              <VideoStudio catalog={catalog} />
+              <VideoStudio
+                catalog={catalog}
+                onAssembleChain={
+                  onAssembleChain
+                    ? (cuts) => onAssembleChain(cuts, project?.id ?? projectId)
+                    : undefined
+                }
+              />
             ) : (
               <AudioStudio catalog={catalog} />
             )}

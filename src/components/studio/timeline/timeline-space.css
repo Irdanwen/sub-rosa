@@ -1,0 +1,47 @@
+/* A project's timeline (ADR-0170): the head, then the editor filling the
+ * room, so the tracks stay on screen and the panels scroll inside. */
+
+.studio-timeline-space {
+  height: clamp(560px, calc(100dvh - 196px), 1400px);
+  min-height: 0;
+}
+
+/* The project's media in a narrow column: a compact bar, two thumbnails a
+ * row, the cards draggable onto a track. */
+.project-timeline-media .studio-gallery {
+  gap: var(--sp-4);
+  padding: var(--sp-4);
+}
+
+.project-timeline-media .studio-gallery-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-3);
+}
+
+.project-timeline-media .studio-gallery-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.project-timeline-media .studio-gallery-tools {
+  flex-wrap: nowrap;
+}
+
+.project-timeline-media .studio-gallery-tools .btn {
+  flex: 0 0 auto;
+}
+
+.project-timeline-media .studio-gallery-grid,
+.project-timeline-media .studio-gallery-folders {
+  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+  gap: var(--sp-3);
+}
+
+.project-timeline-media .studio-gallery-card[draggable="true"] .studio-gallery-open {
+  cursor: grab;
+}
+
+.project-timeline-media .studio-gallery-day h3 {
+  font-size: 12px;
+}

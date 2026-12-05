@@ -963,9 +963,28 @@ export function VideoStudio({
     </Dock>
   );
 
+  // A project's panel has no filmstrip: its chain says itself here, with the
+  // way to the timeline.
+  const chainLine = creation && onAssembleChain && activeChain.length > 1;
   const notices =
-    failed.length > 0 || running.length > 1 || continuingId || (handoffError && !openingFrame) ? (
+    failed.length > 0 ||
+    running.length > 1 ||
+    continuingId ||
+    chainLine ||
+    (handoffError && !openingFrame) ? (
       <div className="studio-desk-notices">
+        {chainLine ? (
+          <div className="stage-notice">
+            <span>{t("Shot chain · {count} shots", { count: activeChain.length })}</span>
+            <button
+              type="button"
+              className="stage-dock-action"
+              onClick={() => onAssembleChain?.(chainCuts(activeChain))}
+            >
+              {t("Send to the timeline")}
+            </button>
+          </div>
+        ) : null}
         {continuingId ? (
           <p className="stage-notice" role="status">
             {t("Reading the last frame of that clip.")}
@@ -1101,7 +1120,7 @@ export function VideoStudio({
                       className="btn btn-secondary"
                       onClick={() => onAssembleChain(chainCuts(activeChain))}
                     >
-                      {t("Send to assemble")}
+                      {t("Send to the timeline")}
                     </button>
                   ) : null}
                 </div>

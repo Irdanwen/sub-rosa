@@ -206,3 +206,43 @@ B3 gives decision 4 its first space. What it settled:
 - The proof by real renders (an image and a short clip landing in their
   project) needs the app itself, which this lot does not drive; it is left to
   a real session.
+
+## Addendum 2026-12-05: the timeline is a project's second space, and Assemble is gone
+
+- **One montage editor.** A project's Timeline space is the montage editor of
+  ADR-0061 laid out as a room: the project's media at the left (the creation
+  space's own component, whose cards drag onto a track and carry an "Add to
+  the timeline" button for the keyboard), the black monitor and its transport
+  in the middle, the inspector at the right (the montage's format, resolution
+  and frame rate, then the selected clip), the tools and the tracks under
+  them. Create and Timeline switch in one click both ways and keep the
+  creation panel's mode. The film's Montage section opens this space; the
+  section itself, and the second editor it was, are gone.
+- **Writes are queued, because filing takes a revision.** Organizing a file
+  into a project bumps the project's revision (it still writes the legacy
+  `artifactIds`), so a timeline that saved its cut while a file was being
+  filed would conflict. `TimelineStore` puts both through one queue, re-reads
+  the project after a filing, folds edits made meanwhile into the next save,
+  and on a conflict from another writer keeps their document and the cut on
+  screen, once. An untitled timeline is a project not made yet: its first
+  edit makes "Untitled project", never the opening.
+- **A frame rate change rescales the cut.** Every position in the document is
+  a whole frame, so changing the rate rescales starts, lengths, source
+  offsets, fades and keyframes, keeping the cut's timing in seconds; a clip
+  rounding would push past its source is shortened by that frame. The
+  formats offered are even-sided sizes the renderer accepts; a size made
+  elsewhere reads as custom.
+- **Assemble is absorbed, then deleted.** What it did that the timeline did
+  not now lives there: subtitles of generated lines in the editable export,
+  the project's name on exports, the frame rate, the real recording time,
+  "Review the cut", reopening a film an app produced, and a chain of shots
+  handed over by the video (appended to the project's timeline, each shot cut
+  where its successor took over). Two things were not carried: the offline
+  loudness normalisation of Assemble's export (the timeline records its live
+  audio graph; normalising needs a second offline render of the whole mix,
+  left as a follow-up), and a "film handed over from the Film tab" input no
+  caller ever set. `GalleryStrip` went with Assemble, its only caller;
+  `GenerationLayout` (the Bible) and `Darkroom` (shots, Bible, music) stay.
+- **Old values.** "assemble", saved or asked by the shell, opens the timeline
+  of the last project, or an untitled one when there is none; the home's
+  fourth tile is Timeline.

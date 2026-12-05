@@ -115,6 +115,7 @@ export function editorBundle(
       };
     });
   const audio: NonNullable<BundleInput["audio"]> = {};
+  const subtitles: NonNullable<BundleInput["subtitles"]> = [];
   for (const clip of doc.clips) {
     const track = doc.tracks.find((candidate) => candidate.id === clip.trackId);
     if (track?.kind !== "audio" || track.muted || track.hidden) continue;
@@ -125,8 +126,18 @@ export function editorBundle(
           ? "sfx"
           : "dialogue";
     if (!audio[lane]) audio[lane] = [];
+    const artifact = artifactFor(clip.artifactId);
+    // A generated line's prompt IS what is said, and its clip says when: the
+    // subtitles come free, as a sidecar rather than burnt in.
+    const line = artifact.kind === "speech" ? artifact.prompt?.trim() : undefined;
+    if (lane === "dialogue" && line)
+      subtitles.push({
+        atSeconds: clip.start / rate,
+        untilSeconds: (clip.start + clip.duration) / rate,
+        text: line,
+      });
     audio[lane].push({
-      artifact: artifactFor(clip.artifactId),
+      artifact,
       name: clip.name,
       inSeconds: clip.sourceStart / rate,
       outSeconds: (clip.sourceStart + clip.duration) / rate,
@@ -139,6 +150,7 @@ export function editorBundle(
     name,
     clips,
     audio,
+    ...(subtitles.length ? { subtitles: subtitles.sort((a, b) => a.atSeconds - b.atSeconds) } : {}),
     additionalMedia: editorMediaPaths(doc, artifacts),
     frameRate: doc.frameRate,
     width: doc.width,

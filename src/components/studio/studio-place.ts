@@ -11,13 +11,17 @@ export type StudioLocation = "home" | "projects" | "apps" | "gallery";
  * (B3), they are reached from the home's tiles and live under it. */
 export type StudioDesk = "image" | "video" | "audio";
 
-export type ProjectSection = "films" | "bible" | "assemble";
+export type ProjectSection = "films" | "bible";
 
 /** The kinds of media the creation panel makes, one tab each. */
 export type CreateMode = StudioDesk;
 
-/** A section of a film project, opened from a project's creation space. */
-export type FilmSection = "script" | "shots" | "bible" | "music" | "montage";
+/** A section of a film project, opened from a project's creation space. The
+ * montage is not one: it is the project's timeline. */
+export type FilmSection = "script" | "shots" | "bible" | "music";
+
+/** The two spaces of a project (ADR-0170). */
+export type ProjectSpace = "create" | "timeline";
 
 export type StudioPlace =
   | { place: "home" }
@@ -27,9 +31,10 @@ export type StudioPlace =
       section: ProjectSection;
       open?: { projectId: string; section: FilmSection };
     }
-  /** One project's creation space (ADR-0170). Without an id, an "Untitled
-   * project" that is made by its first render. */
-  | { place: "project"; projectId?: string; mode: CreateMode }
+  /** One project's creation space, or its timeline (ADR-0170). Without an
+   * id, an "Untitled project" made by its first render or its first edit.
+   * The mode is the creation panel's, kept while the timeline is open. */
+  | { place: "project"; projectId?: string; mode: CreateMode; space?: "timeline" }
   | { place: "apps" }
   | { place: "gallery" };
 
@@ -50,19 +55,31 @@ function savedProjectId(id: string): string | undefined {
 
 const CREATE_MODES: readonly CreateMode[] = ["image", "video", "audio"];
 
+/** A timeline place, on a project when its id can be trusted. */
+function timelineOf(mode: CreateMode, id: string | null | undefined): StudioPlace {
+  const projectId = id ? savedProjectId(id) : undefined;
+  return projectId
+    ? { place: "project", mode, projectId, space: "timeline" }
+    : { place: "project", mode, space: "timeline" };
+}
+
 /**
  * Where a saved value opens now. Every value the Studio has ever saved still
  * lands where it did (ADR-0111 kept the eleven tabs before it, this keeps the
  * six after it); only "nothing saved yet" changes, from the image desk to the
  * home. "workflows" stays the Apps' saved name: the shell writes it.
+ * Assemble is gone into the timeline (ADR-0170): it opens the timeline of the
+ * last project, the one the person was working in, when there is one.
  */
-export function studioPlaceFor(saved: string | null): StudioPlace {
-  // "project:<mode>" or "project:<mode>:<id>": a project's creation space.
-  if (saved?.startsWith("project:")) {
-    const [, mode, id] = saved.split(":");
+export function studioPlaceFor(saved: string | null, lastProjectId?: string | null): StudioPlace {
+  // "project:<mode>[:<id>]" a project's creation space, "timeline:<mode>[:<id>]"
+  // its timeline.
+  if (saved?.startsWith("project:") || saved?.startsWith("timeline:")) {
+    const [space, mode, id] = saved.split(":");
     if (!CREATE_MODES.includes(mode as CreateMode)) return STUDIO_HOME;
     const projectId = id ? savedProjectId(id) : undefined;
     if (id && !projectId) return STUDIO_HOME;
+    if (space === "timeline") return timelineOf(mode as CreateMode, projectId);
     return { place: "project", mode: mode as CreateMode, projectId };
   }
   switch (saved) {
@@ -91,8 +108,9 @@ export function studioPlaceFor(saved: string | null): StudioPlace {
     case "film":
       return { place: "projects", section: "films" };
     case "bible":
+      return { place: "projects", section: "bible" };
     case "assemble":
-      return { place: "projects", section: saved };
+      return timelineOf("video", lastProjectId);
     default:
       return STUDIO_HOME;
   }
@@ -114,11 +132,13 @@ export function savedNameOf(place: StudioPlace): string {
       return "workflows";
     case "gallery":
       return "gallery";
-    case "project":
+    case "project": {
       // An id that could not be read back is not written: the space then
       // reopens on an untitled project rather than on the home.
+      const space = place.space === "timeline" ? "timeline" : "project";
       return place.projectId && savedProjectId(place.projectId)
-        ? `project:${place.mode}:${place.projectId}`
-        : `project:${place.mode}`;
+        ? `${space}:${place.mode}:${place.projectId}`
+        : `${space}:${place.mode}`;
+    }
   }
 }

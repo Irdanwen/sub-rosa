@@ -54,10 +54,10 @@ export function StudioHome({
       to: { place: "project", mode: "audio" },
     },
     {
-      label: t("Assemble"),
-      description: t("Put clips in order and export the cut."),
+      label: t("Timeline"),
+      description: t("Cut your clips, sound and titles, then export the film."),
       cover: assembleCover,
-      to: { place: "projects", section: "assemble" },
+      to: { place: "project", mode: "video", space: "timeline" },
     },
   ];
   const shortcuts: Array<{ label: string; to: StudioPlace }> = [
