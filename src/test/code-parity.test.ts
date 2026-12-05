@@ -24,8 +24,11 @@ const COMPETITOR = new Set(["yes", "partial", "no"]);
 // (2026-12-01): C8.5's learned rules, C8.6's router and C8.9's assets each
 // name an `Open:` clause (a gate with a person on real reviews, the paid
 // bench, a real app's icon set, the CLI) that no commit of the merged branch
-// does, so the three stay open.
-const OPEN_CEILING = 40;
+// does, so the three stay open. 36 since the audit of 2026-12-03 found six
+// rows of palier P0 to P5 still `todo` for lots that had shipped (C0.1, C0.2,
+// C2.2, C2.4, C2.5, C5.1): four closed, two moved to `partial` with what is
+// open, the matrix has 60 rows and 36 open.
+const OPEN_CEILING = 36;
 
 type Row = { what: string; competitors: string[]; status: string; where: string };
 

@@ -553,6 +553,37 @@ async fn p6_an_unknown_cause_is_handed_again_later_each_time() {
     .await;
 }
 
+/// The audit of pass 6 (X9, adopted): only a cause the app does not know waits longer at each try. A
+/// cause it knows and that passes (a lock another run holds) is handed again after the plain minute,
+/// every time: doubling it too would leave the person's turn waiting an hour for a lock freed in one.
+#[tokio::test]
+async fn p6_a_known_passing_cause_keeps_the_plain_minute() {
+    use std::time::{Duration, Instant};
+    quiet(async {
+        let pool = pool().await;
+        let fx = Script::default();
+        mandate_with_cards(&pool, "p6k", &["red_green"]).await;
+        started(&pool, "p6k", "/p6k").await;
+        for _ in 0..4 {
+            // The wake is taken when it falls due, before the turn is handed again.
+            super::surface::WAKES.forget("p6k");
+            drive::drive(&pool, &fx, "p6k").await;
+            refuse_once(&pool, &fx, LOCKED).await;
+            let wake = super::surface::WAKES
+                .when("p6k")
+                .expect("a lock held leaves a wake");
+            assert!(
+                wake <= Instant::now() + Duration::from_secs(61),
+                "a lock held waits the plain minute, never longer"
+            );
+        }
+        // A wait, never given up on.
+        let status = ledger::load(&pool, "p6k").await.unwrap().row.status;
+        assert_eq!(status, Status::Running);
+    })
+    .await;
+}
+
 /// Each cause counts under its own key: a lock that cannot be taken is not a lock that is held, and the
 /// runtime that is absent is not the one that does not answer.
 #[test]

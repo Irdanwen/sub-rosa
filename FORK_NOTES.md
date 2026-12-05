@@ -7658,3 +7658,17 @@ Fichiers amont ou partagés touchés (à relire à un re-merge) :
 - `src-tauri/src/code/team/commands.rs` : `parallel` au départ, l'action `serialize` ;
 - `src/lib/code/team-digest.ts` et les locales : le mot `escaped` et les phrases du lot.
 - Aucune commande de plus dans `lib.rs`.
+
+## Fichiers amont et lots du plan Code que les sections ci-dessus ne nomment pas (audit de la documentation, 2026-12-03)
+
+Relevé fait en comparant `git diff --name-only` entre `main` et la tête de la fusion aux fichiers qui existent aussi chez June amont.
+
+| Fichier amont | Ce que le plan Code y a changé | À la re-fusion |
+|---|---|---|
+| `docs/adr/0006-embed-hermes-sandboxed-runtime.md` | Addendum du 2026-10-25 : la prison n'écrit plus tout son home (ADR-0140). | Réappliquer l'addendum. |
+| `src/test/app-meeting-start.test.tsx`, `src/test/app-notes-reliability.test.tsx`, `src/test/app-shortcut.test.tsx` | Deux mocks de plus dans le module `tauri` factice : `hermesQuarantineNotice` et `dismissHermesQuarantineNotice` (ADR-0140). | Réappliquer les deux lignes. |
+| `src/test/mcp-oauth.test.tsx` | Le champ `authUrlUnverified` et son test (déjà décrit pour `use-mcp-oauth.ts`). | Réappliquer. |
+| `src/test/agent-chat-runtime.test.ts` | Un test : pas de « toujours » sur un check dont la recette Make n'a pas convenu (lot C1.5). | Réappliquer. |
+
+- **Lot C8.6 (le routeur et l'oracle, ADR-0149)** : le code vit dans `src-tauri/src/code/router/` (fichiers neufs). Le seul fichier amont qu'il touche est `src-tauri/src/db/migrations.rs` (la migration 094, un compteur sur `code_runs`). Rien d'autre à réappliquer.
+- **Lot C7.6 (la surface de l'équipe, ADR-0132, addendum du 2026-11-30)** : fichiers neufs sous `src/components/code/team/`, `src/lib/code/` et `src-tauri/src/code/team/`. Fichiers amont touchés : `src-tauri/src/lib.rs` (les commandes `code_team_*`, dans la liste de bureau seulement), `src/main.tsx` (l'import de `./styles/code-team.css`) et `src-tauri/src/db/migrations.rs` (la migration 096).

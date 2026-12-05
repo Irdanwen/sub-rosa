@@ -50,6 +50,8 @@
 
 mod armed;
 mod auto_routes;
+mod bodies;
+use bodies::{Asker, Begin, End, TurnEnd};
 mod forks;
 mod http;
 mod process;
@@ -1026,69 +1028,6 @@ async fn handle(
     }
     let (status, body) = route(&request, token).await;
     http::write_json(&mut stream, status, &body).await
-}
-
-#[derive(Deserialize)]
-struct Begin {
-    session_id: String,
-    #[serde(default)]
-    lineage: Vec<String>,
-    tool_call_id: String,
-    tool_name: String,
-    #[serde(default)]
-    args_digest: Option<String>,
-    #[serde(default)]
-    paths: Vec<String>,
-    #[serde(default)]
-    strategy: Option<String>,
-    #[serde(default)]
-    runtime_pid: Option<u32>,
-    /// For a `structural_rewrite_apply` call, the id of the preview it
-    /// applies: its step is opened for that rewrite only.
-    #[serde(default)]
-    rewrite_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct TurnEnd {
-    session_id: String,
-    #[serde(default)]
-    lineage: Vec<String>,
-    /// The turn's user message and its final reply, bounded by the plugin:
-    /// read only when a phone instruction holds the run (lot C6.3), as the
-    /// intent it states. Never kept otherwise.
-    #[serde(default)]
-    user_message: Option<String>,
-    #[serde(default)]
-    reply: Option<String>,
-}
-
-/// Who a guard's question comes from (every `/guard/*` body names it).
-#[derive(Deserialize)]
-struct Asker {
-    session_id: String,
-    #[serde(default)]
-    lineage: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct Background {
-    #[serde(default)]
-    process_id: Option<String>,
-    #[serde(default)]
-    pid: Option<u32>,
-}
-
-#[derive(Deserialize)]
-struct End {
-    session_id: String,
-    #[serde(default)]
-    lineage: Vec<String>,
-    tool_call_id: String,
-    #[serde(default)]
-    tool_name: Option<String>,
-    #[serde(default)]
-    background: Option<Background>,
 }
 
 pub(crate) fn lineage_of(session_id: &str, lineage: &[String]) -> Vec<String> {

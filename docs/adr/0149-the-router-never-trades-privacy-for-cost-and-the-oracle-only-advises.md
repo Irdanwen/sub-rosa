@@ -341,3 +341,7 @@ key) found these two, three Studio ids in the known list, and six test cases.
   clear error, never a silent switch to another model.
 - **The guard is `scripts/served_models_check.py`** (network, no key;
   `--offline` checks the frozen list against the code). It is not a CI test.
+
+## Addendum 2026-12-03: migration 094 is used
+
+The header above says "No migration: number 094 stays unused". That sentence is wrong: the oracle's limit of twelve questions is counted in `code_runs.oracle_questions`, added by `094_code_oracle_questions.sql`, and `run_migrations` replays it. Number 094 is therefore used, as `docs/index.md` now says. The decision itself is unchanged.

@@ -689,9 +689,10 @@ that reports success.
 _Avoid_: retry, iteration, loop.
 
 **Team** (équipe):
-A mode of a code run where a **lead**, a **builder** and checks share a
-mandate the council issued (lots C7.1 to C7.7). Solo is the default; the team
-is proposed, never imposed. The app orchestrates: who acts next, how many
+A mode of a code run where a **pilot**, a **builder** and checks share a
+mandate the council issued (lots C7.1 to C7.7). A run with no team is the
+default (a chat in Code mode as it always was; the app has no word "Solo" for
+it); the team is proposed, never imposed. The app orchestrates: who acts next, how many
 retakes, when it stops are rows, never a model's choice. A team's **turn**
 is one run of the app's own code runtime made in the app's process, never the
 `subrosa-code` program, on the role's own model and with the role bound to its
@@ -708,8 +709,9 @@ tool). A session the app did not give a role gets the strictest, never the
 widest. Distinct from a seat's role, which says what a council seat argues.
 _Avoid_: persona, profile (a profile is a delegated child's), permission.
 
-**Lead** (pilote):
-The person's only interlocutor in a team. It reads, asks at most three
+**Pilot** (pilote, the team's **lead** role):
+The person's only interlocutor in a team. The app's own copy says "pilot", so
+this is the word in prose too; "lead" names only the role in `roles.json`. It reads, asks at most three
 questions, writes the plan and splits the mandate into **task cards**; it
 changes nothing in the project, and decides after two retakes.
 _Avoid_: orchestrator, manager, planner agent.
@@ -832,8 +834,9 @@ card's budget.
 _Avoid_: ticket, issue, subtask.
 
 **Team loop** (boucle de l'équipe):
-What the app runs over a mandate's cards, in seven phases (interview, mandate,
-checks, code, control, decision, finish), each a **line** of a ledger
+What the app runs over a mandate's cards, in seven **loop phases** (interview,
+mandate, checks, code, control, decision, finish; not a run's **phase**, which
+says whether it is working, waiting, idle or ended), each a **line** of a ledger
 (migration 095). Which step comes next is the app's, read from the lines; no
 model chooses.
 _Avoid_: agents talking, swarm, orchestration by the lead.
@@ -2012,7 +2015,8 @@ _Avoid:_ "job", "task" (the tasks are the run's todo list).
 
 **Run mirror** — what the other devices of the account see of a run: its
 status, its **phase**, its title, its project (the folder's last name, never
-its path), engine, mode, model, budget, cost and the **step digest**, one
+its path), engine, mode, model, budget, cost, the **step digest** and, for a run a team works, a bounded digest of
+its queue (migration 096), one
 `code_run_mirrors` row written only by the device that runs the run and
 synchronised sealed like every row (lot C6.1, ADR-0130). On the phone it is
 history: nothing runs, resumes or is approved because one arrived.
@@ -2208,9 +2212,10 @@ its tab. Its run keeps a CLI run's provenance journal: an approval relayed
 to the editor is journaled as the person's answer (or the deadline's).
 _Avoid:_ "ACP engine" for the session (the engine is Hermes), "IDE mode".
 
-**Attempt** — one execution of the same run in a worktree of its own, with
-another model or engine (lot C5.3), so several can be compared and one
-kept. Each has its own timeline.
+**Attempt** — planned, not shipped (lot C5.3 is still `todo` in the parity
+matrix): one execution of the same run in a worktree of its own, with
+another model or engine, so several can be compared and one kept. Each has
+its own timeline. Not a **team tree**, which is one card's worktree.
 _Avoid:_ "branch" (git's branch), "try".
 
 **Tool row** — one tool call of a run in the chat, drawn from its code
@@ -2514,6 +2519,8 @@ for a step of a run (`explore`, `plan`, `debug`, `edit`, `verdict`) from
 written rules and the live catalog; privacy is its **floor** (never below the
 run's own model, a TEE for a secret) and cost never buys it down. A model
 passed over is named with its cause; none remains, a refusal says so. The
+router is an experiment: its rules stay `measured: false` and no live session
+applies it (the gate was not passed, ADR-0149). The
 **oracle** is the `ask_oracle` tool: advice from a stronger model, its
 ceiling held on the run's budget before the call, its answer untrusted text
 (`agent`) that approves and grants nothing.

@@ -753,7 +753,6 @@ The audit gave 8,6 for one medium defect and its test holes. What was decided:
    it counts on, so a test reads a ledger of its own and no other test adds to
    it meanwhile (D3d was killed only at one thread).
 
-
 ## Addendum 2026-12-04: the audit of pass 4, answered (C7.6 pass 5)
 
 The audit gave 9,3 with six low defects (B1 to B6) and no medium or high one.

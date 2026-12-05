@@ -1512,10 +1512,8 @@ pub fn run() {
             open_url::remember_app(app.handle());
             // Apple Watch questions (ADR-0095): activate now so a background launch gets them.
             watch_relay::setup(app.handle());
-            // Carpe Diem fork: load settings, then start the june-api sidecar
-            // pointed at Carpe Diem (or mark "unconfigured" for onboarding).
-            // On desktop the sidecar is a child process; on mobile it runs
-            // in-process (subprocess spawning is forbidden on iOS).
+            // Carpe Diem fork: load settings, then start the june-api sidecar on Carpe Diem
+            // (or mark "unconfigured"): a child process on desktop, in-process on mobile.
             carpe_diem::settings::setup(app);
             account::setup(app.handle());
             carpe_diem::sidecar::setup(app);

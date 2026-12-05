@@ -3291,7 +3291,7 @@ shim that took the terminal's `bash` for the real one; the test runs it
 without `-l` now, and the mutant fails it. The other 86 mutants guard code
 and tests this pass did not touch: the previous campaign holds for them.
 
-## Addendum 2026-11-12 (evening): no trap of the start-up files runs in the folder
+## Addendum 2026-11-12: no trap of the start-up files runs in the folder (evening)
 
 An eighth independent audit (9.5/10) found L1 closed, measured in the
 foreground and the background, and one narrow defect left (D8): bash puts a
@@ -3585,7 +3585,7 @@ every listed command stayed the shell's own. The test now sets the traps
 first and adds a profile that hides bash from the guard; both mutants fail
 it on the next head.
 
-## Addendum 2026-11-13 (evening): a second shell instead of a check
+## Addendum 2026-11-13: a second shell instead of a check (evening)
 
 A tenth independent audit (9.5/10) found D9a closed and D9b half closed
 (D10): the return's check that the shell's own commands were its own was

@@ -72,7 +72,7 @@ recognised at a glance.
   without a chat has no row (it has nothing to open).
 - No real hardware check, and no check of the Windows and Linux chord.
 
-## Rejected
+## Alternatives rejected
 
 - A space stored on the chat, or in the synchronised settings: it would make a
   view into data.
@@ -134,7 +134,7 @@ is marked).
   its own, but its calls are the run's and spend against the run's guard by
   lineage. The phone supervises runs, never forks. No real hardware check.
 
-## Addendum 2026-12-02 (third pass): what an independent audit found, and what changed
+## Addendum 2026-12-02: third pass, what an independent audit found, and what changed
 
 An audit of the second pass (8.6 of 10, four medium defects) is answered here.
 None of it changes the decision: the two spaces are a view, and the mode is
@@ -168,7 +168,7 @@ told by what does not move.
 What stays open: nothing here was seen on a real screen or a real iPhone, and a
 fork has still never been played with a real Hermes runtime.
 
-## Addendum 2026-12-02 (fourth pass): stopping from a fork is said first, and the wiring is held by types
+## Addendum 2026-12-02: fourth pass, stopping from a fork is said first, and the wiring is held by types
 
 A second independent audit (9.2) found two medium defects and a handful of low
 ones. None of it changes the decision.
@@ -223,7 +223,7 @@ ones. None of it changes the decision.
 
 What stays open: nothing here was seen on a real screen or a real iPhone.
 
-## Addendum 2026-12-03 (final pass): the Alt Shift risk is written, the glue is run, and the tests say how they kill
+## Addendum 2026-12-03: final pass, the Alt Shift risk is written, the glue is run, and the tests say how they kill
 
 The last independent audit closed the lot at 9.5 with four low defects. None of
 it changes the decision.
@@ -316,3 +316,15 @@ report is `_pilot/x2/rapport-fin.md`.
 What stays open: the chord on a real PC with two layouts, and on Linux with
 `grp:alt_shift_toggle`; nothing here was seen on a real screen or a real
 iPhone.
+
+## Addendum 2026-12-05: the team's place is wired
+
+With the P7 stack merged (lots C7.5 to C7.7), `CODE_SPACE_TEAM` in
+`code-space-team.tsx` is `TeamSpaceEntry`: the team's place in the Code space
+says what this window's team turns are doing now, read from the window's own
+turn state (`useTeamTurnState`), and draws nothing while no turn is asked of
+the window, so point 2's "no placeholder content" still holds. The place does
+not list the teams nor open one: a team is started, followed and stopped from
+its chat's dock (the Team tab), which needs the chat's session to find its
+mandate, and the sidebar has none. Listing a folder's teams would need a
+command that reads every mandate's loop; it was left out of the merge.

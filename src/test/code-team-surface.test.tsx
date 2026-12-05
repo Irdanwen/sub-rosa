@@ -14,6 +14,7 @@ import {
 import { TeamPhone } from "../components/mobile/screens/code/TeamPhone";
 import TeamPanel from "../components/code/team/TeamPanel";
 import { TeamSurface } from "../components/code/team/TeamSurface";
+import { CodeSpaceTeam } from "../components/sidebar/code-space-team";
 import { applyLocale } from "../lib/i18n";
 import {
   outcomeLabel,
@@ -599,6 +600,47 @@ describe("on the phone", () => {
     render(<TeamPhone team={{ status: "running" }} />);
     expect(screen.getByText(/cannot be read on the phone/)).toBeInTheDocument();
     expect(screen.queryByText("Tasks")).toBeNull();
+  });
+});
+
+describe("the team's place in the Code space", () => {
+  it("draws nothing while no turn is asked, then says the team works while one is made", async () => {
+    lab = installLabBridge(teamHandlers(state));
+    const view = render(<CodeSpaceTeam />);
+    expect(view.container).toBeEmptyDOMElement();
+    let finish: () => void = () => {};
+    registerTeamTurnExecutor(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              reply: "Done.",
+              session: "s-9",
+              costUsd: 0,
+              inputTokens: 1,
+              outputTokens: 1,
+            });
+        }),
+    );
+    const { startTeamTurns } = await import("../lib/code/team-turns");
+    await startTeamTurns();
+    await act(async () => lab.emit(TEAM_EVENT, labTurn()));
+    expect(await screen.findByText("The team is working.")).toBeInTheDocument();
+    await act(async () => finish());
+    await waitFor(() => expect(view.container).toBeEmptyDOMElement());
+  });
+
+  it("says the team waits when this window cannot make its turns", async () => {
+    lab = installLabBridge(teamHandlers(state));
+    render(<CodeSpaceTeam />);
+    const { startTeamTurns } = await import("../lib/code/team-turns");
+    await startTeamTurns();
+    await act(async () => lab.emit(TEAM_EVENT, labTurn()));
+    expect(
+      await screen.findByText(
+        "This window cannot make the team's turns, so the team waits. Nothing was billed for them.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 
