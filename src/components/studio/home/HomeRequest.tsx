@@ -390,7 +390,11 @@ export function HomeRequest({
                 <button
                   type="button"
                   className="studio-home-landed-action"
-                  onClick={() => onOpen({ place: "projects", section: "films" })}
+                  onClick={() => {
+                    // This project, by its id: not whichever was opened last.
+                    if (landed.project)
+                      onOpen({ place: "project", projectId: landed.project.id, mode: "image" });
+                  }}
                 >
                   {t("Open the project")}
                 </button>

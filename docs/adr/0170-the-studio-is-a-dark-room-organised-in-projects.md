@@ -168,3 +168,41 @@ Decision 5, as built by B3a:
   home or the image desk was left mid-render. That was not this gap: a
   synchronous render writes no row, and its count lived in the surface's
   state. It now lives beside the job rows for as long as the request does.
+
+## Addendum 2026-12-05: the creation space is a place, and the desks are its panel
+
+B3 gives decision 4 its first space. What it settled:
+
+- **A place of its own.** A project's creation space is the place
+  `{ place: "project", projectId?, mode }`, saved as `project:<mode>[:<id>]`
+  and read back by the same resolver as every other place. It sits under
+  Projects in the bar. An id the resolver would not trust is not written;
+  a saved one it cannot read opens the home.
+- **The desks are the panel, not a copy of them.** `CreationContext` tells
+  the Image, Video and Audio desks they are drawn as the creation panel: the
+  same components and hooks lay out as a 320 px column, the prompt carries
+  the wand, the settings are always shown under it, and Generate is portaled
+  to the panel's foot, full width, with its price and a line saying what is
+  missing. Outside the context a desk is what it was. A second set of
+  creation components was rejected: it would drift from the desks at every
+  fix.
+- **Where a render goes.** In the space, a synchronous render is filed into
+  the project as soon as it is saved; a queued one names the project to
+  `media_job_start`, so it lands there natively. "Untitled project" is made
+  by the first render that needs it, once, and never by opening the space:
+  an empty space left behind leaves nothing. A project archived or gone
+  reopens the space as an untitled one.
+- **The media is the gallery, scoped.** The centre is `StudioGalleryDesktop`
+  narrowed to the files whose `project_ids` hold the project (nothing, for a
+  project not made yet). "Imported" is a file with neither a model nor an
+  origin; "4K" is a measured long side of 3,840 pixels or more, and an
+  unmeasured file is not 4K. Folders read "Collection" everywhere.
+- **The project opens by its id.** Timeline, the film sections and the
+  home's "Open the project" name the project and the section; nothing goes
+  through the last project opened any more.
+- **The send stays gold, and so does a switch that is on.** A white Generate
+  was weighed and refused: on a dark room the brightest thing should be the
+  picture, and the gold is already the room's one accent.
+- The proof by real renders (an image and a short clip landing in their
+  project) needs the app itself, which this lot does not drive; it is left to
+  a real session.

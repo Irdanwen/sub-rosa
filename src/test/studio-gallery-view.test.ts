@@ -86,3 +86,42 @@ describe("the gallery views", () => {
     expect(filedOutOfView(ITEMS, hiddenAndFiled, "video")).toBe(false);
   });
 });
+
+describe("a project's media (ADR-0170)", () => {
+  const imported = { ...item(4, "image", "holiday.jpg"), model: "", projectIds: ["film"] };
+  const big = { ...item(5, "image", "A harbour"), width: 4096, height: 2304, projectIds: ["film"] };
+  const small = { ...item(6, "image", "A dune"), width: 1024, height: 1024, projectIds: ["film"] };
+  const elsewhere = { ...item(7, "image", "A tower"), projectIds: ["other"] };
+  const fromWorkflow = {
+    ...item(8, "image", ""),
+    model: "",
+    origin: { surface: "workflow" as const, workflowId: "w" },
+    projectIds: ["film"],
+  };
+  const MEDIA = [imported, big, small, elsewhere, fromWorkflow];
+  const none = library([]);
+
+  it("shows only the project's own files, and nothing for a project not made yet", () => {
+    expect(visibleArtifacts(MEDIA, none, { view: "all", projectId: "film" })).toEqual([
+      imported,
+      big,
+      small,
+      fromWorkflow,
+    ]);
+    expect(visibleArtifacts(MEDIA, none, { view: "all", projectId: null })).toEqual([]);
+    // The gallery itself is not narrowed.
+    expect(visibleArtifacts(MEDIA, none, { view: "all" })).toHaveLength(5);
+  });
+
+  it("tells an import from a render: no model and no origin", () => {
+    expect(visibleArtifacts(MEDIA, none, { view: "imported", projectId: "film" })).toEqual([
+      imported,
+    ]);
+  });
+
+  it("counts 4K by the measured long side, and an unmeasured file as not 4K", () => {
+    expect(visibleArtifacts(MEDIA, none, { view: "4k", projectId: "film" })).toEqual([big]);
+    const tall = { ...small, width: 2160, height: 3840 };
+    expect(visibleArtifacts([tall], none, { view: "4k", projectId: "film" })).toEqual([tall]);
+  });
+});

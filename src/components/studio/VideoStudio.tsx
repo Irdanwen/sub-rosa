@@ -35,6 +35,10 @@ import { StageScene } from "./stage/Scene";
 import { videoDirectionFilters, videoFamilyEntry } from "../../lib/studio/video-family-entries";
 import { formatSeconds, PillGroup, SliderField, StudioField } from "./controls";
 import { useVideoCreation } from "./create/useVideoCreation";
+import { useRef } from "react";
+import { useCreationPlace } from "../../lib/studio/creation-place";
+import { videoWorkflowOptions, type WorkflowStep } from "./create/video-workflow";
+import { WorkflowMenu } from "./create/WorkflowMenu";
 
 function formatResolution(option: string) {
   return option.toUpperCase();
@@ -154,49 +158,81 @@ export function VideoStudio({
     sceneResult,
   } = useVideoCreation({ catalog });
 
+  // In a project's creation space, the ways to make a clip sit in one
+  // Workflow menu; each one opens the field it needs.
+  const creation = useCreationPlace();
+  const alsoField = useRef<HTMLDivElement>(null);
+  const newestClip = videoArtifacts.reduce<(typeof videoArtifacts)[number] | undefined>(
+    (newest, entry) => (!newest || entry.createdAt > newest.createdAt ? entry : newest),
+    undefined,
+  );
+  const workflowOptions = videoWorkflowOptions({
+    family,
+    familiesOffered: familiesForSurface.length,
+    editsClips: availableSurfaces.includes("video"),
+    hasClip: Boolean(newestClip),
+  });
+  const chooseWorkflow = (step: WorkflowStep) => {
+    if (step === "edit") {
+      setSurface("video");
+      setFamilyKey("");
+      return;
+    }
+    setSurface("shot");
+    if (step === "reference") setPicking("reference");
+    else if (step === "keyframe") setPicking("opening");
+    else if (step === "extend" && newestClip) void continueFrom(newestClip);
+    else if (step === "takes") {
+      alsoField.current?.scrollIntoView({ block: "nearest" });
+      alsoField.current?.querySelector<HTMLElement>("button, input, select")?.focus();
+    }
+  };
+
   const inspector = (
     <>
       {familiesForSurface.length > 1 ? (
-        <StudioField
-          label={t("Also render with")}
-          hint={
-            alsoFamilies.length > 0
-              ? t("{count} renders", { count: alsoFamilies.length + 1 })
-              : t("Optional")
-          }
-        >
-          <div className="studio-upload">
-            {alsoFamilies.length > 0 ? (
-              <div className="studio-compare-chips">
-                {alsoFamilies.map((entry) => (
-                  <button
-                    key={entry.key}
-                    type="button"
-                    className="studio-compare-chip"
-                    aria-label={t("Stop rendering with {model}", { model: entry.name })}
-                    onClick={() =>
-                      setAlsoKeys((current) => current.filter((key) => key !== entry.key))
-                    }
-                  >
-                    <span>{entry.name}</span>
-                    <span aria-hidden>x</span>
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <MediaModelPicker
-              value={null}
-              placeholder={t("Add a model")}
-              ariaLabel={t("Add a model to render with")}
-              onChange={(key) =>
-                setAlsoKeys((current) => (current.includes(key) ? current : [...current, key]))
-              }
-              options={familiesForSurface
-                .filter((entry) => entry.key !== family?.key && !alsoKeys.includes(entry.key))
-                .map(videoFamilyOption)}
-            />
-          </div>
-        </StudioField>
+        <div ref={alsoField} className="studio-create-field">
+          <StudioField
+            label={t("Also render with")}
+            hint={
+              alsoFamilies.length > 0
+                ? t("{count} renders", { count: alsoFamilies.length + 1 })
+                : t("Optional")
+            }
+          >
+            <div className="studio-upload">
+              {alsoFamilies.length > 0 ? (
+                <div className="studio-compare-chips">
+                  {alsoFamilies.map((entry) => (
+                    <button
+                      key={entry.key}
+                      type="button"
+                      className="studio-compare-chip"
+                      aria-label={t("Stop rendering with {model}", { model: entry.name })}
+                      onClick={() =>
+                        setAlsoKeys((current) => current.filter((key) => key !== entry.key))
+                      }
+                    >
+                      <span>{entry.name}</span>
+                      <span aria-hidden>x</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <MediaModelPicker
+                value={null}
+                placeholder={t("Add a model")}
+                ariaLabel={t("Add a model to render with")}
+                onChange={(key) =>
+                  setAlsoKeys((current) => (current.includes(key) ? current : [...current, key]))
+                }
+                options={familiesForSurface
+                  .filter((entry) => entry.key !== family?.key && !alsoKeys.includes(entry.key))
+                  .map(videoFamilyOption)}
+              />
+            </div>
+          </StudioField>
+        </div>
       ) : null}
       {effectiveSurface === "shot" ? (
         <>
@@ -839,6 +875,7 @@ export function VideoStudio({
                 : t("Describe the scene and the motion")
         }
         ariaLabel={t("Prompt")}
+        rewrite={{ kind: "shotPrompt", modelId: model?.id, modelName: family?.name }}
         cost={quoteCredits}
         canSend={canSubmit}
         onSend={start}
@@ -986,19 +1023,26 @@ export function VideoStudio({
     <>
       <StudioDesk
         tools={
-          availableSurfaces.length > 1 ? (
-            <DeskTools
-              value={effectiveSurface}
-              onChange={(value) => {
-                setSurface(value);
-                setFamilyKey("");
-              }}
-              label={t("What to build")}
-              options={availableSurfaces.map((entry) => ({
-                value: entry,
-                label: entry === "shot" ? t("New shot") : t("From video"),
-              }))}
-            />
+          availableSurfaces.length > 1 || creation ? (
+            <>
+              {availableSurfaces.length > 1 ? (
+                <DeskTools
+                  value={effectiveSurface}
+                  onChange={(value) => {
+                    setSurface(value);
+                    setFamilyKey("");
+                  }}
+                  label={t("What to build")}
+                  options={availableSurfaces.map((entry) => ({
+                    value: entry,
+                    label: entry === "shot" ? t("New shot") : t("From video"),
+                  }))}
+                />
+              ) : null}
+              {creation ? (
+                <WorkflowMenu options={workflowOptions} onChoose={chooseWorkflow} />
+              ) : null}
+            </>
           ) : undefined
         }
         scene={

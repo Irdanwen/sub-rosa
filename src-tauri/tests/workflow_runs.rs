@@ -167,6 +167,7 @@ async fn media_jobs_carry_their_source() {
         parent_handoff_seconds: None,
         cost_credits: None,
         source: Some("workflow".to_string()),
+        project_id: None,
         created_at: String::new(),
         updated_at: String::new(),
     };
@@ -194,6 +195,35 @@ async fn media_jobs_carry_their_source() {
             .expect("get accepted")
             .expect("exists")
             .submission_confirmed
+    );
+    // The project a render files into reads back on the row (migration 111).
+    assert_eq!(
+        repos
+            .get_media_job("q-1")
+            .await
+            .expect("get")
+            .expect("exists")
+            .project_id,
+        None
+    );
+    sqlx::query::query("UPDATE media_jobs SET project_id = ? WHERE id = ?")
+        .bind("film-one")
+        .bind("q-1")
+        .execute(&repos.pool)
+        .await
+        .expect("name the project");
+    assert_eq!(
+        repos.list_media_jobs().await.expect("list")[0]
+            .project_id
+            .as_deref(),
+        Some("film-one")
+    );
+    assert_eq!(
+        repos.active_media_jobs().await.expect("active")[0]
+            .0
+            .project_id
+            .as_deref(),
+        Some("film-one")
     );
     // Rows from before the column existed read back as None.
     let listed = repos.list_media_jobs().await.expect("list");

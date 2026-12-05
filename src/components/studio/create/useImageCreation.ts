@@ -16,7 +16,12 @@ import {
 import { MediaError, mediaGet, mediaRaw } from "../../../lib/studio/client";
 import { removeBackground } from "../../../lib/studio/edit-image";
 import { enhanceImagePrompt } from "../../../lib/studio/enhance-prompt";
-import { compareBodies, generateImages } from "../../../lib/studio/generate-image";
+import { useCreationPlace } from "../../../lib/studio/creation-place";
+import {
+  compareBodies,
+  generateImages,
+  queueIntoProject,
+} from "../../../lib/studio/generate-image";
 import { beginRenders } from "../../../lib/studio/media-jobs-live";
 import { takeImagePrompt } from "../../../lib/studio/prompt-handoff";
 import { estimateRenderMs, rememberRenderMs, renderEtaKey } from "../../../lib/studio/render-eta";
@@ -148,18 +153,26 @@ export function useImageCreation({
     setReveal(true);
   }, []);
 
+  // Drawn in a project's creation space, what is made here is filed there;
+  // a picture that goes through the queue names the project to its row.
+  const creation = useCreationPlace();
+  const queue = useMemo(
+    () => (creation ? queueIntoProject(creation.project) : undefined),
+    [creation],
+  );
   const registerResults = useCallback(
     async (images: string[], usedModel: string, usedPrompt: string, extension = "png") => {
       for (const base64 of images) {
-        await saveArtifactFromBase64(base64, extension, {
+        const saved = await saveArtifactFromBase64(base64, extension, {
           kind: "image",
           model: usedModel,
           prompt: usedPrompt,
         });
+        await creation?.file(saved.id);
       }
       setGalleryEpoch((epoch) => epoch + 1);
     },
-    [],
+    [creation],
   );
 
   const generate = useCallback(async () => {
@@ -168,7 +181,7 @@ export function useImageCreation({
     setError(undefined);
     // A synchronous image writes no job row: the header counts it from here,
     // for as long as the request lives, even once the desk is left.
-    const release = beginRenders(comparing ? compareModels.length + 1 : variants);
+    const release = beginRenders(comparing ? compareModels.length + 1 : variants, creation?.key);
     const timer = beginWait(renderEtaKey("image", model.id), `${model.id}${prompt}`);
     try {
       // Optional AI pass that expands the prompt before generation. Best
@@ -186,7 +199,7 @@ export function useImageCreation({
         });
         const settled = await Promise.allSettled(
           runs.map(async ({ model: target, body }) => {
-            const images = await generateImages(target.id, body);
+            const images = await generateImages(target.id, body, undefined, queue);
             if (images.length === 0) {
               throw new MediaError("The backend returned no image.", { status: 200 });
             }
@@ -233,7 +246,7 @@ export function useImageCreation({
       if (maxSteps > 0 && steps > 0) body.steps = steps;
       if (seed.trim() && Number.isFinite(Number(seed))) body.seed = Number(seed);
       if (stylePreset) body.style_preset = stylePreset;
-      const images = await generateImages(model.id, body);
+      const images = await generateImages(model.id, body, undefined, queue);
       if (images.length === 0) {
         throw new MediaError("The backend returned no image.", { status: 200 });
       }
@@ -270,13 +283,15 @@ export function useImageCreation({
     registerResults,
     beginWait,
     landResult,
+    queue,
+    creation,
   ]);
 
   const runUpscale = useCallback(async () => {
     if (!source || busy) return;
     setBusy(true);
     setError(undefined);
-    const release = beginRenders();
+    const release = beginRenders(1, creation?.key);
     const timer = beginWait(
       renderEtaKey("upscale", `x${upscaleScale}`),
       source.slice(-64),
@@ -305,13 +320,22 @@ export function useImageCreation({
       setBusy(false);
       release();
     }
-  }, [source, busy, upscaleScale, upscaleEnhance, registerResults, beginWait, landResult]);
+  }, [
+    source,
+    busy,
+    upscaleScale,
+    upscaleEnhance,
+    registerResults,
+    beginWait,
+    landResult,
+    creation,
+  ]);
 
   const runCutout = useCallback(async () => {
     if (!source || busy) return;
     setBusy(true);
     setError(undefined);
-    const release = beginRenders();
+    const release = beginRenders(1, creation?.key);
     const timer = beginWait(
       renderEtaKey("cutout", "background-remover"),
       source.slice(-64),
@@ -329,7 +353,7 @@ export function useImageCreation({
       setBusy(false);
       release();
     }
-  }, [source, busy, registerResults, beginWait, landResult]);
+  }, [source, busy, registerResults, beginWait, landResult, creation]);
 
   const onPickFile = useCallback((file: File | undefined) => {
     if (!file) return;

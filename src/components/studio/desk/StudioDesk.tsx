@@ -7,6 +7,7 @@
 import { IconSidebarSimpleRightWide } from "central-icons/IconSidebarSimpleRightWide";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { t } from "../../../lib/i18n";
+import { CreationSendSlot, useCreationPlace } from "../../../lib/studio/creation-place";
 import "./desk.css";
 
 const INSPECTOR_STORAGE_KEY = "subrosa:studio:inspector-open";
@@ -66,6 +67,10 @@ export function StudioDesk({
   inspector?: ReactNode;
 }) {
   const [inspectorOpen, toggleInspector] = useInspectorOpen();
+  const creation = useCreationPlace();
+  if (creation) {
+    return <CreationPanel tools={tools} dock={dock} notice={notice} inspector={inspector} />;
+  }
   const showInspector = Boolean(inspector) && inspectorOpen;
   return (
     <div className="studio-desk" data-inspector={showInspector ? "open" : "closed"}>
@@ -99,6 +104,45 @@ export function StudioDesk({
         </aside>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The same desk, drawn as a project's creation panel (ADR-0170): the prompt
+ * and its model, every setting under it in a grid that is always shown, and
+ * Generate at the foot, full width with its price. There is no scene: what a
+ * render makes appears in the project's media beside the panel, where it is
+ * looked at. The filmstrip goes for the same reason.
+ */
+function CreationPanel({
+  tools,
+  dock,
+  notice,
+  inspector,
+}: {
+  tools?: ReactNode;
+  dock: ReactNode;
+  notice?: ReactNode;
+  inspector?: ReactNode;
+}) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return (
+    <CreationSendSlot.Provider value={slot}>
+      <div className="studio-create-desk">
+        {tools ? <div className="studio-create-tools">{tools}</div> : null}
+        <div className="studio-create-prompt">{dock}</div>
+        {notice ? <div className="studio-create-notice">{notice}</div> : null}
+        {inspector ? (
+          <section
+            className="studio-create-settings studio-inspector-fields"
+            aria-label={t("Settings")}
+          >
+            {inspector}
+          </section>
+        ) : null}
+        <div className="studio-create-send" ref={setSlot} />
+      </div>
+    </CreationSendSlot.Provider>
   );
 }
 

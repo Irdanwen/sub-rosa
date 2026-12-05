@@ -1351,6 +1351,10 @@ pub struct MediaJobDto {
     /// their rows alone (the run is what files and dismisses them).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The Studio project the render files into when it lands (migration
+    /// 111, ADR-0170), so a project's space can show it while it renders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../lib/i18n";
 import { registerDownloadedArtifact, saveArtifactFromBase64 } from "../../../lib/studio/artifacts";
+import { useCreationPlace } from "../../../lib/studio/creation-place";
 import { useMediaJob } from "../../../lib/studio/async-job";
 import { estimateCostCredits, speechModels } from "../../../lib/studio/catalog";
 import { estimateRenderMs, renderEtaKey } from "../../../lib/studio/render-eta";
@@ -77,6 +78,8 @@ export function useSpeechCreation({ catalog }: { catalog: MediaCatalog }) {
   const rememberedIds = useMemo(() => rememberedVoiceIds(), []);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+  // In a project's creation space, a narration is filed there.
+  const creation = useCreationPlace();
 
   // The queue rail: Rust already wrote the file into the gallery directory.
   const job = useMediaJob("speech", (artifact, finished) => {
@@ -161,6 +164,7 @@ export function useSpeechCreation({ catalog }: { catalog: MediaCatalog }) {
         model: model.id,
         prompt: input,
       });
+      await creation?.file(saved.id);
       setGalleryEpoch((epoch) => epoch + 1);
       land(saved.path);
     } catch (err) {
@@ -182,6 +186,7 @@ export function useSpeechCreation({ catalog }: { catalog: MediaCatalog }) {
     effectiveSpeed,
     format,
     land,
+    creation,
   ]);
 
   const cancel = useCallback(() => abortRef.current?.abort(), []);

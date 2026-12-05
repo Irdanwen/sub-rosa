@@ -150,6 +150,7 @@ export function MusicStudio({
             maxLength={caps.promptLimit}
             placeholder={t("Genre, mood, tempo, instruments")}
             ariaLabel={t("Prompt")}
+            rewrite={{ kind: "musicPrompt", modelId: model?.id, modelName: model?.name }}
             cost={costCredits}
             canSend={canSubmit}
             busy={busy}

@@ -173,6 +173,7 @@ export function ImageStudio({
           maxLength={promptLimit}
           placeholder={t("Describe the image to generate")}
           ariaLabel={t("Prompt")}
+          rewrite={{ kind: "imagePrompt", modelId: model?.id, modelName: model?.name }}
           cost={totalCost}
           canSend={Boolean(model && prompt.trim())}
           busy={busy}

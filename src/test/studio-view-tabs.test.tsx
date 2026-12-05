@@ -47,7 +47,7 @@ vi.mock("../components/studio/WorkflowStudio", () => ({
 beforeEach(() => window.localStorage.clear());
 
 describe("the studio's tabs", () => {
-  it("opens on the home, with four places (ADR-0170), and reaches every desk from it", async () => {
+  it("opens on the home, with four places (ADR-0170), and a tile opens a project's creation space", async () => {
     render(<StudioView />);
     expect(screen.getByRole("heading", { name: "What are we making?" })).toBeInTheDocument();
     const places = screen.getByRole("group", { name: "Studio places" });
@@ -61,11 +61,13 @@ describe("the studio's tabs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Video" }));
     expect(screen.getByText("video tab")).toBeInTheDocument();
-    // The desks are one click from each other, under the home.
+    // With no project yet, an untitled one that its first render makes.
+    expect(screen.getByRole("heading", { name: "Untitled project" })).toBeInTheDocument();
+    // The kinds of media are one click from each other, in the panel.
     const desks = screen.getByRole("group", { name: "Kind of media" });
     fireEvent.click(within(desks).getByRole("button", { name: "Audio" }));
     expect(screen.getByText("audio tab")).toBeInTheDocument();
-    expect(window.localStorage.getItem("os-june:studio-tab")).toBe("audio");
+    expect(window.localStorage.getItem("os-june:studio-tab")).toBe("project:audio");
     fireEvent.click(within(places).getByRole("button", { name: "Home" }));
     expect(screen.getByRole("heading", { name: "What are we making?" })).toBeInTheDocument();
 
@@ -100,8 +102,10 @@ describe("the studio's tabs", () => {
     const tile = screen.getByRole("button", { name: "Video" });
     tile.focus();
     fireEvent.click(tile);
+    // A project's space is under Projects: the bar's mark of it takes the focus.
+    const places = screen.getByRole("group", { name: "Studio places" });
+    expect(document.activeElement).toBe(within(places).getByRole("button", { name: "Projects" }));
     const desks = screen.getByRole("group", { name: "Kind of media" });
-    expect(document.activeElement).toBe(within(desks).getByRole("button", { name: "Video" }));
     // Focus the person put on a control still standing is left there.
     const audio = within(desks).getByRole("button", { name: "Audio" });
     audio.focus();

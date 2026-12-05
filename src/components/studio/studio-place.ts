@@ -13,10 +13,23 @@ export type StudioDesk = "image" | "video" | "audio";
 
 export type ProjectSection = "films" | "bible" | "assemble";
 
+/** The kinds of media the creation panel makes, one tab each. */
+export type CreateMode = StudioDesk;
+
+/** A section of a film project, opened from a project's creation space. */
+export type FilmSection = "script" | "shots" | "bible" | "music" | "montage";
+
 export type StudioPlace =
   | { place: "home" }
   | { place: "desk"; desk: StudioDesk; tool?: ImageTool }
-  | { place: "projects"; section: ProjectSection }
+  | {
+      place: "projects";
+      section: ProjectSection;
+      open?: { projectId: string; section: FilmSection };
+    }
+  /** One project's creation space (ADR-0170). Without an id, an "Untitled
+   * project" that is made by its first render. */
+  | { place: "project"; projectId?: string; mode: CreateMode }
   | { place: "apps" }
   | { place: "gallery" };
 
@@ -24,8 +37,18 @@ export const STUDIO_HOME: StudioPlace = { place: "home" };
 
 /** The place of the bar a place belongs to: a desk is reached from the home. */
 export function locationOf(place: StudioPlace): StudioLocation {
-  return place.place === "desk" ? "home" : place.place;
+  if (place.place === "desk") return "home";
+  if (place.place === "project") return "projects";
+  return place.place;
 }
+
+/** What a project id may look like in a saved place: what `studio_project`
+ * accepts, and nothing that could read as another value. */
+function savedProjectId(id: string): string | undefined {
+  return /^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : undefined;
+}
+
+const CREATE_MODES: readonly CreateMode[] = ["image", "video", "audio"];
 
 /**
  * Where a saved value opens now. Every value the Studio has ever saved still
@@ -34,6 +57,14 @@ export function locationOf(place: StudioPlace): StudioLocation {
  * home. "workflows" stays the Apps' saved name: the shell writes it.
  */
 export function studioPlaceFor(saved: string | null): StudioPlace {
+  // "project:<mode>" or "project:<mode>:<id>": a project's creation space.
+  if (saved?.startsWith("project:")) {
+    const [, mode, id] = saved.split(":");
+    if (!CREATE_MODES.includes(mode as CreateMode)) return STUDIO_HOME;
+    const projectId = id ? savedProjectId(id) : undefined;
+    if (id && !projectId) return STUDIO_HOME;
+    return { place: "project", mode: mode as CreateMode, projectId };
+  }
   switch (saved) {
     case "home":
       return STUDIO_HOME;
@@ -83,5 +114,11 @@ export function savedNameOf(place: StudioPlace): string {
       return "workflows";
     case "gallery":
       return "gallery";
+    case "project":
+      // An id that could not be read back is not written: the space then
+      // reopens on an untitled project rather than on the home.
+      return place.projectId && savedProjectId(place.projectId)
+        ? `project:${place.mode}:${place.projectId}`
+        : `project:${place.mode}`;
   }
 }

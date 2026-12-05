@@ -3397,7 +3397,7 @@ impl Repositories {
         let rows = query(
             "SELECT id, kind, model, prompt, extension, status, error, error_status, artifact_path,
                     artifact_file_name, artifact_bytes, parent_artifact_id,
-                    parent_handoff_seconds, cost_credits, source, created_at, updated_at, retrieve_body != '{}' AS submission_confirmed
+                    parent_handoff_seconds, cost_credits, source, project_id, created_at, updated_at, retrieve_body != '{}' AS submission_confirmed
              FROM media_jobs ORDER BY created_at DESC",
         )
         .fetch_all(&self.pool)
@@ -3414,7 +3414,7 @@ impl Repositories {
         let rows = query(
             "SELECT id, kind, model, prompt, extension, status, error, error_status, artifact_path,
                     artifact_file_name, artifact_bytes, parent_artifact_id,
-                    parent_handoff_seconds, cost_credits, source, created_at, updated_at,
+                    parent_handoff_seconds, cost_credits, source, project_id, created_at, updated_at,
                     retrieve_path, retrieve_body, url_fields, retrieve_body != '{}' AS submission_confirmed
              FROM media_jobs WHERE status IN ('queued', 'processing')
              ORDER BY created_at ASC",
@@ -3490,7 +3490,7 @@ impl Repositories {
         let row = query(
             "SELECT id, kind, model, prompt, extension, status, error, error_status, artifact_path,
                     artifact_file_name, artifact_bytes, parent_artifact_id,
-                    parent_handoff_seconds, cost_credits, source, created_at, updated_at, retrieve_body != '{}' AS submission_confirmed
+                    parent_handoff_seconds, cost_credits, source, project_id, created_at, updated_at, retrieve_body != '{}' AS submission_confirmed
              FROM media_jobs WHERE id = ?",
         )
         .bind(id)
@@ -4147,6 +4147,7 @@ fn media_job_from_row(row: sqlx_sqlite::SqliteRow) -> MediaJobDto {
         parent_handoff_seconds: row.get("parent_handoff_seconds"),
         cost_credits: row.get("cost_credits"),
         source: row.get("source"),
+        project_id: row.get("project_id"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
     }

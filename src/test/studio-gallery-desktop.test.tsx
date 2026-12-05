@@ -82,7 +82,7 @@ describe("the desktop gallery", () => {
     expect(card("A tram")).toBeInTheDocument();
     await userEvent.clear(screen.getByRole("searchbox", { name: "Search the gallery" }));
 
-    await userEvent.click(screen.getByRole("button", { name: "Folders", pressed: false }));
+    await userEvent.click(screen.getByRole("button", { name: "Collections", pressed: false }));
     await userEvent.click(screen.getByRole("button", { name: /Storyboard/ }));
     expect(card("A tram")).toBeInTheDocument();
     expect(card("A lighthouse")).toBeNull();
@@ -102,8 +102,8 @@ describe("the desktop gallery", () => {
       }),
     );
 
-    await userEvent.click(within(lighthouse).getByRole("button", { name: "Add to a folder" }));
-    const dialog = await screen.findByRole("dialog", { name: "Add to a folder" });
+    await userEvent.click(within(lighthouse).getByRole("button", { name: "Add to a collection" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add to a collection" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Storyboard" }));
     await waitFor(() =>
       expect(tauri.invoke).toHaveBeenCalledWith("studio_library_mark", {
@@ -133,8 +133,8 @@ describe("the desktop gallery", () => {
     await userEvent.click(within(viewer).getByRole("button", { name: "Hide" }));
     // Hidden, it leaves the grid but not the viewer that opened it.
     expect(screen.getByRole("dialog", { name: /A lighthouse/ })).toBeInTheDocument();
-    await userEvent.click(within(viewer).getByRole("button", { name: "Add to a folder" }));
+    await userEvent.click(within(viewer).getByRole("button", { name: "Add to a collection" }));
     expect(screen.queryByRole("dialog", { name: /A lighthouse/ })).toBeNull();
-    expect(await screen.findByRole("dialog", { name: "Add to a folder" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Add to a collection" })).toBeInTheDocument();
   });
 });
