@@ -23,6 +23,7 @@ import {
   LAST_PROJECT_KEY,
   montageArtifacts,
   newProject,
+  projectDocumentFits,
   type StudioProject,
   saveProject,
 } from "../../../lib/studio/projects";
@@ -96,6 +97,7 @@ export function TimelineSpace({
     [onPlace],
   );
 
+  const making = useRef<Promise<TimelineStore> | undefined>(undefined);
   const adopt = useCallback((stored: StudioProject) => {
     // Nothing on the native side insists on a montage: a document written
     // without one opens on an empty cut rather than failing.
@@ -116,7 +118,14 @@ export function TimelineSpace({
   // untitled timeline in its place, as the creation space does.
   useEffect(() => {
     if (!projectId) {
-      if (store.current) return;
+      // An untitled timeline shows no project, unless it is the one its own
+      // first edit is making (the place names it next).
+      if (store.current && !making.current) {
+        store.current = undefined;
+        setProject(undefined);
+        setDraft(createEditorDocument());
+        setSession("untitled");
+      }
       setState("ready");
       return;
     }
@@ -148,7 +157,6 @@ export function TimelineSpace({
   }, [projectId, mode, go, adopt]);
 
   // An untitled timeline's project, made once by its first edit.
-  const making = useRef<Promise<TimelineStore> | undefined>(undefined);
   const ensure = useCallback(async (): Promise<TimelineStore> => {
     if (store.current) return store.current;
     making.current ??= (async () => {
@@ -173,9 +181,31 @@ export function TimelineSpace({
     if (mounted.current) setNotice(messageFromError(cause));
   }, []);
 
+  /** Go elsewhere once every write asked here has landed, so the next place
+   * reads the project as it is on screen. */
+  const leave = useCallback(
+    async (place: StudioPlace) => {
+      try {
+        await store.current?.flush();
+      } catch (cause) {
+        report(cause);
+        return;
+      }
+      go(place);
+    },
+    [go, report],
+  );
+
   const onChange = useCallback(
     (next: EditorDocument) => {
       if (exportingRef.current) return;
+      // The native store refuses a document over its limit (a heavy LUT):
+      // refused here, before it is shown as if it were kept.
+      const document = store.current?.current.document;
+      if (document && !projectDocumentFits({ ...document, timeline: next })) {
+        setNotice(t("This film is too large to save. Reduce its script or LUTs."));
+        return;
+      }
       if (store.current) {
         void store.current.setTimeline(next).catch(report);
         return;
@@ -223,6 +253,7 @@ export function TimelineSpace({
     if (!pendingCuts?.length || state !== "ready" || applying.current === pendingCuts) return;
     applying.current = pendingCuts;
     onPendingCutsApplied?.();
+    const handle = timeline.current;
     void (async () => {
       const takes = await Promise.all(
         pendingCuts.map(async (cut, index) => ({
@@ -232,6 +263,8 @@ export function TimelineSpace({
           outSeconds: cut.outSeconds,
         })),
       );
+      // Measured for this timeline: a project opened meanwhile is not it.
+      if (timeline.current !== handle) return;
       const readable = takes.filter((take) => take.seconds > 0);
       if (readable.length < takes.length)
         setNotice(t("A clip of the chain could not be read. The others are in the timeline."));
@@ -275,12 +308,14 @@ export function TimelineSpace({
         space="timeline"
         document={project?.document}
         made={Boolean(project)}
+        unmadeHint={t("The project is made by its first edit.")}
         onSpace={(next) => {
-          if (next === "create") onPlace({ place: "project", projectId: project?.id, mode });
+          if (next === "create")
+            void leave({ place: "project", projectId: project?.id ?? projectId, mode });
         }}
         onSection={(section) => {
           if (!project) return;
-          onPlace({
+          void leave({
             place: "projects",
             section: "films",
             open: { projectId: project.id, section },
@@ -294,7 +329,7 @@ export function TimelineSpace({
           {notice}
         </p>
       ) : null}
-      {state === "failed" ? null : (
+      {state !== "ready" ? null : (
         <ProjectTimeline
           // A project opened afresh starts a fresh history.
           key={session}

@@ -29,6 +29,7 @@ export function ProjectSpaceHeader({
   space,
   document,
   made,
+  unmadeHint,
   onSpace,
   onSection,
   children,
@@ -39,6 +40,8 @@ export function ProjectSpaceHeader({
   /** Whether the project exists yet: an untitled one is made by its first
    * render or its first edit, and has no film sections to open. */
   made: boolean;
+  /** What makes it, said where its film sections cannot open yet. */
+  unmadeHint?: string;
   onSpace: (space: ProjectSpace) => void;
   onSection: (section: FilmSection) => void;
   /** What else the space puts in its head (the timeline's saving state). */
@@ -66,7 +69,7 @@ export function ProjectSpaceHeader({
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={!made}
-        title={made ? undefined : t("The project is made by its first render.")}
+        title={made ? undefined : (unmadeHint ?? t("The project is made by its first render."))}
         onClick={() => setOpen((current) => !current)}
       >
         {t("Film sections")}

@@ -57,11 +57,13 @@ export function TimelineAddMenu({
   const score = document ? projectScore(document) : undefined;
   const hasCues = Boolean(score?.cues.some((cue) => cue.activeTakeId));
 
-  const work = async (step: () => Promise<void>) => {
+  const work = async (step: (live: () => boolean) => Promise<void>) => {
     setOpen(false);
     setWorking(true);
+    // What is measured for this editor is placed in it, or nowhere.
+    const handle = timeline.current;
     try {
-      await step();
+      await step(() => timeline.current === handle);
     } catch (cause) {
       onNotice(messageFromError(cause));
     } finally {
@@ -70,7 +72,7 @@ export function TimelineAddMenu({
   };
 
   const addTakes = () =>
-    work(async () => {
+    work(async (live) => {
       if (!document) return;
       const selected: TakeToPlace[] = [];
       for (const shot of document.shots) {
@@ -91,17 +93,18 @@ export function TimelineAddMenu({
           ...shotSound(shot, document, catalog),
         });
       }
-      timeline.current?.apply((doc) => appendTakes(doc, selected));
+      if (live()) timeline.current?.apply((doc) => appendTakes(doc, selected));
     });
 
   const placeMusic = () =>
-    work(async () => {
+    work(async (live) => {
       if (!document || !score) return;
       const seconds = new Map<string, number>();
       for (const cue of score.cues) {
         const take = artifacts.find((artifact) => artifact.id === cue.activeTakeId);
         if (take) seconds.set(take.id, await mediaSeconds(artifactSrc(take), "audio"));
       }
+      if (!live()) return;
       let outcome: ReturnType<typeof placeScore> | undefined;
       timeline.current?.apply((doc) => {
         outcome = placeScore(doc, document.shots, score, (id) => seconds.get(id));
@@ -121,7 +124,7 @@ export function TimelineAddMenu({
     });
 
   const openProduction = (run: WorkflowRunSummary) =>
-    work(async () => {
+    work(async (live) => {
       const cut = await productionCut(run.id);
       if (!cut)
         throw new Error(
@@ -141,6 +144,7 @@ export function TimelineAddMenu({
           seconds: await mediaSeconds(artifactSrc(artifact), kindOfSound(artifact)),
         });
       }
+      if (!live()) return;
       let outcome: ReturnType<typeof placeProduction> | undefined;
       const used = [...files.values()].map((file) => file.artifact);
       timeline.current?.apply((doc) => {

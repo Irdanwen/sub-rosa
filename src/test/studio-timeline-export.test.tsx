@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioArtifact } from "../lib/studio/types";
 
-const hoisted = vi.hoisted(() => ({ invoke: vi.fn() }));
+const hoisted = vi.hoisted(() => ({ invoke: vi.fn(), record: vi.fn(), save: vi.fn() }));
 
 vi.mock("../lib/studio/editor/compositor", () => ({
   EditorCompositor: class {
@@ -17,12 +17,13 @@ vi.mock("../lib/studio/editor/compositor", () => ({
     seek = vi.fn(async () => {});
     dispose = vi.fn();
   },
-  recordEditor: vi.fn(),
+  recordEditor: hoisted.record,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: hoisted.invoke }));
 vi.mock("../lib/studio/artifacts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/studio/artifacts")>()),
   artifactSrc: (artifact: { path: string }) => `asset://${artifact.path}`,
+  saveArtifactFromBase64: hoisted.save,
 }));
 
 import { ProjectTimeline } from "../components/studio/ProjectTimeline";
@@ -159,6 +160,31 @@ describe("exporting the montage for an editor", () => {
     renderTimeline();
     await exportBundle();
     expect(await screen.findByText("Export cancelled. Your montage is saved.")).toBeInTheDocument();
+  });
+
+  it("keeps the subtitles when the cut must be rendered first", async () => {
+    // A title cannot travel as an interchange edit: the film is rendered, and
+    // the lines' subtitles still go beside it.
+    hoisted.record.mockResolvedValue({ blob: new Blob(["x"]), extension: "webm", warnings: [] });
+    hoisted.save.mockResolvedValue({ ...file("render.webm", "video"), path: "/gallery/render.webm" });
+    const value = montage();
+    value.tracks.push({
+      id: "titles",
+      name: "Titles",
+      kind: "video",
+      locked: false,
+      muted: false,
+      hidden: false,
+    });
+    value.clips.push(
+      createEditorClip({ trackId: "titles", name: "Title", title: "Night", duration: 30 }),
+    );
+    renderTimeline(value);
+    await userEvent.click(screen.getByRole("button", { name: "Export" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Render and export bundle" }));
+    await waitFor(() => expect(bundleCall()).toBeDefined());
+    const payload = bundleCall() as { request: Record<string, unknown> };
+    expect(String(payload.request.subtitles)).toContain("Get in the car.");
   });
 
   it("offers no export until there is something in the cut", () => {

@@ -172,15 +172,16 @@ export function StudioView() {
   const openGallery = useCallback(() => go({ place: "gallery" }), [go]);
 
   // A shot chain on its way to the montage: the video hands over the cut
-  // list and the timeline appends it once, in the project it was made for,
-  // or the last one the person worked in.
+  // list and the timeline appends it once, in the project it was made in.
+  // From a desk, outside any project, it is a film of its own: an untitled
+  // project its arrival makes, never the last project opened.
   const [pendingCuts, setPendingCuts] = useState<ChainShot[] | undefined>(undefined);
   const assembleChain = useCallback(
     (cuts: ChainShot[], projectId?: string) => {
       setPendingCuts(cuts);
       go({
         place: "project",
-        projectId: projectId ?? readLastProject() ?? undefined,
+        projectId,
         mode: "video",
         space: "timeline",
       });

@@ -63,6 +63,7 @@ import {
   editorBundle,
   editorMediaPaths,
   interchangeProblems,
+  montageSubtitles,
 } from "../../lib/studio/editor/interchange";
 import { MONTAGE_ARTIFACT_MIME, placeMedia } from "../../lib/studio/editor/montage";
 import { montageJudge, reviewMontage } from "../../lib/studio/editor/review";
@@ -210,6 +211,15 @@ export const ProjectTimeline = forwardRef<TimelineHandle, Props>(function Projec
     return [...artifacts, ...brought.filter((artifact) => !ids.has(artifact.id))];
   }, [artifacts, brought]);
   const exportButton = useRef<HTMLButtonElement>(null);
+  // A file measured for this editor lands in it, or nowhere: an editor
+  // replaced by another project's while it measured adds nothing.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const canvas = useRef<HTMLCanvasElement>(null),
     renderer = useRef<EditorCompositor>(),
     abort = useRef<AbortController>();
@@ -367,6 +377,7 @@ export const ProjectTimeline = forwardRef<TimelineHandle, Props>(function Projec
     setBusy(true);
     try {
       const seconds = await Promise.all(list.map(mediaDuration));
+      if (!alive.current) return;
       // Measuring takes time: place on the cut as it is now, not as it was.
       const { value: base, commit: apply } = latest.current;
       let next = base;
@@ -486,6 +497,8 @@ export const ProjectTimeline = forwardRef<TimelineHandle, Props>(function Projec
             ],
             editorDocument: JSON.stringify(snapshot),
             additionalMedia: editorMediaPaths(snapshot, known),
+            // A rendered film keeps the lines' subtitles beside it.
+            ...montageSubtitles(snapshot, known),
           },
           format,
         );
@@ -814,7 +827,11 @@ export const ProjectTimeline = forwardRef<TimelineHandle, Props>(function Projec
         onSeek={setFrame}
         onError={setError}
       />
-      <div className="project-timeline-tools project-timeline-pane" role="toolbar" aria-label={t("Timeline tools")}>
+      <div
+        className="project-timeline-tools project-timeline-pane"
+        role="toolbar"
+        aria-label={t("Timeline tools")}
+      >
         <div className="project-timeline-group">
           <button
             type="button"

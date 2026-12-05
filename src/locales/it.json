@@ -5448,6 +5448,7 @@
   "The project changed while quoting. Review its settings and quote again.": "Il progetto è cambiato durante il preventivo. Controlla le sue impostazioni e richiedi un nuovo preventivo.",
   "The project could not be made: {reason}": "Non è stato possibile creare il progetto: {reason}",
   "The project could not be opened.": "Non è stato possibile aprire il progetto.",
+  "The project is made by its first edit.": "Il progetto nasce dalla prima modifica.",
   "The project is made by its first render.": "Il progetto nasce con il suo primo rendering.",
   "The provider behind this model has no balance left for this render. Your credits are not the cause: try again later, or pick another model.": "Il fornitore di questo modello non ha più saldo per questo rendering. Non dipende dai tuoi crediti: riprova più tardi o scegli un altro modello.",
   "The provider failed.": "Il fornitore ha avuto un errore.",

@@ -10,7 +10,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioPlace } from "../components/studio/studio-place";
 import { createEditorClip, createEditorDocument } from "../lib/studio/editor/document";
 import { MONTAGE_ARTIFACT_MIME } from "../lib/studio/editor/montage";
-import { newProject, type StudioProject } from "../lib/studio/projects";
+import { newProject, newShot, type StudioProject } from "../lib/studio/projects";
 import type { MediaCatalog, StudioArtifact } from "../lib/studio/types";
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => ({
   gallery: [] as unknown[],
   filed: [] as string[],
   invoke: vi.fn(),
+  record: vi.fn(),
+  saveRender: vi.fn(),
+  /** How long a file takes to report its length. */
+  mediaDelay: 0,
 }));
 
 vi.mock("../lib/studio/editor/compositor", () => ({
@@ -27,7 +31,7 @@ vi.mock("../lib/studio/editor/compositor", () => ({
     seek = vi.fn(async () => {});
     dispose = vi.fn();
   },
-  recordEditor: vi.fn(),
+  recordEditor: mocks.record,
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../lib/studio/projects", async (original) => ({
@@ -44,6 +48,8 @@ vi.mock("../lib/studio/artifacts", async (original) => ({
   ...(await original<typeof import("../lib/studio/artifacts")>()),
   artifactSrc: (artifact: { path: string }) => `asset://${artifact.path}`,
   listArtifacts: vi.fn(async () => structuredClone(mocks.gallery)),
+  saveArtifactFromBase64: mocks.saveRender,
+  exportArtifact: vi.fn(async () => {}),
 }));
 vi.mock("../components/studio/home/home-request", async (original) => ({
   ...(await original<typeof import("../components/studio/home/home-request")>()),
@@ -78,12 +84,13 @@ Object.defineProperty(mediaProto, "src", {
   configurable: true,
   get: () => "",
   set(this: HTMLMediaElement) {
-    setTimeout(() => this.dispatchEvent(new Event("loadedmetadata")), 0);
+    setTimeout(() => this.dispatchEvent(new Event("loadedmetadata")), mocks.mediaDelay);
   },
 });
 Object.defineProperty(mediaProto, "duration", { configurable: true, get: () => 12 });
+Object.defineProperty(mediaProto, "load", { configurable: true, value: () => {} });
 afterAll(() => {
-  for (const key of ["src", "duration"]) Reflect.deleteProperty(mediaProto, key);
+  for (const key of ["src", "duration", "load"]) Reflect.deleteProperty(mediaProto, key);
 });
 
 import { TimelineSpace } from "../components/studio/timeline/TimelineSpace";
@@ -127,6 +134,7 @@ beforeEach(() => {
   mocks.filed = [];
   mocks.gallery = [clip("a.mp4"), clip("b.mp4")];
   mocks.invoke.mockReset().mockResolvedValue([]);
+  mocks.mediaDelay = 0;
   window.localStorage.clear();
 });
 
@@ -269,6 +277,168 @@ describe("a project's timeline", () => {
       ).toHaveLength(2),
     );
     expect(saved.name).toBe("Untitled project");
+  });
+
+  it("opens a project written without a montage on an empty cut", async () => {
+    const bare = project();
+    mocks.projects.set("p1", {
+      ...bare,
+      document: { ...bare.document, timeline: undefined },
+    });
+    renderSpace();
+    expect(await screen.findByRole("heading", { name: "Night train" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Text" }));
+    await waitFor(() => expect(storedTimeline()?.clips).toHaveLength(1));
+  });
+
+  it("leaves for Create only once the cut it shows is saved", async () => {
+    mocks.projects.set("p1", project());
+    const { saveProject } = await import("../lib/studio/projects");
+    let release = () => {};
+    vi.mocked(saveProject).mockImplementationOnce((async (
+      saved: StudioProject,
+      expected: number | null,
+    ) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      mocks.saves.push({ id: saved.id, expected });
+      const row = { ...structuredClone(saved), revision: (expected ?? 0) + 1 };
+      mocks.projects.set(saved.id, row);
+      return structuredClone(row);
+    }) as never);
+    const { onPlace } = renderSpace();
+    await screen.findByRole("heading", { name: "Night train" });
+    await userEvent.click(screen.getByRole("button", { name: "Text" }));
+    const space = screen.getByRole("group", { name: "Project space" });
+    await userEvent.click(within(space).getByRole("button", { name: "Create" }));
+    expect(onPlace).not.toHaveBeenCalled();
+    release();
+    await waitFor(() =>
+      expect(onPlace).toHaveBeenCalledWith({ place: "project", projectId: "p1", mode: "audio" }),
+    );
+    expect(storedTimeline()?.clips).toHaveLength(1);
+  });
+
+  it("offers nothing to edit while the project is being read", async () => {
+    const { getProject } = await import("../lib/studio/projects");
+    vi.mocked(getProject).mockImplementationOnce(() => new Promise(() => {}));
+    renderSpace();
+    // An edit here would make an untitled project in place of the one opening.
+    expect(screen.queryByRole("button", { name: "Text" })).toBeNull();
+    expect(mocks.saves).toEqual([]);
+  });
+
+  it("gives a chain from outside any project a project of its own", async () => {
+    mocks.projects.set("p1", project());
+    window.localStorage.setItem("os-june:studio-project", "p1");
+    const { onPlace } = renderSpace({
+      projectId: undefined,
+      pendingCuts: [{ artifact: clip("a.mp4", { projectIds: [] }), outSeconds: 9.5 }],
+    });
+    await waitFor(() =>
+      expect(onPlace).toHaveBeenCalledWith(
+        expect.objectContaining({ place: "project", space: "timeline" }),
+      ),
+    );
+    const made = mocks.saves.find((save) => save.expected === null);
+    expect(made?.id).not.toBe("p1");
+    // The last project opened is left as it was.
+    expect(storedTimeline()?.clips).toHaveLength(0);
+  });
+
+  it("refuses an edit that would make the project too large to save, before showing it", async () => {
+    const heavy = project();
+    // The native store's limit is 8 MiB a document.
+    heavy.document.script = "x".repeat(8 * 1024 * 1024);
+    mocks.projects.set("p1", heavy);
+    renderSpace();
+    await screen.findByRole("heading", { name: "Night train" });
+    await userEvent.click(screen.getByRole("button", { name: "Text" }));
+    expect(await screen.findByText(/too large to save/)).toBeInTheDocument();
+    expect(mocks.saves).toEqual([]);
+    expect(document.querySelectorAll(".project-timeline-clip")).toHaveLength(0);
+  });
+
+  it("appends the film's selected takes after the last picture, cut at each takeover", async () => {
+    const timeline = createEditorDocument();
+    timeline.clips.push(
+      createEditorClip({ trackId: "picture", name: "First", artifactId: "x.mp4", duration: 30 }),
+      // Music runs longer than the picture: the takes still follow the picture.
+      createEditorClip({ trackId: "music", name: "Score", artifactId: "s.mp3", duration: 300 }),
+    );
+    const film = project(timeline);
+    film.document.shots = [
+      { ...newShot(0), id: "s1", activeTakeId: "first.mp4" },
+      { ...newShot(1), id: "s2", activeTakeId: "second.mp4" },
+    ];
+    mocks.projects.set("p1", film);
+    mocks.gallery = [
+      clip("first.mp4"),
+      clip("second.mp4", { parentId: "first.mp4", parentHandoffSeconds: 4.5 }),
+    ];
+    renderSpace();
+    await screen.findByRole("heading", { name: "Night train" });
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Append selected takes/ }));
+    await waitFor(() => expect(storedTimeline()?.clips).toHaveLength(4));
+    const clips = storedTimeline()?.clips ?? [];
+    expect(clips.find((c) => c.artifactId === "first.mp4")).toMatchObject({
+      start: 30,
+      duration: 135,
+    });
+    expect(clips.find((c) => c.artifactId === "second.mp4")).toMatchObject({ start: 165 });
+  });
+
+  it("says so, and changes nothing, when the picture track is locked", async () => {
+    const timeline = createEditorDocument();
+    timeline.tracks[0].locked = true;
+    const film = project(timeline);
+    film.document.shots = [{ ...newShot(0), id: "s1", activeTakeId: "a.mp4" }];
+    mocks.projects.set("p1", film);
+    renderSpace();
+    await screen.findByRole("heading", { name: "Night train" });
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Append selected takes/ }));
+    expect(
+      await screen.findByText("Unlock and show the picture track before appending takes."),
+    ).toBeInTheDocument();
+    expect(mocks.saves).toEqual([]);
+  });
+
+  it("drops a file measured for a project the timeline has since left", async () => {
+    mocks.projects.set("p1", project());
+    mocks.projects.set("p2", { ...project(), id: "p2", name: "Lemon ad" });
+    mocks.mediaDelay = 50;
+    const view = renderSpace();
+    await userEvent.click(await screen.findByRole("button", { name: "Add a.mp4" }));
+    view.rerender(
+      <TimelineSpace projectId="p2" mode="audio" catalog={catalog} onPlace={view.onPlace} />,
+    );
+    await screen.findByRole("heading", { name: "Lemon ad" });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(mocks.saves).toEqual([]);
+  });
+
+  it("files the exported film in the project", async () => {
+    const timeline = createEditorDocument();
+    timeline.clips.push(
+      createEditorClip({ trackId: "picture", name: "a", artifactId: "a.mp4", duration: 30 }),
+    );
+    mocks.projects.set("p1", project(timeline));
+    mocks.record.mockResolvedValue({ blob: new Blob(["x"]), extension: "webm", warnings: [] });
+    mocks.saveRender.mockResolvedValue(clip("render.webm", { projectIds: [] }));
+    renderSpace();
+    await screen.findByRole("heading", { name: "Night train" });
+    await userEvent.click(screen.getByRole("button", { name: "Export" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Export the film" }));
+    await waitFor(() => expect(mocks.filed).toEqual(["render.webm"]));
+    expect(mocks.saveRender).toHaveBeenCalledWith(expect.any(String), "webm", {
+      kind: "video",
+      model: "assembly",
+      prompt: "Night train",
+    });
   });
 
   it("opens a vanished project as an untitled timeline", async () => {

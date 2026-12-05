@@ -14,8 +14,10 @@ vi.mock("../components/studio/useMediaCatalog", () => ({
 vi.mock("../components/studio/ImageStudio", () => ({ ImageStudio: () => <p>image tab</p> }));
 vi.mock("../components/studio/VideoStudio", () => ({ VideoStudio: () => <p>video tab</p> }));
 vi.mock("../components/studio/AudioStudio", () => ({ AudioStudio: () => <p>audio tab</p> }));
-vi.mock("../components/studio/AssembleStudio", () => ({
-  AssembleStudio: () => <p>assemble tab</p>,
+vi.mock("../components/studio/timeline/TimelineSpace", () => ({
+  TimelineSpace: ({ projectId }: { projectId?: string }) => (
+    <p>timeline of {projectId ?? "an untitled project"}</p>
+  ),
 }));
 vi.mock("../components/studio/ProjectStudio", () => ({
   ProjectStudio: () => <p>project workspace</p>,
@@ -145,8 +147,9 @@ describe("the studio's tabs", () => {
     expect(await screen.findByText("retouch tab")).toBeInTheDocument();
     const places = screen.getByRole("group", { name: "Studio places" });
     fireEvent.click(within(places).getByRole("button", { name: "Home" }));
-    fireEvent.click(screen.getByRole("button", { name: "Assemble" }));
-    expect(screen.getByText("assemble tab")).toBeInTheDocument();
+    window.localStorage.setItem("os-june:studio-project", "p-last");
+    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    expect(await screen.findByText("timeline of p-last")).toBeInTheDocument();
   });
 
   it("is a dark room, and so is what it opens", () => {
@@ -159,10 +162,12 @@ describe("the studio's tabs", () => {
     expect(host?.parentElement).toBe(document.body);
   });
 
-  it("finds the old Assemble tab inside Films, and a saved Workflows section on the Apps tab", async () => {
+  it("opens the old Assemble tab on the last project's timeline, and a saved Workflows section on the Apps tab", async () => {
+    // Assemble was absorbed by the timeline (ADR-0170).
     window.localStorage.setItem("os-june:studio-tab", "assemble");
+    window.localStorage.setItem("os-june:studio-project", "p-last");
     const view = render(<StudioView />);
-    await waitFor(() => expect(screen.getByText("assemble tab")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("timeline of p-last")).toBeInTheDocument());
     view.unmount();
     window.localStorage.setItem("os-june:studio-tab", "workflows");
     render(<StudioView />);

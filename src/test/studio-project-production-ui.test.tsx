@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
   mediaSeconds: vi.fn(),
   organize: vi.fn(),
   deferredTimelineEdit: vi.fn(),
-  deferredMediaAdd: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => vi.fn()) }));
@@ -157,131 +156,6 @@ vi.mock("../components/studio/ProjectMedia", () => ({
     </>
   ),
 }));
-vi.mock("../components/studio/ProjectTimeline", () => ({
-  ProjectTimeline: ({
-    artifacts,
-    value,
-    onChange,
-    onExportArtifact,
-    onAddMedia,
-    exportDisabled,
-    onExportStart,
-    onExportEnd,
-  }: {
-    artifacts: Array<{ id: string }>;
-    value: StudioProject["document"]["timeline"];
-    onChange: (value: StudioProject["document"]["timeline"]) => void;
-    onExportArtifact: (artifact: StudioArtifact) => Promise<void>;
-    onAddMedia: (artifact: StudioArtifact, seconds: number) => Promise<unknown>;
-    exportDisabled: boolean;
-    onExportStart: () => boolean;
-    onExportEnd: () => void;
-  }) => (
-    <>
-      <output data-testid="timeline-artifacts">
-        {artifacts.map((artifact) => artifact.id).join(",")}
-      </output>
-      <output data-testid="timeline-first-duration">{value.clips[0]?.duration ?? ""}</output>
-      <button
-        type="button"
-        onClick={() =>
-          onChange({
-            ...value,
-            clips: value.clips.map((clip, index) =>
-              index === 0 ? { ...clip, duration: 20 } : clip,
-            ),
-          })
-        }
-      >
-        Trim existing clip
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          mocks.deferredTimelineEdit.mockImplementation(() =>
-            onChange({
-              ...value,
-              clips: [
-                createEditorClip({
-                  id: "delayed-clip",
-                  trackId: "picture",
-                  name: "Delayed clip",
-                  duration: 30,
-                  artifactId: "old-take.mp4",
-                }),
-              ],
-            }),
-          )
-        }
-      >
-        Start delayed clip addition
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          mocks.deferredMediaAdd.mockImplementation(() =>
-            onAddMedia(
-              {
-                id: "gallery-image.png",
-                kind: "image",
-                path: "/media/gallery-image.png",
-                fileName: "gallery-image.png",
-                bytes: 1,
-                model: "test",
-                prompt: "Gallery image",
-                createdAt: 0,
-              },
-              5,
-            ),
-          )
-        }
-      >
-        Start measured media addition
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          const clip = createEditorClip({
-            id: "large-lut",
-            trackId: "picture",
-            name: "Take",
-            duration: 30,
-            artifactId: "take.mp4",
-          });
-          clip.grade.lut = {
-            name: "High precision cube",
-            size: 65,
-            values: Array(65 ** 3 * 3).fill(0.1234567890123456),
-            domainMin: [0, 0, 0],
-            domainMax: [1, 1, 1],
-          };
-          onChange({ ...value, clips: [clip] });
-        }}
-      >
-        Apply oversized LUT
-      </button>
-      <button
-        type="button"
-        disabled={exportDisabled}
-        onClick={() => {
-          if (!onExportStart()) return;
-          void onExportArtifact({
-            id: "rendered.mp4",
-            kind: "video",
-            path: "/gallery/rendered.mp4",
-            fileName: "rendered.mp4",
-            bytes: 5,
-            model: "assembly",
-            prompt: "Montage export",
-            createdAt: 1,
-          }).finally(onExportEnd);
-        }}
-      >
-        Complete montage export
-      </button>
-    </>
-  ),
-}));
 vi.mock("../components/studio/ProjectShots", () => ({
   ProjectShots: ({
     onGenerate,
@@ -310,7 +184,6 @@ vi.mock("../components/studio/ProjectShots", () => ({
 
 import { ProjectStudio } from "../components/studio/ProjectStudio";
 import { listArtifacts } from "../lib/studio/artifacts";
-import { createEditorClip } from "../lib/studio/editor/document";
 import {
   newProject,
   newShot,
@@ -360,7 +233,6 @@ beforeEach(() => {
   mocks.budget.mockReturnValue(vi.fn());
   mocks.mediaSeconds.mockReset().mockResolvedValue(5);
   mocks.deferredTimelineEdit.mockReset();
-  mocks.deferredMediaAdd.mockReset();
   mocks.quote.mockImplementation(async (workflow: Workflow) => ({
     nodes: workflow.nodes
       .filter((node) => node.type === "video")
@@ -497,15 +369,6 @@ describe("project production confirmation", () => {
     const dialog = await screen.findByRole("dialog", { name: t("Review generation costs") });
     expect(within(dialog).getByText(/9:16/)).toHaveTextContent("16:9");
     expect(mocks.run).not.toHaveBeenCalled();
-  });
-
-  it("keeps an oversized LUT out of the visible and saved project", async () => {
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    fireEvent.click(screen.getByRole("button", { name: "Apply oversized LUT" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("too large to save");
-    expect(project.document.timeline.clips).toHaveLength(0);
-    expect(mocks.save).not.toHaveBeenCalled();
   });
 
   it("opens the film linked to a note instead of the last-opened project", async () => {
@@ -734,127 +597,6 @@ describe("project production confirmation", () => {
     }
   });
 
-  it("files a rendered montage in the film and its gallery membership", async () => {
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    fireEvent.click(screen.getByRole("button", { name: "Complete montage export" }));
-    await waitFor(() =>
-      expect(mocks.organize).toHaveBeenCalledWith({
-        id: "rendered.mp4",
-        title: "",
-        projectIds: ["project-1"],
-        expectedProjectIds: [],
-        expectedTitle: "",
-      }),
-    );
-    expect(project.document.artifactIds).toContain("rendered.mp4");
-  });
-
-  it("keeps montage export from filing media during a production", async () => {
-    let finishRun: (() => void) | undefined;
-    mocks.run.mockImplementation(async (_workflow, options) => {
-      await options.onRunRecorded("run-1");
-      await new Promise<void>((resolve) => {
-        finishRun = resolve;
-      });
-      return new Map();
-    });
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Generate shot" }));
-    await screen.findByRole("dialog", { name: "Review generation costs" });
-    fireEvent.click(screen.getByRole("button", { name: /Generate · 10 credits/ }));
-    await waitFor(() => expect(project.document.runs[0]?.id).toBe("run-1"));
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    const exportButton = screen.getByRole("button", { name: "Complete montage export" });
-    expect(exportButton).toBeDisabled();
-    fireEvent.click(exportButton);
-    expect(mocks.organize).not.toHaveBeenCalled();
-    await act(async () => finishRun?.());
-    await waitFor(() => expect(exportButton).toBeEnabled());
-  });
-
-  it("freezes project navigation and montage edits while an export reload is pending", async () => {
-    project.document.timeline.clips = [
-      createEditorClip({
-        id: "first",
-        trackId: "picture",
-        name: "First",
-        duration: 30,
-        artifactId: "first.mp4",
-      }),
-    ];
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    const stale = structuredClone(project);
-    let resolveReload!: (value: StudioProject) => void;
-    const reload = new Promise<StudioProject>((resolve) => {
-      resolveReload = resolve;
-    });
-    const priorLoads = mocks.getProject.mock.calls.length;
-    mocks.getProject.mockReturnValue(reload);
-
-    fireEvent.click(screen.getByRole("button", { name: "Complete montage export" }));
-    await waitFor(() => expect(mocks.getProject.mock.calls.length).toBe(priorLoads + 1));
-    expect(screen.getByRole("button", { name: "Quote production" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Script" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Trim existing clip" }));
-    expect(screen.getByTestId("timeline-first-duration")).toHaveTextContent("30");
-    await act(async () => resolveReload(stale));
-    expect(screen.getByTestId("timeline-first-duration")).toHaveTextContent("30");
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Quote production" })).toBeEnabled(),
-    );
-    expect(screen.getByRole("button", { name: "Script" })).toBeEnabled();
-  });
-
-  it("appends selected takes after the latest picture edit even when audio runs longer", async () => {
-    project.document.timeline.clips = [
-      createEditorClip({
-        id: "first",
-        trackId: "picture",
-        name: "First",
-        duration: 30,
-        artifactId: "first.mp4",
-      }),
-      createEditorClip({
-        id: "score",
-        trackId: "music",
-        name: "Score",
-        duration: 100,
-        artifactId: "score.mp3",
-      }),
-    ];
-    project.document.shots[0].activeTakeId = "take.mp4";
-    vi.mocked(listArtifacts).mockResolvedValue([
-      {
-        id: "take.mp4",
-        kind: "video",
-        path: "/media/take.mp4",
-        fileName: "take.mp4",
-        bytes: 1,
-        model: "test",
-        prompt: "test",
-        createdAt: 0,
-      },
-    ]);
-    let finishMetadata: (seconds: number) => void = () => {};
-    mocks.mediaSeconds.mockReturnValue(
-      new Promise<number>((resolve) => {
-        finishMetadata = resolve;
-      }),
-    );
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    fireEvent.click(screen.getByRole("button", { name: "Append selected takes" }));
-    await waitFor(() => expect(mocks.mediaSeconds).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: "Trim existing clip" }));
-    finishMetadata(5);
-    await waitFor(() => expect(project.document.timeline.clips).toHaveLength(3));
-    expect(project.document.timeline.clips[0].duration).toBe(20);
-    expect(project.document.timeline.clips[1].duration).toBe(100);
-    expect(project.document.timeline.clips[2].start).toBe(20);
-  });
-
   it.each([
     { tab: "Bible", action: "Attach Bible reference" },
     { tab: "Shots", action: "Attach shot reference" },
@@ -902,105 +644,6 @@ describe("project production confirmation", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("storage unavailable");
     expect(saveArtifactMetadata).not.toHaveBeenCalled();
   });
-
-  it("cuts the predecessor at a selected continuation's handoff", async () => {
-    project.document.shots[0].activeTakeId = "first.mp4";
-    project.document.shots.push({
-      ...newShot(1),
-      id: "s2",
-      modelId: "test-text-to-video",
-      activeTakeId: "second.mp4",
-    });
-    vi.mocked(listArtifacts).mockResolvedValue([
-      {
-        id: "first.mp4",
-        kind: "video",
-        path: "/media/first.mp4",
-        fileName: "first.mp4",
-        bytes: 1,
-        model: "test",
-        prompt: "first",
-        createdAt: 0,
-      },
-      {
-        id: "second.mp4",
-        kind: "video",
-        path: "/media/second.mp4",
-        fileName: "second.mp4",
-        bytes: 1,
-        model: "test",
-        prompt: "second",
-        createdAt: 0,
-        parentId: "first.mp4",
-        parentHandoffSeconds: 4.5,
-      },
-    ]);
-    mocks.mediaSeconds.mockResolvedValue(5);
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    fireEvent.click(screen.getByRole("button", { name: "Append selected takes" }));
-    await waitFor(() => expect(project.document.timeline.clips).toHaveLength(2));
-    expect(project.document.timeline.clips[0]).toMatchObject({
-      duration: 135,
-      sourceDuration: 150,
-    });
-    expect(project.document.timeline.clips[1]).toMatchObject({ start: 135, duration: 150 });
-  });
-
-  it("keeps selected takes when a measured gallery addition finishes later", async () => {
-    project.document.shots[0].activeTakeId = "take.mp4";
-    vi.mocked(listArtifacts).mockResolvedValue([
-      {
-        id: "take.mp4",
-        kind: "video",
-        path: "/media/take.mp4",
-        fileName: "take.mp4",
-        bytes: 1,
-        model: "test",
-        prompt: "take",
-        createdAt: 0,
-      },
-    ]);
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    fireEvent.click(screen.getByRole("button", { name: "Start measured media addition" }));
-    fireEvent.click(screen.getByRole("button", { name: "Append selected takes" }));
-    await waitFor(() => expect(project.document.timeline.clips).toHaveLength(1));
-    await act(async () => mocks.deferredMediaAdd());
-    expect(project.document.timeline.clips).toHaveLength(2);
-    expect(project.document.timeline.clips[0].artifactId).toBe("take.mp4");
-    expect(project.document.timeline.clips[1]).toMatchObject({
-      artifactId: "gallery-image.png",
-      start: 150,
-    });
-  });
-
-  it.each(["locked", "hidden"] as const)(
-    "does not append takes to a %s picture track",
-    async (state) => {
-      project.document.timeline.tracks[0][state] = true;
-      project.document.shots[0].activeTakeId = "take.mp4";
-      vi.mocked(listArtifacts).mockResolvedValue([
-        {
-          id: "take.mp4",
-          kind: "video",
-          path: "/media/take.mp4",
-          fileName: "take.mp4",
-          bytes: 1,
-          model: "test",
-          prompt: "test",
-          createdAt: 0,
-        },
-      ]);
-      await mount();
-      fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-      fireEvent.click(screen.getByRole("button", { name: "Append selected takes" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        "Unlock and show the picture track before appending takes.",
-      );
-      expect(project.document.timeline.clips).toHaveLength(0);
-    },
-  );
 
   it("reads an imported script through a project-owned note and keeps the returned cast", async () => {
     project.document.noteId = "source-note";
@@ -1245,33 +888,6 @@ describe("project production confirmation", () => {
     expect(copy.document.runs).toEqual([]);
   });
 
-  it("remounts the montage after reopening a saved revision", async () => {
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    const abandonedEditor = screen.getByTestId("timeline-artifacts");
-    mocks.save.mockRejectedValueOnce("studio_project_conflict");
-    fireEvent.click(screen.getByRole("button", { name: "Trim existing clip" }));
-    await screen.findByRole("button", { name: "Reopen saved version" });
-    mocks.getProject.mockResolvedValue({ ...project, revision: 2 });
-    fireEvent.click(screen.getByRole("button", { name: "Reopen saved version" }));
-    const dialog = await screen.findByRole("dialog", { name: "Reopen the saved version?" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Reopen saved version" }));
-    await waitFor(() => expect(screen.getByTestId("timeline-artifacts")).not.toBe(abandonedEditor));
-  });
-
-  it("ignores a delayed montage addition after opening another film", async () => {
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    fireEvent.click(screen.getByRole("button", { name: "Start delayed clip addition" }));
-    fireEvent.click(screen.getByRole("button", { name: "All projects" }));
-    fireEvent.click(await screen.findByRole("button", { name: "New project" }));
-    await screen.findByRole("textbox", { name: "Film script" });
-    const savesBeforeLateResponse = mocks.save.mock.calls.length;
-    await act(async () => mocks.deferredTimelineEdit());
-    expect(mocks.save).toHaveBeenCalledTimes(savesBeforeLateResponse);
-    expect(project.document.timeline.clips).toHaveLength(0);
-  });
-
   it("shows the stored project name after discarding a conflicting rename", async () => {
     project.name = "Original film";
     await mount();
@@ -1287,35 +903,6 @@ describe("project production confirmation", () => {
     await waitFor(() =>
       expect(screen.getByRole("textbox", { name: "Project name" })).toHaveValue("Saved remotely"),
     );
-  });
-
-  it("keeps a montage clip's media available after removing its project membership", async () => {
-    project.document.artifactIds = [];
-    project.document.timeline.clips = [
-      createEditorClip({
-        id: "clip",
-        trackId: "picture",
-        name: "Take",
-        duration: 30,
-        artifactId: "used.mp4",
-      }),
-    ];
-    vi.mocked(listArtifacts).mockResolvedValue([
-      {
-        id: "used.mp4",
-        projectIds: [],
-        kind: "video",
-        path: "/media/used.mp4",
-        fileName: "used.mp4",
-        bytes: 1,
-        model: "test",
-        prompt: "test",
-        createdAt: 0,
-      },
-    ]);
-    await mount();
-    fireEvent.click(screen.getByRole("button", { name: "Montage" }));
-    expect(screen.getByTestId("timeline-artifacts")).toHaveTextContent("used.mp4");
   });
 
   it("re-enables script editing when leaving a project whose shot list is still reading", async () => {

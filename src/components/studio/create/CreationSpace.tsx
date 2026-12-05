@@ -245,7 +245,12 @@ export function CreationSpace({
           onSpace={(next) => {
             if (next !== "timeline") return;
             // An untitled project's timeline is made by its first edit.
-            onPlace({ place: "project", projectId: project?.id, mode, space: "timeline" });
+            onPlace({
+              place: "project",
+              projectId: project?.id ?? projectId,
+              mode,
+              space: "timeline",
+            });
           }}
           onSection={(section) => {
             if (!project) return;

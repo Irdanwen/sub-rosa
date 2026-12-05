@@ -77,7 +77,8 @@ export function frameRateKey(rate: FrameRate): string | undefined {
  *
  * Every position in the document is a whole frame, so a new rate rescales
  * all of them: the cut keeps its timing in seconds instead of playing faster
- * or slower. A clip that rounding would push past the end of its source is
+ * or slower. Each clip's start and end are rescaled, so clips that touched
+ * still touch. A clip that rounding would push past the end of its source is
  * shortened by the frame it gained.
  */
 export function retimeMontage(doc: EditorDocument, rate: FrameRate): EditorDocument {
@@ -91,10 +92,13 @@ export function retimeMontage(doc: EditorDocument, rate: FrameRate): EditorDocum
         points.map((point) => ({ ...point, frame: scale(point.frame) })),
       ]),
     ) as EditorClip["properties"];
+    // Ends are scaled, not lengths: two clips that touched still touch, with
+    // no black frame and no overlap between them.
+    const start = scale(clip.start);
     const next: EditorClip = {
       ...clip,
-      start: scale(clip.start),
-      duration: Math.max(1, scale(clip.duration)),
+      start,
+      duration: Math.max(1, scale(clip.start + clip.duration) - start),
       sourceStart: scale(clip.sourceStart),
       sourceDuration: Math.max(1, Math.floor(clip.sourceDuration * factor)),
       fadeIn: scale(clip.fadeIn),

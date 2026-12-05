@@ -11,7 +11,6 @@ import {
   createEditorDocument,
   type EditorDocument,
   fps,
-  sourceFrame,
   validateEditorDocument,
 } from "../lib/studio/editor/document";
 import { editorBundle } from "../lib/studio/editor/interchange";
@@ -92,18 +91,38 @@ describe("the montage's format", () => {
     expect(validateEditorDocument(at24)).toEqual([]);
   });
 
+  it("keeps clips that touched touching, at every rate", () => {
+    // Lengths rounded on their own leave a black frame or an overlap at a cut.
+    const clips = [
+      [0, 3],
+      [3, 3],
+      [6, 146],
+      [152, 137],
+      [289, 41],
+    ].map(([start, duration], index) =>
+      createEditorClip({ trackId: "picture", name: `c${index}`, start, duration }),
+    );
+    for (const key of Object.keys(FRAME_RATES)) {
+      const moved = retimeMontage({ ...createEditorDocument(), clips }, FRAME_RATES[key]).clips;
+      for (let i = 1; i < moved.length; i += 1)
+        expect(moved[i].start, `${key}: cut ${i}`).toBe(moved[i - 1].start + moved[i - 1].duration);
+    }
+  });
+
   it("never lets rounding run a clip past the end of its source", () => {
+    // Seven frames of a seven-frame source: at 23.976 fps the end rounds to
+    // six frames while the source floors to five. The clip gives up a frame.
     const clip = createEditorClip({
       trackId: "picture",
       name: "a",
       artifactId: "a.mp4",
-      duration: 299,
-      sourceStart: 1,
-      sourceDuration: 300,
+      duration: 7,
+      sourceDuration: 7,
     });
-    const doc = retimeMontage({ ...createEditorDocument(), clips: [clip] }, FRAME_RATES["59.94"]);
+    const doc = retimeMontage({ ...createEditorDocument(), clips: [clip] }, FRAME_RATES["23.976"]);
     const moved = doc.clips[0];
-    expect(sourceFrame(moved, moved.duration)).toBeLessThanOrEqual(moved.sourceDuration + 0.01);
+    expect(moved.sourceDuration).toBe(5);
+    expect(moved.duration).toBe(5);
     expect(validateEditorDocument(doc)).toEqual([]);
   });
 });

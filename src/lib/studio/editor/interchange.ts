@@ -79,6 +79,34 @@ export function interchangeProblems(
   }
   return [...problems];
 }
+/**
+ * The subtitles of a montage, as the bundle carries them. A generated line's
+ * prompt IS what is said, and its clip on the dialogue track says when: the
+ * subtitles come free, as a sidecar rather than burnt in. Shared by the
+ * editable export and the rendered one, so neither loses them.
+ */
+export function montageSubtitles(
+  doc: EditorDocument,
+  artifacts: readonly StudioArtifact[],
+): Pick<BundleInput, "subtitles"> {
+  const rate = fps(doc);
+  const byId = new Map(artifacts.map((artifact) => [artifact.id, artifact]));
+  const subtitles: NonNullable<BundleInput["subtitles"]> = [];
+  for (const clip of doc.clips) {
+    const track = doc.tracks.find((candidate) => candidate.id === clip.trackId);
+    if (track?.kind !== "audio" || track.id !== "dialogue" || track.muted || track.hidden) continue;
+    const artifact = byId.get(clip.artifactId ?? "");
+    const line = artifact?.kind === "speech" ? artifact.prompt?.trim() : undefined;
+    if (line)
+      subtitles.push({
+        atSeconds: clip.start / rate,
+        untilSeconds: (clip.start + clip.duration) / rate,
+        text: line,
+      });
+  }
+  return subtitles.length ? { subtitles: subtitles.sort((a, b) => a.atSeconds - b.atSeconds) } : {};
+}
+
 export function editorBundle(
   doc: EditorDocument,
   artifacts: StudioArtifact[],
@@ -115,7 +143,6 @@ export function editorBundle(
       };
     });
   const audio: NonNullable<BundleInput["audio"]> = {};
-  const subtitles: NonNullable<BundleInput["subtitles"]> = [];
   for (const clip of doc.clips) {
     const track = doc.tracks.find((candidate) => candidate.id === clip.trackId);
     if (track?.kind !== "audio" || track.muted || track.hidden) continue;
@@ -127,15 +154,6 @@ export function editorBundle(
           : "dialogue";
     if (!audio[lane]) audio[lane] = [];
     const artifact = artifactFor(clip.artifactId);
-    // A generated line's prompt IS what is said, and its clip says when: the
-    // subtitles come free, as a sidecar rather than burnt in.
-    const line = artifact.kind === "speech" ? artifact.prompt?.trim() : undefined;
-    if (lane === "dialogue" && line)
-      subtitles.push({
-        atSeconds: clip.start / rate,
-        untilSeconds: (clip.start + clip.duration) / rate,
-        text: line,
-      });
     audio[lane].push({
       artifact,
       name: clip.name,
@@ -150,7 +168,7 @@ export function editorBundle(
     name,
     clips,
     audio,
-    ...(subtitles.length ? { subtitles: subtitles.sort((a, b) => a.atSeconds - b.atSeconds) } : {}),
+    ...montageSubtitles(doc, artifacts),
     additionalMedia: editorMediaPaths(doc, artifacts),
     frameRate: doc.frameRate,
     width: doc.width,
