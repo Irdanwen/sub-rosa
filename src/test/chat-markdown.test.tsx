@@ -471,6 +471,18 @@ describe("chat markdown behaviour", () => {
     expect(refs.map((ref) => ref.getAttribute("href"))).toEqual(notes.map((note) => `#${note.id}`));
   });
 
+  it("shows sources as chips: title and site, the snippet in the tooltip", () => {
+    const markdown =
+      '```subrosa:links {"links":[{"title":"Alpha","url":"https://www.example.com/a","snippet":"First one."}]}\n```';
+    const { container } = render(<ChatMarkdown markdown={markdown} />);
+    const chip = screen.getByRole("button", { name: /Alpha/ });
+    expect(chip.closest(".chat-source")).not.toBeNull();
+    expect(container.querySelector(".chat-source-domain")?.textContent).toBe("example.com");
+    expect(chip.getAttribute("title")).toBe("First one.\nhttps://www.example.com/a");
+    fireEvent.click(chip);
+    expect(openExternalUrlMock).toHaveBeenCalledWith("https://www.example.com/a");
+  });
+
   it("puts a wide table in a region that scrolls and can take focus", () => {
     render(<ChatMarkdown markdown={"| a | b |\n|---|---|\n| 1 | 2 |"} />);
     const region = screen.getByRole("region", { name: "Table" });

@@ -1,8 +1,8 @@
 // The chat's markdown parser, loaded once and on demand (ADR-0179).
 //
-// It weighs about 36 KB gzip (most of it the table of named character
-// references), so it rides in its own chunk: the first chat surface asks for
-// it, the reply shows as plain paragraphs for the moment it takes, then
+// micromark, mdast-util-from-markdown and GFM weigh about 23 KB gzip, so
+// they ride in their own chunk: the first chat surface asks for them, the
+// reply shows as plain paragraphs for the moment it takes, then
 // renders. The same pattern as `code-highlight`.
 import type { Root } from "./mdast";
 
@@ -21,7 +21,7 @@ export function chatMarkdownParser(): Parse | null {
 export function loadChatMarkdownParser(): Promise<Parse> {
   if (parse) return Promise.resolve(parse);
   if (!loading) {
-    loading = import("./vendor/mdast-gfm.min.js")
+    loading = import("./parse")
       .then((module) => {
         parse = module.parseMarkdown;
         for (const listener of listeners) listener();

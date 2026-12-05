@@ -1,0 +1,90 @@
+/* Sources as chips (ChatBlockView's links card, plan Finition D2). Tokens
+ * only: the card sits in desktop replies and phone bubbles alike. */
+
+.chat-block.chat-sources {
+  border: none;
+  background: none;
+  overflow: visible;
+}
+
+.chat-sources .chat-block-title {
+  padding: 0 0 var(--sp-2);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+/* Qualified so a reply's own list and item spacing never reach the chips. */
+.chat-block.chat-sources .chat-sources-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-block.chat-sources .chat-source {
+  display: inline-flex;
+  margin: 0;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-pill);
+  background: var(--surface-subtle);
+  transition: border-color var(--t-fast) var(--ease-out);
+}
+
+.chat-source-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  min-height: var(--control-sm);
+  padding: 0 var(--sp-1) 0 var(--sp-3);
+  border: none;
+  border-radius: var(--r-pill);
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.chat-source-open:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.chat-source-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+
+.chat-source-title {
+  overflow: hidden;
+  max-width: 28ch;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-source-domain {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+/* The save toggle closes the chip on its right, smaller than in a row. */
+.chat-block-save.chat-source-save {
+  width: var(--control-xs);
+  height: var(--control-xs);
+  margin: 0 var(--sp-1) 0 0;
+  border-radius: var(--r-pill);
+}
+
+@media (hover: hover) {
+  .chat-source:hover {
+    border-color: var(--border);
+  }
+}

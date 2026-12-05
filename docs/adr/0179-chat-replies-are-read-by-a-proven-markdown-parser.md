@@ -1,4 +1,4 @@
-# ADR-0179: Chat replies are read by a proven parser, vendored until 1.98.0 lands
+# ADR-0179: Chat replies are read by a proven markdown parser
 
 Date: 2026-12-05. Status: accepted. Builds on
 [ADR-0024](0024-chat-blocks-are-in-band-fenced-json.md) (chat blocks)
@@ -25,9 +25,9 @@ is a grammar with a specification and a test suite; the right reader is one
 that passes it.
 
 The plan Code (release 1.98.0) was still open on `feat/code-plan` when this
-was written, and it modifies `package.json`, `pnpm-lock.yaml`, the six
-catalogs, `AgentWorkspace.tsx`, `CONTEXT.md` and `docs/index.md`. The new
-reader had to land without touching any of them.
+was written. The reader lands in new files only, unwired; its dependencies
+go into `package.json` and `pnpm-lock.yaml` now, and the lockfile is
+regenerated if the two branches meet at merge.
 
 ## Decision
 
@@ -39,18 +39,20 @@ reader had to land without touching any of them.
    (`<br>` alone becomes a break), links open only through
    `safeExternalHref` and `openExternalUrl`, a picture is a link under its
    description and is never fetched. Nothing writes a `style` attribute.
-2. **Vendored for now, a dependency later.** Until 1.98.0 is in main the
-   parser is a reproducible bundle,
-   `src/lib/chat-markdown/vendor/mdast-gfm.min.js`, written by
-   `scripts/vendor-chat-markdown.mjs` from pinned versions (49 MIT packages,
-   listed in `vendor/LICENSES.md`; the build is byte-identical when re-run).
-   When the reader is wired in, the bundle is deleted and the same packages
-   go into `package.json`; `parser.ts` is the only file that changes.
-3. **Loaded on demand.** The parser weighs 121 KB minified, 36.5 KB gzip
-   (most of it the named character references), so it rides in its own chunk
-   behind a dynamic `import()`, like `code-highlight`. Until it arrives a
-   reply shows as plain paragraphs. The renderer itself is 4 KB gzip and
-   its stylesheet 1.3 KB.
+2. **Real dependencies, pinned.** `mdast-util-from-markdown` 2.1.0,
+   `micromark-extension-gfm` 3.0.0 and `mdast-util-gfm` 3.1.0, at exact
+   versions in `package.json`, so Dependabot and the audit see them and the
+   lockfile carries their provenance. They are imported in one file,
+   `src/lib/chat-markdown/parse.ts`; the renderer reads the tree through the
+   minimal types in `mdast.ts`, not through `@types/mdast`.
+3. **Loaded on demand.** The parser is 83 KB minified, 22.8 KB gzip in a
+   Vite build, in its own chunk behind a dynamic `import()` (`parser.ts`),
+   like `code-highlight`. Until it arrives a reply shows as plain
+   paragraphs. The renderer itself is 4 KB gzip and its stylesheet 1.3 KB.
+   In a browser build, `decode-named-character-reference` decodes a named
+   entity by setting `innerHTML` on a detached `<i>`; micromark only hands
+   it a name of 1 to 31 ASCII letters and digits, so nothing else can reach
+   that element, and the app sets no Trusted Types policy it would break.
 4. **Chat blocks through one seam.** A fenced block goes first to the
    surface's `renderFence` (it may decline), then to `resolveFence`, which
    reads `subrosa:*` fences leniently: JSON on the fence line (alone or
@@ -80,9 +82,12 @@ reader had to land without touching any of them.
   `AgentWorkspace.tsx` renders `ChatMarkdown` and loses `renderMarkdownBlocks`
   (about 270 lines); `SimpleMarkdown` becomes a wrapper; the catalogs gain
   "Save as a note"; CONTEXT.md gains "document (chat)"; `docs/index.md`
-  gains this ADR; the bundle becomes dependencies. The frozen copy of the
-  desktop reader in `src/test/fixtures/legacy-desktop-markdown.tsx` goes
-  with it.
+  gains this ADR. The frozen copy of the desktop reader in
+  `src/test/fixtures/legacy-desktop-markdown.tsx` goes with it.
+- The sources card (`subrosa:links`) shows its links as chips, title and
+  site, the snippet and date in the tooltip, already in both current
+  readers: a reply cites several sources, and a row each pushed the answer
+  down.
 - The app turns font synthesis off and its text face has no italic, so
   emphasis did not show anywhere. A reply allows the slanted form
   (`font-synthesis: style` on `em`); the rest of the app is unchanged.
@@ -96,5 +101,8 @@ reader had to land without touching any of them.
   HTML strings, which then need `innerHTML` and a sanitizer, and a CSP that
   allows it. The tree is drawn as React elements here; no string of markup
   is ever made.
-- **Add the dependency now.** It edits `package.json` and the lockfile that
-  1.98.0 also edits, for no gain before the reader is wired.
+- **Vendor a bundle until 1.98.0 lands**, to stay out of `package.json`.
+  Tried first and dropped: copied third-party code hides its licence and
+  provenance, escapes Dependabot and the audit, and fills the repository
+  with generated code, all to avoid a lockfile conflict that regenerating
+  the lockfile settles.
