@@ -114,8 +114,26 @@ beforeEach(() => {
 });
 
 function renderSpace(projectId?: string, onPlace = vi.fn()) {
-  render(<CreationSpace projectId={projectId} mode="image" catalog={catalog} onPlace={onPlace} />);
-  return onPlace;
+  return {
+    onPlace,
+    view: render(
+      <CreationSpace projectId={projectId} mode="image" catalog={catalog} onPlace={onPlace} />,
+    ),
+  };
+}
+
+const filmProject = () =>
+  mocks.projects.set("p-film", {
+    id: "p-film",
+    name: "My film",
+    archived: false,
+    document: { schemaVersion: 1, shots: [], artifactIds: [] },
+  });
+
+async function generateIn(prompt: string) {
+  const panel = screen.getByRole("complementary", { name: "Create" });
+  await userEvent.type(within(panel).getByRole("textbox", { name: "Prompt" }), prompt);
+  await userEvent.click(within(panel).getByRole("button", { name: /Generate/ }));
 }
 
 describe("a project's creation space", () => {
@@ -138,7 +156,7 @@ describe("a project's creation space", () => {
 
   it("makes the untitled project with its first render, once, and files every picture in it", async () => {
     mocks.generate.mockResolvedValue([PNG, PNG]);
-    const onPlace = renderSpace();
+    const { onPlace } = renderSpace();
     expect(commands("studio_project_save")).toHaveLength(0);
     const panel = screen.getByRole("complementary", { name: "Create" });
     await userEvent.type(within(panel).getByRole("textbox", { name: "Prompt" }), "A red door");
@@ -276,7 +294,7 @@ describe("a project's creation space", () => {
   });
 
   it("opens an archived or vanished project as an untitled one, and says so in its place", async () => {
-    const onPlace = renderSpace("gone");
+    const { onPlace } = renderSpace("gone");
     await waitFor(() => expect(onPlace).toHaveBeenCalledWith({ place: "project", mode: "image" }));
     expect(screen.getByRole("heading", { name: "Untitled project" })).toBeInTheDocument();
   });
@@ -288,7 +306,7 @@ describe("a project's creation space", () => {
       archived: false,
       document: { schemaVersion: 1, shots: [{}], artifactIds: [], script: "INT." },
     });
-    const onPlace = renderSpace("p-film");
+    const { onPlace } = renderSpace("p-film");
     await screen.findByRole("heading", { name: "My film" });
     const space = screen.getByRole("group", { name: "Project space" });
     await userEvent.click(within(space).getByRole("button", { name: "Timeline" }));
@@ -311,6 +329,115 @@ describe("a project's creation space", () => {
       section: "films",
       open: { projectId: "p-film", section: "shots" },
     });
+  });
+
+  it("never replaces the project it names with a new one while it is still being read", async () => {
+    filmProject();
+    let answer: (value: unknown) => void = () => {};
+    const base = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) =>
+      command === "studio_project_get"
+        ? new Promise((resolve) => {
+            answer = () => resolve(mocks.projects.get("p-film"));
+          })
+        : base?.(command, args),
+    );
+    const { onPlace } = renderSpace("p-film");
+    await generateIn("A harbour");
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
+    expect(commands("studio_artifact_organize")).toHaveLength(0);
+    answer(undefined);
+    await waitFor(() => expect(commands("studio_artifact_organize")).toHaveLength(1));
+    expect(commands("studio_project_save")).toHaveLength(0);
+    expect(commands("studio_artifact_organize")[0]).toMatchObject({
+      request: { projectIds: ["p-film"] },
+    });
+    expect(onPlace).not.toHaveBeenCalled();
+  });
+
+  it("makes no project when the one it names cannot be read, and says so", async () => {
+    const base = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "studio_project_get") throw new Error("database is locked");
+      return base?.(command, args);
+    });
+    renderSpace("p-film");
+    await generateIn("A harbour");
+    expect(
+      await screen.findByText("Saved in the gallery. It could not be added to the project."),
+    ).toBeInTheDocument();
+    expect(commands("studio_project_save")).toHaveLength(0);
+    expect(commands("studio_artifact_organize")).toHaveLength(0);
+  });
+
+  it("files a render that lands after the space was left, without going back to it", async () => {
+    let finish: (images: string[]) => void = () => {};
+    mocks.generate.mockReturnValue(
+      new Promise<string[]>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { onPlace, view } = renderSpace();
+    await generateIn("A red door");
+    view.unmount();
+    finish([PNG]);
+    await waitFor(() => expect(commands("studio_artifact_organize")).toHaveLength(1));
+    expect(commands("studio_project_save")).toHaveLength(1);
+    expect(onPlace).not.toHaveBeenCalled();
+  });
+
+  it("offers Cutout only where the backend can remove a background", () => {
+    renderSpace();
+    const tools = screen.getByRole("tablist", { name: "Image tool" });
+    expect(within(tools).queryByRole("tab", { name: "Cutout" })).toBeNull();
+    expect(within(tools).getByRole("tab", { name: "Upscale" })).toBeInTheDocument();
+  });
+
+  it("lets Extend continue a clip the space already has", async () => {
+    filmProject();
+    mocks.artifacts = [
+      {
+        id: "clip.mp4",
+        kind: "video",
+        path: "/g/clip.mp4",
+        fileName: "clip.mp4",
+        bytes: 1,
+        model: "wave-text-to-video",
+        prompt: "A boat",
+        createdAt: 1,
+        projectIds: ["p-film"],
+      } as StudioArtifact,
+    ];
+    const video = {
+      backend: "carpe-diem",
+      priceMultiplier: 1,
+      models: [
+        {
+          id: "wave-text-to-video",
+          name: "Wave",
+          mediaType: "video",
+          offline: false,
+          constraints: { durations: ["5s"], aspect_ratios: ["16:9"] },
+        },
+        {
+          id: "wave-image-to-video",
+          name: "Wave",
+          mediaType: "imageToVideo",
+          offline: false,
+          constraints: { durations: ["5s"], aspect_ratios: ["16:9"] },
+        },
+      ],
+    } as MediaCatalog;
+    render(<CreationSpace projectId="p-film" mode="video" catalog={video} onPlace={vi.fn()} />);
+    await screen.findByRole("heading", { name: "My film" });
+    await userEvent.click(screen.getByRole("button", { name: "Workflow" }));
+    const menu = await screen.findByRole("menu");
+    await waitFor(() =>
+      expect(within(menu).getByRole("menuitem", { name: /Extend/ })).not.toHaveAttribute(
+        "aria-disabled",
+        "true",
+      ),
+    );
   });
 
   it("leaves the desk as it was outside a creation space", () => {

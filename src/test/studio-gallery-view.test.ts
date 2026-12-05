@@ -117,6 +117,15 @@ describe("a project's media (ADR-0170)", () => {
     expect(visibleArtifacts(MEDIA, none, { view: "imported", projectId: "film" })).toEqual([
       imported,
     ]);
+    // A still read out of a clip names no model either, but was made here.
+    const still = { ...imported, id: "still.png", sourceArtifactId: "clip.mp4" };
+    const retouched = { ...imported, id: "r.png", edit: { rootId: "a.png", version: 1 } };
+    expect(
+      visibleArtifacts([still, retouched] as never[], none, {
+        view: "imported",
+        projectId: "film",
+      }),
+    ).toEqual([]);
   });
 
   it("counts 4K by the measured long side, and an unmeasured file as not 4K", () => {

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../lib/i18n";
 import { registerDownloadedArtifact, saveArtifactFromBase64 } from "../../../lib/studio/artifacts";
+import { beginRenders } from "../../../lib/studio/media-jobs-live";
 import { useCreationPlace } from "../../../lib/studio/creation-place";
 import { useMediaJob } from "../../../lib/studio/async-job";
 import { estimateCostCredits, speechModels } from "../../../lib/studio/catalog";
@@ -150,6 +151,8 @@ export function useSpeechCreation({ catalog }: { catalog: MediaCatalog }) {
     const controller = new AbortController();
     abortRef.current = controller;
     setBusy(true);
+    // Counted in the bar, and as a tile in a project's space, while it renders.
+    const release = beginRenders(1, creation?.key);
     try {
       const { base64 } = await generateSpeech({
         model: model.id,
@@ -172,6 +175,7 @@ export function useSpeechCreation({ catalog }: { catalog: MediaCatalog }) {
         setError(err instanceof Error ? err.message : t("The narration failed."));
       }
     } finally {
+      release();
       setBusy(false);
     }
   }, [

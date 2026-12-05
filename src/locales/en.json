@@ -5465,6 +5465,7 @@
   "The production is waiting for your approval.": "The production is waiting for your approval.",
   "The project changed while quoting. Review its settings and quote again.": "The project changed while quoting. Review its settings and quote again.",
   "The project could not be made: {reason}": "The project could not be made: {reason}",
+  "The project could not be opened.": "The project could not be opened.",
   "The project is made by its first render.": "The project is made by its first render.",
   "The provider behind this model has no balance left for this render. Your credits are not the cause: try again later, or pick another model.": "The provider behind this model has no balance left for this render. Your credits are not the cause: try again later, or pick another model.",
   "The provider failed.": "The provider failed.",

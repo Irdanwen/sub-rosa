@@ -5465,6 +5465,7 @@
   "The production is waiting for your approval.": "La production attend votre accord.",
   "The project changed while quoting. Review its settings and quote again.": "Le projet a changé pendant le calcul du devis. Vérifiez ses réglages et demandez un nouveau devis.",
   "The project could not be made: {reason}": "Le projet n’a pas pu être créé : {reason}",
+  "The project could not be opened.": "Le projet n’a pas pu être ouvert.",
   "The project is made by its first render.": "Le projet naît de son premier rendu.",
   "The provider behind this model has no balance left for this render. Your credits are not the cause: try again later, or pick another model.": "Le fournisseur de ce modèle n'a plus de solde pour ce rendu. Vos crédits ne sont pas en cause : réessayez plus tard ou choisissez un autre modèle.",
   "The provider failed.": "Le fournisseur a échoué.",

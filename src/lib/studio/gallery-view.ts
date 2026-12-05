@@ -35,7 +35,9 @@ const FOUR_K_LONG_SIDE = 3840;
 /** A file someone brought in rather than made here: an import names no
  * model and carries no origin (`import-asset.ts`). */
 export function isImported(item: StudioArtifact): boolean {
-  return !item.model && !item.origin;
+  // A still read out of a clip, a retouch and a continued shot are saved
+  // without a model too, but were made here.
+  return !item.model && !item.origin && !item.sourceArtifactId && !item.edit && !item.parentId;
 }
 
 /** A picture or clip whose measured long side is 4K or more. A file not

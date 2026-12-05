@@ -35,8 +35,9 @@ import { StageScene } from "./stage/Scene";
 import { videoDirectionFilters, videoFamilyEntry } from "../../lib/studio/video-family-entries";
 import { formatSeconds, PillGroup, SliderField, StudioField } from "./controls";
 import { useVideoCreation } from "./create/useVideoCreation";
-import { useRef } from "react";
-import { useCreationPlace } from "../../lib/studio/creation-place";
+import { useEffect, useRef } from "react";
+import { listArtifacts } from "../../lib/studio/artifacts";
+import { STUDIO_MEDIA_CHANGED_EVENT, useCreationPlace } from "../../lib/studio/creation-place";
 import { videoWorkflowOptions, type WorkflowStep } from "./create/video-workflow";
 import { WorkflowMenu } from "./create/WorkflowMenu";
 
@@ -162,6 +163,25 @@ export function VideoStudio({
   // Workflow menu; each one opens the field it needs.
   const creation = useCreationPlace();
   const alsoField = useRef<HTMLDivElement>(null);
+  // The filmstrip is what lists the clips on the desk; the panel has none, so
+  // it reads them itself, again whenever the space's media changes.
+  useEffect(() => {
+    if (!creation) return;
+    let live = true;
+    const load = () => {
+      listArtifacts("video")
+        .then((clips) => {
+          if (live) setVideoArtifacts(clips.filter((clip) => clip.kind === "video"));
+        })
+        .catch(() => undefined);
+    };
+    load();
+    window.addEventListener(STUDIO_MEDIA_CHANGED_EVENT, load);
+    return () => {
+      live = false;
+      window.removeEventListener(STUDIO_MEDIA_CHANGED_EVENT, load);
+    };
+  }, [creation, setVideoArtifacts]);
   const newestClip = videoArtifacts.reduce<(typeof videoArtifacts)[number] | undefined>(
     (newest, entry) => (!newest || entry.createdAt > newest.createdAt ? entry : newest),
     undefined,

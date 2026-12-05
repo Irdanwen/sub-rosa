@@ -10,6 +10,7 @@
 
 import { IconChevronDownSmall } from "central-icons/IconChevronDownSmall";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { supportsBackgroundRemoval } from "../../../lib/studio/catalog";
 import { messageFromError } from "../../../lib/errors";
 import { t } from "../../../lib/i18n";
 import {
@@ -74,23 +75,50 @@ export function CreationSpace({
     document?: ProjectDocument;
   }>();
   const [notice, setNotice] = useState("");
-  const [imageTool, setImageTool] = useState<ImageCreateTool>("create");
+  const cutoutAvailable = supportsBackgroundRemoval(catalog);
+  const [chosenTool, setImageTool] = useState<ImageCreateTool>("create");
+  const imageTool = chosenTool === "cutout" && !cutoutAvailable ? "create" : chosenTool;
+
+  // A render that finishes after the space was left still files into its
+  // project, but does not pull the person back to it.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const go = useCallback(
+    (next: StudioPlace) => {
+      if (mounted.current) onPlace(next);
+    },
+    [onPlace],
+  );
 
   // The project named by the place, while it exists and is not archived;
-  // otherwise the space is an untitled one, and says so in its place.
+  // otherwise the space is an untitled one, and says so in its place. A
+  // render waits for this reading: it never files into a new project while
+  // the place names one.
+  const loading = useRef<Promise<"found" | "gone" | "failed"> | undefined>(undefined);
   useEffect(() => {
     if (!projectId) {
+      loading.current = undefined;
       setProject(undefined);
       return;
     }
     if (project?.id === projectId) return;
     let cancelled = false;
-    getProject(projectId)
+    const reading = getProject(projectId);
+    loading.current = reading.then(
+      (found) => (found && !found.archived ? "found" : "gone"),
+      () => "failed" as const,
+    );
+    reading
       .then((found) => {
         if (cancelled) return;
         if (!found || found.archived) {
           setProject(undefined);
-          onPlace({ place: "project", mode });
+          go({ place: "project", mode });
           return;
         }
         setProject({ id: found.id, name: found.name, document: found.document });
@@ -106,23 +134,35 @@ export function CreationSpace({
     return () => {
       cancelled = true;
     };
-  }, [projectId, project?.id, mode, onPlace]);
+  }, [projectId, project?.id, mode, go]);
 
   // The project, made on demand and once: concurrent renders share the one
   // promise, and a failure is forgotten so the next render tries again.
   const current = useRef<{ id: string; name: string } | undefined>(undefined);
   current.current = project && project.id === projectId ? project : undefined;
+  const named = useRef(projectId);
+  named.current = projectId;
   const making = useRef<Promise<{ id: string; name: string }> | undefined>(undefined);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const resolve = useCallback(async () => {
     if (current.current) return current.current;
+    if (named.current) {
+      // The place names a project still being read: wait for it, and never
+      // replace it with a new one because it was slow or could not be read.
+      const id = named.current;
+      const outcome = await loading.current;
+      // Read again: the reading may have set it while this waited.
+      const loaded = (): { id: string; name: string } | undefined => current.current;
+      if (outcome === "found") return { id, name: loaded()?.name ?? "" };
+      if (outcome !== "gone") throw new Error(t("The project could not be opened."));
+    }
     making.current ??= (async () => {
       const saved = await saveProject(newProject(t("Untitled project")), null);
       const made = { id: saved.id, name: saved.name };
       current.current = made;
       setProject({ ...made, document: saved.document });
-      onPlace({ place: "project", projectId: saved.id, mode: modeRef.current });
+      go({ place: "project", projectId: saved.id, mode: modeRef.current });
       return made;
     })();
     try {
@@ -131,7 +171,7 @@ export function CreationSpace({
       making.current = undefined;
       throw cause;
     }
-  }, [onPlace]);
+  }, [go]);
 
   const [key] = useState(() => crypto.randomUUID());
   const place = useMemo<CreationPlace>(
@@ -202,7 +242,8 @@ export function CreationSpace({
       options={[
         { value: "create", label: t("Create") },
         { value: "upscale", label: t("Upscale") },
-        { value: "cutout", label: t("Cutout") },
+        // Offered where the backend can do it, as on the desk.
+        ...(cutoutAvailable ? [{ value: "cutout" as const, label: t("Cutout") }] : []),
       ]}
     />
   );
@@ -289,7 +330,7 @@ export function CreationSpace({
             <SegmentedControl
               value={mode}
               onValueChange={(next) =>
-                onPlace({ place: "project", projectId: project?.id, mode: next })
+                onPlace({ place: "project", projectId: project?.id ?? projectId, mode: next })
               }
               aria-label={t("Kind of media")}
               options={[

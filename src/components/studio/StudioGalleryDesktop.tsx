@@ -226,6 +226,9 @@ export function StudioGalleryDesktop({
   const choose = (next: GalleryView) => {
     setView(next);
     setCollectionId(null);
+    // A selection is of what was in view: a file out of sight is never
+    // deleted along with the ones the person can see.
+    setSelected(new Set());
   };
 
   if (items === null) return <div className="studio-gallery" aria-busy="true" />;
@@ -283,7 +286,8 @@ export function StudioGalleryDesktop({
             {t("Add to a collection")}
           </button>
         ) : null}
-        {markable ? (
+        {/* A project's media has no hidden view to bring a file back from. */}
+        {markable && !scoped ? (
           <button type="button" onClick={() => mark([artifact], { hidden: !current?.hidden })}>
             {current?.hidden ? t("Show again") : t("Hide")}
           </button>
@@ -382,7 +386,10 @@ export function StudioGalleryDesktop({
               value={query}
               placeholder={searchLabel}
               aria-label={searchLabel}
-              onChange={(event) => setQuery(event.currentTarget.value)}
+              onChange={(event) => {
+                setQuery(event.currentTarget.value);
+                setSelected(new Set());
+              }}
             />
           </label>
           <button
@@ -438,17 +445,19 @@ export function StudioGalleryDesktop({
           >
             {t("Add to a collection")}
           </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={chosenMarkable.length === 0}
-            onClick={() => {
-              mark(chosenMarkable, { hidden: true });
-              endSelecting();
-            }}
-          >
-            {t("Hide")}
-          </button>
+          {scoped ? null : (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={chosenMarkable.length === 0}
+              onClick={() => {
+                mark(chosenMarkable, { hidden: true });
+                endSelecting();
+              }}
+            >
+              {t("Hide")}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-ghost"
