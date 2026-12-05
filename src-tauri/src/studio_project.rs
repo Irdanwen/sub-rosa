@@ -1627,6 +1627,27 @@ mod tests {
             .await
             .expect("taken back");
         assert!(get_project(&pool, "film-one").await.unwrap().is_none());
+        // A project whose own list names a file is not empty either.
+        let listed = save_project(
+            &pool,
+            request(
+                None,
+                json!({ "schemaVersion": 1, "artifactIds": ["fox.png"] }),
+            ),
+        )
+        .await
+        .expect("project with a file");
+        let refused = delete_project(
+            &pool,
+            DeleteProjectRequest {
+                id: "film-one".into(),
+                expected_revision: listed.summary.revision,
+                only_if_empty: true,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused, NOT_EMPTY);
     }
 
     /// An unreadable membership loses the filing, not the prompt the file
