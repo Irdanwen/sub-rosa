@@ -64,7 +64,12 @@ function emit(eventName: string, payload: unknown) {
       return { id: "3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.jpg", width: 1200, height: 800 };
     }
     if (cmd === "list_artifacts" || cmd === "studio_list_artifacts") return [];
-    if (cmd !== "note_rewrite") throw new Error(`unmocked command: ${cmd}`);
+    if (cmd !== "note_rewrite") {
+      // The phone's note screen asks the app for more than the editor does
+      // (folders, a scan, the account): none of it is what the bench is for.
+      if (window.location.search.includes("shell=phone")) return null;
+      throw new Error(`unmocked command: ${cmd}`);
+    }
 
     const request = args.request as { requestId: string; kind: string; text: string };
     const reply =
@@ -401,4 +406,13 @@ function Lab() {
 observeNoteIllustrations();
 // The theme the app would apply, from `os-june:theme` or the system's.
 initTheme();
-createRoot(document.getElementById("root") as HTMLElement).render(<Lab />);
+// `?shell=phone&mobile=1`: the phone's own note screen, in its shell, with
+// its sheets (C5). `&seed=blocks` a note with every block a phone shows.
+if (params.get("shell") === "phone") {
+  const { PhoneLab } = await import("./note-lab-phone");
+  createRoot(document.getElementById("root") as HTMLElement).render(
+    <PhoneLab seed={params.get("seed") === "blocks" ? null : SEED} />,
+  );
+} else {
+  createRoot(document.getElementById("root") as HTMLElement).render(<Lab />);
+}
