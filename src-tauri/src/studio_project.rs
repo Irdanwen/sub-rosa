@@ -1735,7 +1735,11 @@ mod tests {
         ));
         for round in 0..2 {
             for statement in pass.iter().skip(1) {
-                query(statement).execute(&pool).await.expect("pass");
+                // The statements of a migration file shipped in the binary.
+                query(sqlx::sql_str::AssertSqlSafe(statement.as_str()))
+                    .execute(&pool)
+                    .await
+                    .expect("pass");
             }
             assert_eq!(
                 stored_members(&pool, "clip.mp4").await,
