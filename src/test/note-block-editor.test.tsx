@@ -288,7 +288,11 @@ describe("the / palette", () => {
         .slice(0, 2),
     ).toEqual(["columns-2", "columns-3"]);
     expect(searchBlockEntries("hd2")[0].id).toBe("h2");
-    expect(searchBlockEntries("pict").map((entry) => entry.id)).toEqual(["image", "galleryImage"]);
+    expect(searchBlockEntries("pict").map((entry) => entry.id)).toEqual([
+      "image",
+      "galleryImage",
+      "generateImage",
+    ]);
     expect(foldForSearch("  Écrire ")).toBe("ecrire");
     // Grouped only while nothing is typed: Enter takes the first, best match.
     expect(blockPaletteItems("warn")[0].section).toBeUndefined();

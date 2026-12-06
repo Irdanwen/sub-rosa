@@ -23,7 +23,12 @@ import type { RewriteKind } from "../../lib/tauri";
 import { askAboutSelection } from "../../lib/ask-selection";
 import { docToMarkdown } from "../../lib/note-markdown";
 import { normalizeHref } from "./links";
-import { insertImageFromFile, requestGalleryImage } from "./noteImageInsert";
+import {
+  insertImageFromFile,
+  passageAtSelection,
+  requestGalleryImage,
+  requestIllustration,
+} from "./noteImageInsert";
 
 /**
  * The toolbar that follows a selection.
@@ -547,6 +552,16 @@ export function SelectionToolbar({
           >
             {t("From the gallery")}
           </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setImageMenuOpen(false);
+              requestIllustration(editor, { kind: "prompt", pos: editor.state.selection.from });
+            }}
+          >
+            {t("Generate an image")}
+          </button>
         </div>
       ) : null}
       {menuOpen ? (
@@ -573,6 +588,23 @@ export function SelectionToolbar({
               {entry.needsInput ? <span aria-hidden>…</span> : null}
             </button>
           ))}
+          {/* Not a rewrite: it adds a picture after the passage, made from a
+              prompt the person reads first (ADR-0177). */}
+          <span className="rewrite-menu-divider" aria-hidden />
+          <button
+            type="button"
+            role="menuitem"
+            style={{ "--item-index": REWRITES.length } as CSSProperties}
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setMenuOpen(false);
+              const { passage, pos } = passageAtSelection(editor);
+              requestIllustration(editor, { kind: "passage", passage, pos });
+            }}
+          >
+            {t("Illustrate this passage")}
+          </button>
         </div>
       ) : null}
     </>

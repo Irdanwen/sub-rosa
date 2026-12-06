@@ -18,6 +18,7 @@
 import type { Editor } from "@tiptap/react";
 import { NodeSelection } from "@tiptap/pm/state";
 import { IconDotGrid2x3 } from "central-icons/IconDotGrid2x3";
+import { IconImageSparkle } from "central-icons/IconImageSparkle";
 import { IconPlusSmall } from "central-icons/IconPlusSmall";
 import { IconSquareBehindSquare1 } from "central-icons/IconSquareBehindSquare1";
 import { IconTrashCan } from "central-icons/IconTrashCan";
@@ -25,6 +26,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import { t } from "../../lib/i18n";
 import { TURN_INTO_ENTRIES } from "./blockCatalog";
 import { type BlockRange, blockAt, deleteBlock, duplicateBlock, selectBlockText } from "./blockOps";
+import { requestIllustration } from "./noteImageInsert";
 import { NoteMenu, type NoteMenuEntry } from "./NoteMenu";
 import { TABLE_ACTIONS } from "./tableActions";
 
@@ -237,6 +239,35 @@ export function BlockHandle({
       });
     }
     entries.push({ kind: "separator", id: "after-table" });
+  }
+  // A picture made from the block (ADR-0177): after a passage, or offered in
+  // place of a picture, never swapped in without the person choosing it.
+  if (TEXT_BLOCKS.has(block.node.type.name) && block.node.textContent.trim()) {
+    entries.push({
+      id: "illustrate",
+      label: t("Illustrate this passage"),
+      Icon: IconImageSparkle,
+      run: () =>
+        requestIllustration(editor, {
+          kind: "passage",
+          passage: block.node.textContent,
+          pos: block.to,
+        }),
+    });
+  }
+  if (block.node.type.name === "noteImage" && block.node.attrs.asset) {
+    entries.push({
+      id: "replace-generated",
+      label: t("Replace with a generated image"),
+      Icon: IconImageSparkle,
+      run: () =>
+        requestIllustration(editor, {
+          kind: "replace",
+          pos: block.from,
+          prompt: String(block.node.attrs.alt ?? ""),
+          replace: String(block.node.attrs.asset),
+        }),
+    });
   }
   if (hovered.narrow) {
     entries.push({

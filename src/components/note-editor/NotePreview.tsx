@@ -14,12 +14,27 @@ import { noteEditorExtensions } from "./extensions";
 import { SelectionToolbar } from "./SelectionToolbar";
 import { BlockHandle } from "./BlockHandle";
 import { FormattingBar } from "./FormattingBar";
-import { insertImageFromGallery, setNoteMediaHost } from "./noteImageInsert";
+import {
+  ILLUSTRATION_META,
+  type IllustrateRequest,
+  insertImageFromGallery,
+  insertPendingImage,
+  landPendingImages,
+  setNoteMediaHost,
+  swapPendingJob,
+} from "./noteImageInsert";
+import { registerIllustrationTarget } from "../../lib/note-illustration";
 import { GalleryPicker } from "../studio/GalleryPicker";
 import { InlineNotice } from "../ui/InlineNotice";
 import { useWordProcessor } from "../../lib/note-word-processor";
 import "../../styles/note-editing.css";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+// The window that makes a picture carries the Studio's model picker: loaded
+// the first time someone asks for a picture, not with every note.
+const IllustrateDialog = lazy(() =>
+  import("./IllustrateDialog").then((module) => ({ default: module.IllustrateDialog })),
+);
 
 type NotePreviewProps = {
   noteId: string;
@@ -62,6 +77,10 @@ export function NotePreview({
   const barShown = wordProcessor && !docked && editable;
   // Where a gallery picture will land, while the gallery is open.
   const [galleryAt, setGalleryAt] = useState<number | null>(null);
+  const [illustrate, setIllustrate] = useState<IllustrateRequest | null>(null);
+  // The latest onChange, for writes that do not come from a blur.
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   // Why the last picture did not make it into the note.
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const keyboardInset = useKeyboardInset();
@@ -144,9 +163,30 @@ export function NotePreview({
 
   useEffect(() => {
     if (!editor) return;
-    setNoteMediaHost(editor, { onError: setMediaNotice, openGallery: setGalleryAt });
-    return () => setNoteMediaHost(editor, null);
-  }, [editor]);
+    setNoteMediaHost(editor, {
+      onError: setMediaNotice,
+      openGallery: setGalleryAt,
+      noteId,
+      openIllustrate: setIllustrate,
+    });
+    // A picture made for this note lands here while it is open (ADR-0177).
+    const unregister = registerIllustrationTarget(noteId, {
+      land: (job, asset) => landPendingImages(editor, job, asset),
+    });
+    // Its wait, its arrival and its removal are written at once unless the
+    // note is being typed in (then the blur writes them): a wait that is not
+    // in the file is a picture the note never gets.
+    const persist = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.getMeta(ILLUSTRATION_META) || editor.isFocused) return;
+      onChangeRef.current(noteId, docToMarkdown(editor.state.doc));
+    };
+    editor.on("transaction", persist);
+    return () => {
+      editor.off("transaction", persist);
+      setNoteMediaHost(editor, null);
+      unregister();
+    };
+  }, [editor, noteId]);
 
   // A notice about a picture is about the gesture just made; it goes once it
   // has been read.
@@ -312,6 +352,19 @@ export function NotePreview({
             void insertImageFromGallery(editor, artifact.fileName, galleryAt);
           }}
         />
+      ) : null}
+      {editor && illustrate ? (
+        <Suspense fallback={null}>
+          <IllustrateDialog
+            request={illustrate}
+            noteId={noteId}
+            onClose={() => setIllustrate(null)}
+            onQueued={(job, request) => {
+              if (request.swapJob) swapPendingJob(editor, request.swapJob, job);
+              else if (!request.replace) insertPendingImage(editor, request.pos, job);
+            }}
+          />
+        </Suspense>
       ) : null}
       {editor && rewriteRun ? (
         <RewritePanel

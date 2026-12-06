@@ -260,6 +260,7 @@ describe("the block palette", () => {
       ["Text", "Code block"],
       ["Images and links", "Image"],
       ["Images and links", "Image from the gallery"],
+      ["Images and links", "Generate an image"],
       ["Images and links", "Link card"],
       ["Layout", "Info callout"],
       ["Layout", "Tip callout"],

@@ -44,6 +44,8 @@ import {
 import { openExternalUrl } from "../../lib/tauri";
 import { EmptyState } from "../ui/EmptyState";
 import { normalizeHref } from "./links";
+import { acceptReplacement } from "./noteImageInsert";
+import { PendingIllustration, ReplacementOffer } from "./IllustrationViews";
 import { NoteImageViewer } from "./NoteImageViewer";
 import "../../styles/note-blocks.css";
 
@@ -58,7 +60,29 @@ function widthAttribute(width: number | null) {
   return width === null || width >= 100 ? null : width;
 }
 
-export function NoteImageView({ node, updateAttributes, selected, editor }: NodeViewProps) {
+export function NoteImageView(props: NodeViewProps) {
+  const job = String(props.node.attrs.job ?? "");
+  // A picture still being made has no file yet: its wait, in its place.
+  if (!props.node.attrs.asset && job) {
+    return (
+      <NodeViewWrapper
+        as="figure"
+        className="note-image"
+        data-selected={props.selected || undefined}
+        data-pending=""
+      >
+        <div className="note-image-row">
+          <div className="note-image-frame">
+            <PendingIllustration editor={props.editor} job={job} />
+          </div>
+        </div>
+      </NodeViewWrapper>
+    );
+  }
+  return <NoteImageFile {...props} />;
+}
+
+function NoteImageFile({ node, updateAttributes, selected, editor, getPos }: NodeViewProps) {
   const asset = String(node.attrs.asset ?? "");
   const alt = String(node.attrs.alt ?? "");
   const width = imageWidth(node.attrs.width);
@@ -225,6 +249,11 @@ export function NoteImageView({ node, updateAttributes, selected, editor }: Node
         }}
       />
       {alt ? <figcaption className="note-image-caption">{alt}</figcaption> : null}
+      <ReplacementOffer
+        editor={editor}
+        asset={asset}
+        onAccept={(next) => acceptReplacement(editor, getPos(), next)}
+      />
       {viewing ? (
         <NoteImageViewer asset={asset} caption={alt} onClose={() => setViewing(false)} />
       ) : null}

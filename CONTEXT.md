@@ -232,6 +232,18 @@ so; it is never a broken image.
 _Avoid_: attachment (that is a file given to the assistant), artifact (that is
 a Studio gallery file), media (that is Studio's generated media).
 
+**Pending image** (image en cours):
+A note image still being generated, written `![caption](note-job:<id>)`: the
+id is the durable render (`media_jobs`) that will become its file (ADR-0177).
+The note shows the Studio's veil in its place, then the picture, wherever the
+note is when it lands; a failure stays in place with the next thing to do.
+**Illustrate** (illustrer) is the gesture that asks for one: from `/`, from a
+passage (a private text model drafts the prompt, which the person edits
+before anything is spent), or in place of a picture, where the result is a
+**replacement offer** that changes nothing until it is picked (ADR-0038).
+_Avoid_: placeholder (that is the upload marker of a file being copied in),
+generation (too vague: say pending image or render).
+
 **Callout** (encadré):
 A quote that says what kind of thing it holds: info, tip, important, warning
 or caution, written `> [!NOTE]` and so on. The kind is carried by its label,

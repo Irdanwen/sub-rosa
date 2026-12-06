@@ -29,6 +29,7 @@ import { IconGlobe } from "central-icons/IconGlobe";
 import { IconH1 } from "central-icons/IconH1";
 import { IconH2 } from "central-icons/IconH2";
 import { IconH3 } from "central-icons/IconH3";
+import { IconImageSparkle } from "central-icons/IconImageSparkle";
 import { IconImages1 } from "central-icons/IconImages1";
 import { IconListBullets } from "central-icons/IconListBullets";
 import { IconNumberedList } from "central-icons/IconNumberedList";
@@ -39,7 +40,7 @@ import type { ComponentType } from "react";
 import { t } from "../../lib/i18n";
 import { CALLOUT_KINDS, type CalloutKind } from "../../lib/note-markdown";
 import { CALLOUT_ICONS, calloutLabel } from "./blockViews";
-import { insertImageFromFile, requestGalleryImage } from "./noteImageInsert";
+import { insertImageFromFile, requestGalleryImage, requestIllustration } from "./noteImageInsert";
 
 export type BlockGroup = "text" | "images" | "layout";
 
@@ -226,6 +227,16 @@ const IMAGES: BlockEntry[] = [
     aliases: ["picture", "photo", "studio", "generated"],
     Icon: IconImages1,
     insert: (editor) => requestGalleryImage(editor),
+  },
+  {
+    id: "generateImage",
+    label: t("Generate an image"),
+    hint: "",
+    group: "images",
+    aliases: ["ai", "illustrate", "illustration", "picture", "draw", "create"],
+    Icon: IconImageSparkle,
+    insert: (editor) =>
+      requestIllustration(editor, { kind: "prompt", pos: editor.state.selection.from }),
   },
   {
     id: "linkCard",
