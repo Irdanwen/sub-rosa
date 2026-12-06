@@ -52,6 +52,53 @@ export function visibleArtifacts(
   });
 }
 
+/** The views a gallery picker offers. "All" and "Favorites" always; a kind
+ * only when the slot takes more than that kind, since a slot that takes
+ * nothing but images has nothing for an "Images" filter to remove. */
+export type PickerView = Extract<GalleryView, "all" | "image" | "video" | "audio" | "favorites">;
+
+export function pickerViews(kinds: readonly ArtifactKind[]): PickerView[] {
+  const takesAudio = kinds.some((kind) => AUDIO_KINDS.includes(kind));
+  const buckets = [
+    kinds.includes("image") ? ("image" as const) : null,
+    kinds.includes("video") ? ("video" as const) : null,
+    takesAudio ? ("audio" as const) : null,
+  ].filter((view): view is "image" | "video" | "audio" => view !== null);
+  return ["all", ...(buckets.length > 1 ? buckets : []), "favorites"];
+}
+
+/** What a gallery picker offers. Unlike the gallery's own views, a file
+ * filed in a folder stays in "All": the picker has no folders, and a file it
+ * cannot reach is a file the slot cannot take. Hidden files stay hidden, as
+ * they do everywhere but the Hidden view. */
+export function pickableArtifacts(
+  items: StudioArtifact[],
+  library: StudioLibrary,
+  { view, query = "" }: { view: PickerView; query?: string },
+): StudioArtifact[] {
+  const needle = query.trim().toLowerCase();
+  return items.filter((item) => {
+    const mark = markOf(library, item);
+    if (mark?.hidden) return false;
+    if (view === "image" && item.kind !== "image") return false;
+    if (view === "video" && item.kind !== "video") return false;
+    if (view === "audio" && !AUDIO_KINDS.includes(item.kind)) return false;
+    if (view === "favorites" && !mark?.favorite) return false;
+    return matchesQuery(item, needle);
+  });
+}
+
+/** Whether a file answers a search, already trimmed and lower-cased: by what
+ * made it (prompt, model) or by what it is called. An empty search keeps all. */
+export function matchesQuery(item: StudioArtifact, needle: string): boolean {
+  return (
+    !needle ||
+    [item.prompt, item.model, item.title].some((field) =>
+      (field ?? "").toLowerCase().includes(needle),
+    )
+  );
+}
+
 /** Filed in a folder that still exists. A folder deleted on another device
  * while this one filed into it must not leave a file nowhere to be seen. */
 function isFiled(library: StudioLibrary, collectionId: string | null | undefined): boolean {
