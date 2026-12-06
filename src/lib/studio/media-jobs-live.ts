@@ -85,21 +85,34 @@ export function useRunningMediaJobs(): MediaJob[] {
 // its count lives here, beside the rows, and not in the surface's state,
 // which went back to zero the moment the surface was left.
 let rendersInFlight = 0;
+/** The same count, for the renders asked from a project's creation space,
+ * keyed by the space (its project may not be made yet, and gets its id
+ * mid-render): its media shows them as tiles that are still rendering. */
+const inFlightByProject = new Map<string, number>();
 const inFlightListeners = new Set<() => void>();
 
 function announceInFlight() {
   for (const listener of inFlightListeners) listener();
 }
 
-/** Count `count` renders until the returned release is called, once. */
-export function beginRenders(count = 1): () => void {
+/** Count `count` renders until the returned release is called, once. A
+ * render asked from a creation space names the space. */
+export function beginRenders(count = 1, project?: string): () => void {
   rendersInFlight += count;
+  if (project !== undefined) {
+    inFlightByProject.set(project, (inFlightByProject.get(project) ?? 0) + count);
+  }
   announceInFlight();
   let released = false;
   return () => {
     if (released) return;
     released = true;
     rendersInFlight -= count;
+    if (project !== undefined) {
+      const left = (inFlightByProject.get(project) ?? 0) - count;
+      if (left > 0) inFlightByProject.set(project, left);
+      else inFlightByProject.delete(project);
+    }
     announceInFlight();
   };
 }
@@ -109,6 +122,15 @@ function subscribeInFlight(listener: () => void): () => void {
   return () => {
     inFlightListeners.delete(listener);
   };
+}
+
+/** The synchronous renders a creation space's media is waiting for. */
+export function useCreationRendersInFlight(project: string): number {
+  return useSyncExternalStore(
+    subscribeInFlight,
+    () => inFlightByProject.get(project) ?? 0,
+    () => 0,
+  );
 }
 
 /** The synchronous renders still on their way, whichever surface asked. */

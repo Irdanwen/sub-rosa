@@ -116,7 +116,20 @@ type ReadyQuote = {
   signatures: Record<string, string>;
 };
 
-export function ProjectStudio({ catalog }: { catalog: MediaCatalog }) {
+export function ProjectStudio({
+  catalog,
+  openRequest: asked,
+  onOpenRequestApplied,
+  onCreate,
+}: {
+  catalog: MediaCatalog;
+  /** A project to open by id, on a section: from its creation space, or
+   * from the home's "Open the project". Consumed once. */
+  openRequest?: { projectId: string; section: Section };
+  onOpenRequestApplied?: () => void;
+  /** Opens a project's creation space (ADR-0170). */
+  onCreate?: (projectId: string) => void;
+}) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<StudioProject | null>(null);
   const current = useRef<StudioProject | null>(null);
@@ -515,6 +528,26 @@ export function ProjectStudio({ catalog }: { catalog: MediaCatalog }) {
       abort.current?.abort();
     };
   }, []);
+  // A project asked for by id opens on the section asked for; it wins over
+  // the last project the mount would otherwise reopen. Once per request: the
+  // functions it calls are the component's own, read at that moment.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per request
+  useEffect(() => {
+    if (!asked) return;
+    const request = ++openRequest.current;
+    const version = epoch.current;
+    void getProject(asked.projectId)
+      .then(async (value) => {
+        if (!value || request !== openRequest.current || version !== epoch.current) {
+          if (!value) setError(t("This project is no longer available."));
+          return;
+        }
+        await open(value, request);
+        if (request === openRequest.current) setSection(asked.section);
+      })
+      .catch(report)
+      .finally(() => onOpenRequestApplied?.());
+  }, [asked]);
   const acceptReading = async (row: ShotListDto) => {
     const active = current.current;
     if (!active || row.noteId !== active.document.readingNoteId) return;
@@ -1364,11 +1397,22 @@ export function ProjectStudio({ catalog }: { catalog: MediaCatalog }) {
                         void getProject(item.id)
                           .then(async (value) => {
                             if (
-                              value &&
-                              request === openRequest.current &&
-                              version === epoch.current
+                              !value ||
+                              request !== openRequest.current ||
+                              version !== epoch.current
                             )
-                              await open(value, request);
+                              return;
+                            // A project with neither a script nor shots is a
+                            // creation: it opens where it is made.
+                            if (
+                              onCreate &&
+                              !value.document.script?.trim() &&
+                              value.document.shots.length === 0
+                            ) {
+                              onCreate(value.id);
+                              return;
+                            }
+                            await open(value, request);
                           })
                           .catch(report);
                       }}
@@ -1445,6 +1489,16 @@ export function ProjectStudio({ catalog }: { catalog: MediaCatalog }) {
             >
               {t("All projects")}
             </button>
+            {onCreate ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy || mediaSaving || exporting}
+                onClick={() => onCreate(project.id)}
+              >
+                {t("Create")}
+              </button>
+            ) : null}
             <input
               key={`${project.id}:${openSession}`}
               aria-label={t("Project name")}

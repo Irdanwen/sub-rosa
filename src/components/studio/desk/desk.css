@@ -616,3 +616,13 @@ button.studio-filmstrip-tile:active {
 .studio-desk-source {
   justify-content: flex-start;
 }
+
+/* An active switch in the room is the room's gold, like its send button:
+ * a white track was the loudest thing on a desk (ADR-0170). */
+.studio-scope .switch[data-state="checked"] {
+  background: var(--studio-accent);
+}
+
+.studio-scope .switch[data-state="checked"] .switch-thumb {
+  background: var(--studio-on-accent);
+}

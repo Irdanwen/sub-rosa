@@ -13,10 +13,14 @@ import {
   useEffect,
   useRef,
 } from "react";
+import { createPortal } from "react-dom";
 import { t } from "../../../lib/i18n";
 import { useKeyboardInset } from "../../../lib/keyboard-inset";
 import { formatCredits } from "../../../lib/studio/catalog";
+import type { StudioRewriteKind } from "../../../lib/studio/studio-rewrite";
 import { Spinner } from "../../ui/Spinner";
+import { AiRewrite } from "../AiRewrite";
+import { useCreationPlace, useCreationSendSlot } from "../../../lib/studio/creation-place";
 
 /** Why send cannot be pressed yet, and what to press about it where there is
  * something. */
@@ -56,6 +60,7 @@ export function DockComposer({
   blocker,
   children,
   fieldRef,
+  rewrite,
 }: {
   /** The instruction. Leave it out for a tool that takes no words (an
    * upscale): the card then holds only what `children` puts in it. */
@@ -81,7 +86,12 @@ export function DockComposer({
   children?: ReactNode;
   /** The field, for a caller that inserts at the caret (an audio tag). */
   fieldRef?: RefObject<HTMLTextAreaElement>;
+  /** What kind of prompt this is, for the wand of a creation panel, and the
+   * model it is written for. The desks and the phone do not draw the wand. */
+  rewrite?: { kind: StudioRewriteKind; modelId?: string; modelName?: string };
 }) {
+  const creation = useCreationPlace();
+  const sendSlot = useCreationSendSlot();
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const field = fieldRef ?? ownRef;
   // The field grows with the instruction, up to a few lines.
@@ -99,21 +109,90 @@ export function DockComposer({
     if (canSend && !busy) onSend();
   };
 
+  const textarea =
+    value !== undefined ? (
+      <textarea
+        ref={field}
+        className="stage-dock-field"
+        value={value}
+        rows={1}
+        maxLength={maxLength}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        onChange={(event) => onChange?.(event.target.value)}
+        onKeyDown={onKeyDown}
+      />
+    ) : null;
+  // In a creation panel the field carries the wand: the rewrite is proposed
+  // under it and applied only when accepted (ADR-0038).
+  const written =
+    creation && rewrite && textarea && value !== undefined ? (
+      <AiRewrite
+        label={ariaLabel ?? t("Prompt")}
+        value={value}
+        onAccept={(text) => onChange?.(text)}
+        disabled={busy}
+        field={textarea}
+        request={() =>
+          value.trim()
+            ? {
+                kind: rewrite.kind,
+                text: value,
+                context: rewrite.modelId
+                  ? { targetModel: { id: rewrite.modelId, name: rewrite.modelName } }
+                  : undefined,
+              }
+            : undefined
+        }
+      />
+    ) : (
+      textarea
+    );
+  // ...and Generate stands at the panel's foot, full width, its price in it.
+  const panelSend =
+    creation && sendSlot
+      ? createPortal(
+          <>
+            <button
+              type="button"
+              className="btn btn-primary studio-create-generate"
+              aria-busy={busy ? "true" : undefined}
+              disabled={!canSend || busy}
+              onClick={onSend}
+            >
+              {busy ? <Spinner /> : null}
+              <span>{sendLabel}</span>
+              {cost !== undefined && !busy ? (
+                <span className="studio-create-generate-cost">{formatCredits(cost)}</span>
+              ) : null}
+            </button>
+            {blocker ? (
+              <p className="studio-create-missing">{blocker.text}</p>
+            ) : !canSend && value !== undefined && !value.trim() ? (
+              // What is missing, said rather than left to a greyed button.
+              <p className="studio-create-missing">{t("Write what to make, then generate.")}</p>
+            ) : null}
+            {blocker?.actions?.length ? (
+              <div className="stage-dock-actions">
+                {blocker.actions.map((action) => (
+                  <button
+                    key={action.label}
+                    type="button"
+                    className="stage-dock-action"
+                    onClick={action.onAction}
+                  >
+                    {action.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </>,
+          sendSlot,
+        )
+      : null;
   return (
     <div className="stage-dock-composer">
-      {value !== undefined ? (
-        <textarea
-          ref={field}
-          className="stage-dock-field"
-          value={value}
-          rows={1}
-          maxLength={maxLength}
-          placeholder={placeholder}
-          aria-label={ariaLabel}
-          onChange={(event) => onChange?.(event.target.value)}
-          onKeyDown={onKeyDown}
-        />
-      ) : null}
+      {written}
       {suggestions && suggestions.length > 0 && !value?.trim() ? (
         <fieldset className="stage-dock-suggestions" aria-label={t("Suggestions")}>
           {suggestions.map((suggestion) => (
@@ -132,25 +211,29 @@ export function DockComposer({
       {children}
       <div className="stage-dock-bar">
         <div className="stage-dock-lead">{tools}</div>
-        <div className="stage-dock-send">
-          {cost !== undefined && !busy ? (
-            <span className="stage-dock-cost">{formatCredits(cost)}</span>
-          ) : null}
-          <button
-            type="button"
-            className="stage-send"
-            aria-label={sendLabel}
-            title={sendLabel}
-            aria-busy={busy ? "true" : undefined}
-            disabled={!canSend || busy}
-            onClick={onSend}
-          >
-            {busy ? <Spinner /> : <IconArrowUp size={18} aria-hidden />}
-          </button>
-        </div>
+        {creation ? (
+          panelSend
+        ) : (
+          <div className="stage-dock-send">
+            {cost !== undefined && !busy ? (
+              <span className="stage-dock-cost">{formatCredits(cost)}</span>
+            ) : null}
+            <button
+              type="button"
+              className="stage-send"
+              aria-label={sendLabel}
+              title={sendLabel}
+              aria-busy={busy ? "true" : undefined}
+              disabled={!canSend || busy}
+              onClick={onSend}
+            >
+              {busy ? <Spinner /> : <IconArrowUp size={18} aria-hidden />}
+            </button>
+          </div>
+        )}
       </div>
-      {blocker ? <p className="stage-dock-hint">{blocker.text}</p> : null}
-      {blocker?.actions?.length ? (
+      {!creation && blocker ? <p className="stage-dock-hint">{blocker.text}</p> : null}
+      {!creation && blocker?.actions?.length ? (
         <div className="stage-dock-actions">
           {blocker.actions.map((action) => (
             <button

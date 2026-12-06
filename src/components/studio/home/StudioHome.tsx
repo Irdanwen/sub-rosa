@@ -8,6 +8,7 @@ import type { MediaCatalog } from "../../../lib/studio/types";
 import type { StudioPlace } from "../studio-place";
 import { HomeMosaic } from "./HomeMosaic";
 import { HomeRequest } from "./HomeRequest";
+import { readLastProject } from "./home-request";
 import "./home.css";
 
 type Tile = { label: string; description: string; cover: string; to: StudioPlace };
@@ -36,20 +37,21 @@ export function StudioHome({
       label: t("Image"),
       description: t("Draw from a prompt, then retouch it, upscale it or use it in a composition."),
       cover: imageCover,
-      // The tile starts the desk afresh; the bar's media switch keeps the tool.
-      to: { place: "desk", desk: "image", tool: "create" },
+      // A tile opens the last project in its mode, or an untitled one that
+      // its first render makes (ADR-0170).
+      to: { place: "project", mode: "image" },
     },
     {
       label: t("Video"),
       description: t("Animate a picture or write a shot."),
       cover: videoCover,
-      to: { place: "desk", desk: "video" },
+      to: { place: "project", mode: "video" },
     },
     {
       label: t("Audio"),
       description: t("A voice, a sound effect or a piece of music."),
       cover: audioCover,
-      to: { place: "desk", desk: "audio" },
+      to: { place: "project", mode: "audio" },
     },
     {
       label: t("Assemble"),
@@ -87,7 +89,13 @@ export function StudioHome({
               className="studio-home-tile"
               aria-label={tile.label}
               aria-describedby={`${describedBy}-${index}`}
-              onClick={() => onOpen(tile.to)}
+              onClick={() =>
+                onOpen(
+                  tile.to.place === "project"
+                    ? { ...tile.to, projectId: readLastProject() ?? undefined }
+                    : tile.to,
+                )
+              }
             >
               <TileCover src={tile.cover} />
               <span className="studio-home-tile-label">{tile.label}</span>

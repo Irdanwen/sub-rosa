@@ -18,6 +18,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MediaError, mediaJson, mediaRaw } from "./client";
+import { useCreationPlace } from "./creation-place";
 import { rememberRenderMs, renderEtaKey } from "./render-eta";
 import { ensureNotificationPermission } from "../notifications";
 import type { ArtifactFile } from "./types";
@@ -204,6 +205,9 @@ export interface MediaJob {
    * "workflow" for a durable run's renders. The Studio surfaces leave
    * workflow jobs alone — the run files and dismisses them itself. */
   source?: string;
+  /** The Studio project the render was queued for (ADR-0170): Rust files it
+   * there when it lands, and the project's media shows it while it renders. */
+  projectId?: string;
   /** What the queuing surface asked to get back with the result (a
    * retouch's version lineage). A failed zone merge sets `compositeFailed`. */
   clientContext?: Record<string, unknown>;
@@ -392,13 +396,18 @@ function useDurableJobs(
     return () => window.clearInterval(tick);
   }, []);
 
+  // Queued from a project's creation space, the row names the project, and
+  // Rust files the render there when it lands, webview awake or not
+  // (ADR-0170). Elsewhere there is no space and nothing changes.
+  const creation = useCreationPlace();
   const start = useCallback(
     async (options: StartJobOptions) => {
-      const job = await queueAndHandOff(options);
+      const projectId = options.projectId ?? (await creation?.project());
+      const job = await queueAndHandOff(projectId ? { ...options, projectId } : options);
       ingest([job]);
       return job;
     },
-    [ingest],
+    [ingest, creation],
   );
 
   /** Stop watching one job. The backend keeps rendering (and has already

@@ -177,7 +177,12 @@ describe("the home's request box", () => {
     expect(window.localStorage.getItem(LAST_PROJECT_KEY)).toBe(saves[0].request.id);
     expect(screen.getByRole("img", { name: "A lighthouse" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Open the project" }));
-    expect(onOpen).toHaveBeenCalledWith({ place: "projects", section: "films" });
+    // This project, by its id, in its creation space.
+    expect(onOpen).toHaveBeenCalledWith({
+      place: "project",
+      projectId: saves[0].request.id,
+      mode: "image",
+    });
     // A second picture goes to the same project, not to a second new one.
     expect(screen.getByRole("button", { name: "Project, Untitled project" })).toBeInTheDocument();
   });

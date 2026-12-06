@@ -11,7 +11,11 @@ export type GalleryView =
   | "audio"
   | "favorites"
   | "collections"
-  | "hidden";
+  | "hidden"
+  /** A project's media only (ADR-0170): what came from outside the app,
+   * and what is 4K or larger. They cut across, like favourites. */
+  | "imported"
+  | "4k";
 
 export const AUDIO_KINDS: ArtifactKind[] = ["music", "speech", "sfx"];
 
@@ -20,7 +24,32 @@ export type GalleryFilter = {
   /** The open folder, for the `collections` view. */
   collectionId?: string | null;
   query?: string;
+  /** A project's media: only the files that belong to it. `null` is a
+   * project not made yet, which holds nothing. Absent, the whole gallery. */
+  projectId?: string | null;
 };
+
+/** The long side a file must reach to read as 4K. */
+const FOUR_K_LONG_SIDE = 3840;
+
+/** A file someone brought in rather than made here: an import names no
+ * model and carries no origin (`import-asset.ts`). */
+export function isImported(item: StudioArtifact): boolean {
+  // A still read out of a clip, a retouch and a continued shot are saved
+  // without a model too, but were made here.
+  return !item.model && !item.origin && !item.sourceArtifactId && !item.edit && !item.parentId;
+}
+
+/** A picture or clip whose measured long side is 4K or more. A file not
+ * measured yet is not counted: the measure arrives the first time it shows. */
+export function isFourK(item: StudioArtifact): boolean {
+  return Math.max(item.width ?? 0, item.height ?? 0) >= FOUR_K_LONG_SIDE;
+}
+
+/** Whether a file belongs to a project: its native membership (ADR-0170). */
+export function inProject(item: StudioArtifact, projectId: string): boolean {
+  return Boolean(item.projectIds?.includes(projectId));
+}
 
 /** What the gallery shows, shared by the phone and the desktop. A file filed
  * in a folder leaves the kind views, as a note filed in a folder leaves the
@@ -28,10 +57,12 @@ export type GalleryFilter = {
 export function visibleArtifacts(
   items: StudioArtifact[],
   library: StudioLibrary,
-  { view, collectionId = null, query = "" }: GalleryFilter,
+  { view, collectionId = null, query = "", projectId }: GalleryFilter,
 ): StudioArtifact[] {
   const needle = query.trim().toLowerCase();
   return items.filter((item) => {
+    if (projectId === null) return false;
+    if (projectId !== undefined && !inProject(item, projectId)) return false;
     const mark = markOf(library, item);
     if (view === "hidden") {
       if (!mark?.hidden) return false;
@@ -42,6 +73,8 @@ export function visibleArtifacts(
     if (view === "video" && item.kind !== "video") return false;
     if (view === "audio" && !AUDIO_KINDS.includes(item.kind)) return false;
     if (view === "favorites" && !mark?.favorite) return false;
+    if (view === "imported" && !isImported(item)) return false;
+    if (view === "4k" && !isFourK(item)) return false;
     if (view === "collections" && (!collectionId || mark?.collectionId !== collectionId)) {
       return false;
     }

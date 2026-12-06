@@ -1083,6 +1083,14 @@ metadata names the project (`project_ids`).
 _Avoid_: library (that is the chat **Library**), gallery (that is every
 file), media pool.
 
+**Creation space**:
+A Studio project's place for making things: the creation panel on the left
+(Image, Video or Audio, the desks drawn as a panel) and the project's media
+library in the middle, where what is made there lands (ADR-0170). Its other
+space is the Timeline. An untitled project is made by the first render that
+needs it, never by opening the space.
+_Avoid_: desk (that is one kind of media's screen on its own), creation tab.
+
 **Stage**:
 The dark surface a Studio result is shown on, in both themes: the picture
 gets every pixel, and the controls float over it on frosted glass. Born in
@@ -1163,7 +1171,8 @@ A picture of a person wearing a garment, made with `/image/multi-edit` from a
 photo of each, from the Studio or a `subrosa:tryon` card in a chat.
 
 **Collection**:
-A named group of gallery files, shown to the user as a folder ("Dossier"). A
+A named group of gallery files, shown to the user as a collection
+("Collection") since the Creation space (ADR-0170; it read "folder" before). A
 file is in at most one collection; deleting a collection never deletes its
 files, they go back to the whole gallery. Stored in `studio_collections` and
 synchronised with the account (ADR-0073).

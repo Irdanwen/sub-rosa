@@ -151,6 +151,8 @@ pub async fn media_job_start(
         parent_handoff_seconds: request.parent_handoff_seconds,
         cost_credits: request.cost_credits,
         source: request.source,
+        // Written below, after the row exists, and only when it is valid.
+        project_id: None,
         created_at: String::new(),
         updated_at: String::new(),
     };
@@ -1142,6 +1144,7 @@ mod tests {
             parent_handoff_seconds: None,
             cost_credits: None,
             source: source.map(str::to_string),
+            project_id: None,
             created_at: String::new(),
             updated_at: String::new(),
         }

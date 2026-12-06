@@ -14,6 +14,8 @@
 import { t } from "../../lib/i18n";
 import { OPEN_STUDIO_TAB_EVENT, STUDIO_TAB_STORAGE_KEY } from "./studio-keys";
 import {
+  type CreateMode,
+  type FilmSection,
   locationOf,
   type ProjectSection,
   STUDIO_HOME,
@@ -24,6 +26,7 @@ import {
   studioPlaceFor,
 } from "./studio-place";
 import { StudioHome } from "./home/StudioHome";
+import { CreationSpace } from "./create/CreationSpace";
 import { PortalHost } from "../ui/PortalHost";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRendersInFlight } from "../../lib/studio/media-jobs-live";
@@ -108,6 +111,16 @@ export function StudioView() {
   const [section, setSection] = useState<ProjectSection>(
     initial.place === "projects" ? initial.section : "films",
   );
+  /** A project's creation space, when Projects shows one rather than the
+   * list (ADR-0170). */
+  const [space, setSpace] = useState<{ projectId?: string; mode: CreateMode } | undefined>(
+    initial.place === "project" ? { projectId: initial.projectId, mode: initial.mode } : undefined,
+  );
+  /** A project the film sections open by id, consumed once. */
+  const [filmRequest, setFilmRequest] = useState<
+    { projectId: string; section: FilmSection } | undefined
+  >(undefined);
+  const clearFilmRequest = useCallback(() => setFilmRequest(undefined), []);
   /** Go somewhere. A desk is under the home; the home itself leaves the desk. */
   const go = useCallback((place: StudioPlace) => {
     setLocation(locationOf(place));
@@ -119,6 +132,10 @@ export function StudioView() {
       setDesk(undefined);
     } else if (place.place === "projects") {
       setSection(place.section);
+      setSpace(undefined);
+      if (place.open) setFilmRequest(place.open);
+    } else if (place.place === "project") {
+      setSpace({ projectId: place.projectId, mode: place.mode });
     }
   }, []);
   const place: StudioPlace =
@@ -127,7 +144,9 @@ export function StudioView() {
         ? { place: "desk", desk, tool: desk === "image" ? imageTool : undefined }
         : STUDIO_HOME
       : location === "projects"
-        ? { place: "projects", section }
+        ? space
+          ? { place: "project", projectId: space.projectId, mode: space.mode }
+          : { place: "projects", section }
         : { place: location };
   const { catalog, error, loading, retry } = useMediaCatalog();
   // Synchronous renders write no job row; the desk that runs one says so.
@@ -244,7 +263,12 @@ export function StudioView() {
   // the bar's mark of where the person now is: the desk on a desk, the place
   // elsewhere. Focus the person put somewhere still standing is left alone.
   const bar = useRef<HTMLElement>(null);
-  const placeKey = location === "home" && desk ? `desk:${desk}` : location;
+  const placeKey =
+    location === "home" && desk
+      ? `desk:${desk}`
+      : location === "projects" && space
+        ? "space"
+        : location;
   const firstPlace = useRef(true);
   useEffect(() => {
     if (firstPlace.current) {
@@ -280,7 +304,8 @@ export function StudioView() {
     />
   );
 
-  const tab = place.place === "desk" ? place.desk : place.place;
+  const tab =
+    place.place === "desk" ? place.desk : place.place === "project" ? "space" : place.place;
   // A request from the mosaic is for the place it opened; left before it was
   // taken up (the catalog still loading), it is dropped, not kept for later.
   const onCompose = tab === "image" && imageTool === "compose";
@@ -290,7 +315,8 @@ export function StudioView() {
   useEffect(() => {
     if (!onCompose) setPendingRecipe(undefined);
   }, [onCompose]);
-  const onDesk = tab === "image" || tab === "video" || tab === "audio" || tab === "gallery";
+  const onDesk =
+    tab === "image" || tab === "video" || tab === "audio" || tab === "gallery" || tab === "space";
 
   const body =
     tab === "home" ? (
@@ -351,6 +377,8 @@ export function StudioView() {
       <VideoStudio catalog={catalog} onAssembleChain={assembleChain} onOpenGallery={openGallery} />
     ) : tab === "audio" ? (
       <AudioStudio catalog={catalog} onOpenGallery={openGallery} />
+    ) : tab === "space" && space ? (
+      <CreationSpace projectId={space.projectId} mode={space.mode} catalog={catalog} onPlace={go} />
     ) : tab === "apps" ? (
       // The apps take the whole room, like the Image tools: a library of
       // cards, then a canvas.
@@ -376,7 +404,12 @@ export function StudioView() {
           ]}
         />
         {section === "films" ? (
-          <ProjectStudio catalog={catalog} />
+          <ProjectStudio
+            catalog={catalog}
+            openRequest={filmRequest}
+            onOpenRequestApplied={clearFilmRequest}
+            onCreate={(projectId) => go({ place: "project", projectId, mode: "image" })}
+          />
         ) : section === "bible" ? (
           <BibleStudio
             catalog={catalog}
@@ -422,7 +455,21 @@ export function StudioView() {
                   {t("Studio")}
                 </button>
               </li>
-              {place.place === "home" || place.place === "desk" ? null : (
+              {place.place === "project" ? (
+                <li>
+                  <span className="studio-breadcrumb-separator" aria-hidden>
+                    /
+                  </span>
+                  {/* The space is under Projects; the crumb leads back to the list. */}
+                  <button
+                    type="button"
+                    className="studio-breadcrumb-link"
+                    onClick={() => go({ place: "projects", section: "films" })}
+                  >
+                    {placeLabels.projects}
+                  </button>
+                </li>
+              ) : place.place === "home" || place.place === "desk" ? null : (
                 <li>
                   <span className="studio-breadcrumb-separator" aria-hidden>
                     /
