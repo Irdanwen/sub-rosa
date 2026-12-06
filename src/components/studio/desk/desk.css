@@ -214,6 +214,29 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The arrival chime, on or off in one click (lib/studio/arrival.ts). */
+.studio-chime-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--card);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.studio-chime-toggle[aria-pressed="true"] {
+  color: var(--foreground);
+}
+
+.studio-chime-toggle:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: 2px;
+}
+
 .studio-credits-rate {
   color: var(--brand-ink);
 }

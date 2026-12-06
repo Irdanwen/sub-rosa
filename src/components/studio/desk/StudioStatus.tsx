@@ -3,7 +3,10 @@
 // shows in its Studio header, so a person never has to leave the work to
 // know either.
 
+import { IconMute } from "central-icons/IconMute";
+import { IconSpeaker } from "central-icons/IconSpeaker";
 import { useRef, useState } from "react";
+import { useArrivalSound } from "../../../lib/studio/arrival";
 import { useCarpeDiemCredits } from "../../../lib/carpe-diem-credits";
 import { requestAddCredits } from "../../../lib/credits-events";
 import { usePayPolicy } from "../../../lib/credits-purchase";
@@ -43,6 +46,8 @@ export function StudioStatus({ running }: { running: number }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const badge = credits ? rateBadge(credits.priceMultiplier) : undefined;
+  const [chime, setChime] = useArrivalSound();
+  const chimeLabel = t("Sound when a render arrives");
   return (
     <div className="studio-header-status">
       {running > 0 ? (
@@ -53,6 +58,16 @@ export function StudioStatus({ running }: { running: number }) {
             : t("{count} renders in progress", { count: running })}
         </span>
       ) : null}
+      <button
+        type="button"
+        className="studio-chime-toggle"
+        aria-pressed={chime}
+        aria-label={chimeLabel}
+        title={chimeLabel}
+        onClick={() => setChime(!chime)}
+      >
+        {chime ? <IconSpeaker size={16} aria-hidden /> : <IconMute size={16} aria-hidden />}
+      </button>
       {credits ? (
         <>
           <button

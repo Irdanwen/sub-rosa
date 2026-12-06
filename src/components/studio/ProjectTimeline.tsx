@@ -72,6 +72,7 @@ import { writeTimelineBundle } from "../../lib/studio/timeline/bundle";
 import type { TimelineFormat } from "../../lib/studio/timeline/types";
 import type { MediaCatalog, StudioArtifact } from "../../lib/studio/types";
 import { Popover } from "../ui/Popover";
+import { IdleCanvas } from "./stage/IdleCanvas";
 import { TimelineInspector } from "./TimelineInspector";
 import "./project-timeline.css";
 
@@ -698,6 +699,14 @@ export const ProjectTimeline = forwardRef<TimelineHandle, Props>(function Projec
       <div className="project-timeline-monitor project-timeline-pane">
         <div className="project-timeline-screen">
           <canvas ref={canvas} aria-label={t("Montage preview")} />
+          {value.clips.length === 0 ? (
+            // The monitor before anything is cut: the darkroom's light and
+            // the rose, saying what goes here, gone at the first clip.
+            <IdleCanvas
+              seed="timeline"
+              hint={t("Drag a clip from the media onto a track, or add it with its +.")}
+            />
+          ) : null}
         </div>
         <div className="project-timeline-transport">
           <span className="project-timeline-time">

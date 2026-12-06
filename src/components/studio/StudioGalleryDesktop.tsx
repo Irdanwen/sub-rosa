@@ -52,6 +52,10 @@ import { STUDIO_IMAGE_RECOVERED_EVENT } from "../../lib/studio/image-job-recover
 import { assetKindOf, importAssetFile } from "../../lib/studio/import-asset";
 import { STUDIO_MEDIA_CHANGED_EVENT } from "../../lib/studio/creation-place";
 import { MONTAGE_ARTIFACT_MIME } from "../../lib/studio/editor/montage";
+import { announceArrival, arrivals, reducedMotion } from "../../lib/studio/arrival";
+
+/** How long a landed card keeps its mark: its fade, with room to start. */
+const ARRIVAL_MARK_MS = 1000;
 import {
   canMark,
   deleteCollection,
@@ -120,13 +124,48 @@ export function StudioGalleryDesktop({
   const [dropping, setDropping] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
 
+  // What the media read last, so a render that lands is told from what was
+  // there: it fades in once and the chime says so (lib/studio/arrival.ts).
+  const seen = useRef<Set<string> | undefined>(undefined);
+  const [arrived, setArrived] = useState<ReadonlySet<string>>(() => new Set());
+  const scopeRef = useRef(projectId);
+  scopeRef.current = projectId;
+  const reading = useRef(0);
   const reload = useCallback(async () => {
+    const read = ++reading.current;
     const [entries, marks] = await Promise.all([
       listArtifacts(),
       loadLibrary().catch(() => EMPTY_LIBRARY),
     ]);
+    // A slower, older read never overwrites a newer one (nor replays it).
+    if (read !== reading.current) return;
+    // What this media holds: a project's files, or every file. A file not
+    // filed yet is not seen yet, so it still arrives when it is filed.
+    const scopeId = scopeRef.current;
+    const held = entries.filter(
+      (entry) => scopeId === undefined || (scopeId !== null && inProject(entry, scopeId)),
+    );
+    const landed = arrivals(seen.current, held);
+    seen.current = new Set(held.map((entry) => entry.id));
     setItems(entries);
     setLibrary(marks);
+    if (landed.length) {
+      announceArrival();
+      if (!reducedMotion()) {
+        setArrived((current) => new Set([...current, ...landed]));
+        // The mark lasts the fade: a card not on screen now does not fade in
+        // later, out of context.
+        window.setTimeout(
+          () =>
+            setArrived((current) => {
+              const next = new Set(current);
+              for (const id of landed) next.delete(id);
+              return next;
+            }),
+          ARRIVAL_MARK_MS,
+        );
+      }
+    }
   }, []);
   useEffect(() => {
     void reload().catch((cause) => {
@@ -585,6 +624,14 @@ export function StudioGalleryDesktop({
                       onExport={() => void exportArtifact(artifact)}
                       onDelete={() => setRemoving(artifact)}
                       onAdd={onAddToTimeline ? () => onAddToTimeline(artifact) : undefined}
+                      arrived={arrived.has(artifact.id)}
+                      onArrived={() =>
+                        setArrived((current) => {
+                          const next = new Set(current);
+                          next.delete(artifact.id);
+                          return next;
+                        })
+                      }
                     />
                   ))}
                 </div>
@@ -761,6 +808,8 @@ function GalleryCard({
   onExport,
   onDelete,
   onAdd,
+  arrived,
+  onArrived,
   selected,
 }: {
   artifact: StudioArtifact;
@@ -775,6 +824,9 @@ function GalleryCard({
   onDelete: () => void;
   /** Beside a timeline: the card can be dragged onto a track, or added. */
   onAdd?: () => void;
+  /** A render that just landed: it fades in, once. */
+  arrived?: boolean;
+  onArrived?: () => void;
 }) {
   const label = artifact.title || artifact.prompt?.trim() || artifact.fileName;
   const dragsToTimeline = Boolean(onAdd) && selected === undefined;
@@ -783,6 +835,14 @@ function GalleryCard({
       className="studio-gallery-card"
       data-kind={artifact.kind}
       data-selected={selected ? "true" : undefined}
+      data-arrived={arrived ? "true" : undefined}
+      onAnimationEnd={
+        arrived
+          ? (event) => {
+              if (event.target === event.currentTarget) onArrived?.();
+            }
+          : undefined
+      }
       draggable={dragsToTimeline || undefined}
       onDragStart={
         dragsToTimeline
