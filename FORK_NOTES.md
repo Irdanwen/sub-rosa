@@ -6093,6 +6093,12 @@ vont dans `egress_ledger`, migration 021).
   (`#[path]`), pour que les commandes de P5 et de C4.1 tiennent sous les
   2 000 lignes. Re-fusion : garder le `#[path]`, reporter dans
   `lib_tests.rs` un test qu'upstream ajouterait au module.
+- Fusion de main 1.97.5 (2026-12-06) : `repair_agent_task_statuses_on_app_start`
+  passe telle quelle dans `src-tauri/src/background.rs` (appel
+  `background::repair_agent_task_statuses_on_app_start(app)` dans `setup`),
+  pour que les deux modules et les commandes de l'export de note tiennent sous
+  la taille tenue de `lib.rs` (1 987). Re-fusion : un changement upstream de
+  cette fonction se reporte dans `background.rs`.
 
 
 ## Le client ACP et Claude Code (lot C4.3, 2026-11-16, addenda d'ADR-0127 et d'ADR-0128)

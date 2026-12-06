@@ -1548,7 +1548,7 @@ pub fn run() {
                 screen_awareness::setup(app);
                 meeting_detection::setup(app);
             }
-            repair_agent_task_statuses_on_app_start(app);
+            background::repair_agent_task_statuses_on_app_start(app);
             // Register the iOS background-execution hooks before the app finishes launching:
             // BGTaskScheduler rejects (and throws on) a launch handler registered any later.
             ios_background::setup(app.handle());
@@ -1754,23 +1754,6 @@ fn setup_app_menu(app: &tauri::App) -> tauri::Result<()> {
     }
     macos_menu_icons::install_settings_symbol_on_app_menu();
     Ok(())
-}
-
-fn repair_agent_task_statuses_on_app_start(app: &tauri::App) {
-    let app = app.handle().clone();
-    tauri::async_runtime::spawn(async move {
-        match commands::repositories(&app).await {
-            Ok(repos) => {
-                if let Err(error) = repos.complete_agent_tasks_with_assistant_messages().await {
-                    eprintln!("failed to repair agent task statuses on app startup: {error}");
-                }
-            }
-            Err(error) => eprintln!(
-                "failed to open repositories for agent task status repair: {}",
-                error.message
-            ),
-        }
-    });
 }
 
 #[cfg(desktop)]

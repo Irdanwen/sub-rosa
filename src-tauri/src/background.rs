@@ -149,3 +149,23 @@ pub fn has_pending_work() -> bool {
         // is worth asking for when the outbox is not empty.
         || crate::account::local_work()
 }
+
+/// Agent tasks a past session left queued or running, whose last message
+/// is already the assistant's, are marked complete, once per launch (moved
+/// here from `lib.rs` as it was, to keep that file under its held size).
+pub(crate) fn repair_agent_task_statuses_on_app_start(app: &tauri::App) {
+    let app = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        match crate::commands::repositories(&app).await {
+            Ok(repos) => {
+                if let Err(error) = repos.complete_agent_tasks_with_assistant_messages().await {
+                    eprintln!("failed to repair agent task statuses on app startup: {error}");
+                }
+            }
+            Err(error) => eprintln!(
+                "failed to open repositories for agent task status repair: {}",
+                error.message
+            ),
+        }
+    });
+}
