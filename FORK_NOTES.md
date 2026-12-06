@@ -826,7 +826,7 @@ section « Writing a note (fork) » de [CONTEXT.md](CONTEXT.md).
 | `src/components/note-editor/{IllustrateDialog,IllustrationViews}.tsx`, `src/styles/note-illustrate.css` | (C3) la fenêtre (Dock et sélecteur de modèles du Studio, format, prix) ; l'attente sous le voile du Studio, l'échec et son geste suivant, « sur un autre appareil », l'offre de remplacement. La fenêtre est une scène prêtée (`data-stage-room="app"`) : elle et ses menus prennent le thème de l'app, la scène du Studio garde sa salle sombre |
 | `src/components/studio/stage/stage.css`, `src/components/ui/Popover.tsx` | (C3) `.stage[data-stage-room="app"]` repointe les quatre jetons `--screen*` sur la surface de l'app ; un Popover `tone="stage"` reprend la salle de la scène d'où il s'ouvre (il est porté dans `body`) |
 | `src/test/note-illustration.test.tsx` | (C3) la file, l'arrivée note ouverte et fermée, l'échec, l'annulation, la proposition |
-| `src/lib/note-page/geometry.json`, `geometry.ts` | (2026-12, lot C4b) **la page du PDF en chiffres** : formats, marges, en-tête, pied, corps, titres, code, listes, citation, encadrés, dépliables, tableaux, images, colonnes, sommaire, couleurs. La vue Page en tire ses variables CSS (`pageVariables`, tout en points × `--pt`) ; voir « La vue Page et le PDF » plus bas |
+| `src/lib/note-page/geometry.json`, `geometry.ts` | (2026-12, lot C4b) **la page du PDF en chiffres** : formats, marges, en-tête, pied, corps, titres, code, listes, citation, encadrés, dépliables, tableaux, images, colonnes, sommaire, couleurs. La vue Page en tire ses variables CSS (`pageVariables`, tout en points × `--pt`), le rédacteur PDF le compile (`src-tauri/src/note_document/geometry.rs`, depuis la 1.97.5) ; voir « La vue Page et le PDF » plus bas |
 | `src/lib/note-page/paginate.ts` | (C4b) le portage du paginateur du rédacteur PDF (`pdf/paginate.rs` de C4a) : mêmes règles, mêmes cas de test |
 | `src/lib/note-page/preference.ts` | (C4b) la vue Page allumée ou non (pour toutes les notes), le zoom, et le format **partagé avec l'export** (`os-june:note-export-paper`) |
 | `src/components/note-editor/page/{PageSheet.tsx,measure.ts,plan.ts,pageBreaks.ts}`, `src/styles/note-page.css` | (C4b) la feuille, la mesure de la note relue comme les éléments du rédacteur, le plan des pages, les sauts dessinés en décorations (jamais dans le markdown, jamais dans l'historique) |
@@ -890,33 +890,21 @@ section « Writing a note (fork) » de [CONTEXT.md](CONTEXT.md).
 
 La vue Page ([ADR-0178](docs/adr/0178-the-page-view-replays-the-pdf-writers-pagination.md)) annonce ce que donnera l'export PDF de C4a (ADR-0176) : même
 papier, mêmes marges, même typographie (Helvetica sans crénage, Courier pour
-le code), mêmes règles de coupe. Elle est faite **avant la fusion** des deux
-branches, donc elle ne peut pas encore lire les constantes du rédacteur : elle
-les porte dans `src/lib/note-page/geometry.json`, recopiées de C4a au commit
-19d7711d7, et `src/test/note-page-geometry.test.ts` relit les sources Rust
-dès que `src-tauri/src/note_document/` existe dans l'arbre et **échoue** sur
-tout écart.
-
-**Ce que la fusion doit unir** (à faire dans le commit de fusion, ou juste
-après, avant toute autre retouche de mise en page) :
-
-1. Le rédacteur lit `geometry.json` (`include_str!` + `serde`) au lieu de ses
-   constantes : `MARGIN_X`, `MARGIN_TOP`, `MARGIN_BOTTOM` (`pdf/mod.rs`),
-   `BODY`, `LEADING`, `TABLE_TEXT`, `CELL_PAD`, `LIST_INDENT`, les tailles et
-   espaces des titres, des listes, du code, des citations, des encadrés, des
-   dépliables, des images, des colonnes, du sommaire (`pdf/layout.rs`), la
-   taille de l'en-tête et du folio, et les points de `Paper` (`mod.rs`). Le
-   test de géométrie devient alors une simple lecture du même fichier.
-2. `setPaperPreference` / `pageSettings().paper` de `preference.ts` cèdent la
-   place à `preferredPaper` / `setPreferredPaper` de l'export : même clé
-   (`os-june:note-export-paper`), même choix par région (`LETTER_REGIONS`),
-   donc rien ne change pour la personne. Garder l'abonnement
-   (`usePageSettings`), que l'export n'a pas.
-3. Les libellés « A4 », « US Letter », « Paper size » sont déjà les mêmes
-   clés de catalogue des deux côtés : une seule entrée par langue.
-4. `paginate.ts` et `pdf/paginate.rs` répondent aux mêmes cas (les trois
-   premiers tests de `note-page-paginate.test.ts` sont ceux du Rust) : toute
-   règle changée d'un côté se change de l'autre, test compris.
+le code), mêmes règles de coupe. Depuis la fusion des deux branches (1.97.5), il n'y a plus qu'une source :
+`src/lib/note-page/geometry.json`, que la vue importe et que le rédacteur
+compile (`src-tauri/src/note_document/geometry.rs`, `include_str!` + serde).
+Papiers, marges, en-tête et folio, corps, titres, code, listes, citations,
+encadrés, dépliables, tableaux, images, colonnes, sommaire, cartes de lien et
+couleurs passent par `PAGE` ; les PDF d'échantillon (`export_sample`) sont
+identiques octet pour octet avant et après. `src/test/note-page-geometry.test.ts`
+échoue si une constante de page revient dans le rédacteur. La préférence de
+papier est une : `setPaperPreference` / `pageSettings().paper` de
+`preference.ts` passent par `preferredPaper` / `setPreferredPaper` de l'export
+(même clé `os-june:note-export-paper`, même choix par région) et ne gardent que
+l'abonnement (`usePageSettings`). `paginate.ts` et `pdf/paginate.rs` répondent
+toujours aux mêmes cas (les trois premiers tests de
+`note-page-paginate.test.ts` sont ceux du Rust) : toute règle changée d'un côté
+se change de l'autre, test compris.
 
 **Vérifié contre un vrai PDF** : la note d'échantillon de C4a
 (`sample.rs`, 38 pages, sommaire de 60 titres, tableaux, images, encadrés,

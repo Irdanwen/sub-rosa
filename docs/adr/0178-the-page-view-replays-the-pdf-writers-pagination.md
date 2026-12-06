@@ -74,3 +74,21 @@ paginated by a port of the writer's own paginator.
 - Known gaps, written in FORK_NOTES: a split table's header is not repeated
   on the next sheet, columns taller than 90 % of a page are not restacked,
   and dot leaders are a dotted rule.
+
+## Addendum 2026-12-06: the writer reads the page view's file
+
+With ADR-0176's writer and this page view in one tree (release 1.97.5), the
+writer no longer holds its own numbers. `src-tauri/src/note_document/geometry.rs`
+compiles `src/lib/note-page/geometry.json` in (`include_str!` and serde,
+parsed once) and every page number the writer used to state goes through it:
+the papers, margins, running header and folio, body, title, headings, code,
+lists, quotes, callouts, details, tables, pictures, columns, contents list,
+link cards and colours. `note-page-geometry.test.ts` now holds the writer to
+reading that file rather than comparing two copies. The sample PDFs the
+writer prints (`export_sample`: the 38-page note on A4 and Letter, the
+multilingual note, the pictures) are byte for byte the same before and after.
+The paper preference is one: the page view's `setPaperPreference` writes
+through the export's `setPreferredPaper` and reads `preferredPaper`, keeping
+only the subscription the export has no need of. What the file does not name
+(a link card's ground, the dashed frame's label baseline, the rule's stroke)
+stays in the writer.

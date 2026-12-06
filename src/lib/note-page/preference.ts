@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { preferredPaper, regionPaper, setPreferredPaper } from "../note-export";
 import type { Paper } from "./geometry";
 
 /**
@@ -7,46 +8,18 @@ import type { Paper } from "./geometry";
  * formatting bar and reading mode: someone who checks their pages checks
  * every note that way.
  *
- * The paper is the export's own preference (the same key, the same region
- * rule as `src/lib/note-export.ts` on the export branch): the page view shows
- * the paper the PDF will be printed on, and choosing it here chooses it there.
- * When the two branches meet, `paperPreference`/`setPaperPreference` give way
- * to `preferredPaper`/`setPreferredPaper` (FORK_NOTES, "Page view").
+ * The paper is the export's own preference (`preferredPaper` and
+ * `setPreferredPaper` in `src/lib/note-export.ts`: one key, one region rule):
+ * the page view shows the paper the PDF will be printed on, and choosing it
+ * here chooses it there. What this module adds is the subscription the export
+ * has no need of.
  */
 const VIEW_KEY = "os-june:note-page-view";
 const ZOOM_KEY = "os-june:note-page-zoom";
-const PAPER_KEY = "os-june:note-export-paper";
 
 export type PageZoom = "fit" | "actual";
 
-/** Where US Letter is the paper in the drawer; A4 everywhere else. */
-const LETTER_REGIONS = new Set([
-  "US",
-  "CA",
-  "MX",
-  "PH",
-  "CL",
-  "CO",
-  "VE",
-  "CR",
-  "GT",
-  "PA",
-  "DO",
-  "PR",
-  "SV",
-  "NI",
-  "HN",
-]);
-
-export function regionPaper(locale?: string): Paper {
-  try {
-    const tag = locale ?? Intl.DateTimeFormat().resolvedOptions().locale;
-    const region = new Intl.Locale(tag).maximize().region;
-    return region && LETTER_REGIONS.has(region) ? "letter" : "a4";
-  } catch {
-    return "a4";
-  }
-}
+export { regionPaper };
 
 function stored(key: string): string | null {
   try {
@@ -67,11 +40,10 @@ function store(key: string, value: string) {
 export type PageSettings = { on: boolean; zoom: PageZoom; paper: Paper };
 
 function read(): PageSettings {
-  const paper = stored(PAPER_KEY);
   return {
     on: stored(VIEW_KEY) === "on",
     zoom: stored(ZOOM_KEY) === "actual" ? "actual" : "fit",
-    paper: paper === "a4" || paper === "letter" ? paper : regionPaper(),
+    paper: preferredPaper(),
   };
 }
 
@@ -98,7 +70,7 @@ export function setPageZoom(zoom: PageZoom) {
 }
 
 export function setPaperPreference(paper: Paper) {
-  store(PAPER_KEY, paper);
+  setPreferredPaper(paper);
   publish({ ...current, paper });
 }
 

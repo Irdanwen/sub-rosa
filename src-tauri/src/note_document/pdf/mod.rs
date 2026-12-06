@@ -17,17 +17,13 @@ use std::collections::HashMap;
 use std::io::Write;
 
 use fonts::{Embedded, Fonts};
-use layout::{compose, Draw, Layout, Target, MUTED, RULE};
+use layout::{compose, Draw, Layout, Target};
 use text::{Font, Line, Style, BOX};
 
 use super::assets::{AssetSource, PdfPixels};
+use super::geometry::PAGE;
 use super::{headings, plain, Block, Options};
 use crate::conversation_export::pdf::{pdf_string, pdf_text_string};
-
-/// Margins in points: 2.2 cm at the sides, room for the header and footer.
-const MARGIN_X: f32 = 62.0;
-const MARGIN_TOP: f32 = 72.0;
-const MARGIN_BOTTOM: f32 = 68.0;
 
 /// The file, and how many characters its fonts could not hold.
 pub struct Written {
@@ -184,9 +180,9 @@ fn text_ops(
         let size = piece.style.size;
         let width = piece.width();
         let ground = if piece.style.highlight {
-            Some(layout::HIGHLIGHT)
+            Some(PAGE.colours.highlight)
         } else if piece.style.code {
-            Some(layout::CODE_GROUND)
+            Some(PAGE.colours.code_ground)
         } else {
             None
         };
@@ -373,8 +369,8 @@ pub fn write_with(
     fonts: Fonts,
 ) -> Written {
     let (page_width, page_height) = options.paper.points();
-    let text_width = page_width - 2.0 * MARGIN_X;
-    let text_height = page_height - MARGIN_TOP - MARGIN_BOTTOM;
+    let text_width = page_width - 2.0 * PAGE.margin.x;
+    let text_height = page_height - PAGE.margin.top - PAGE.margin.bottom;
     let title = options.title.trim();
 
     // The title opens the first page, once: the note's own first heading
@@ -386,9 +382,9 @@ pub fn write_with(
     let mut layout = Layout::new(options, assets, text_height, headings(rest), fonts);
     let mut items = Vec::new();
     if !title.is_empty() {
-        layout.title(title, &mut items, MARGIN_X, text_width);
+        layout.title(title, &mut items, PAGE.margin.x, text_width);
     }
-    layout.blocks(rest, MARGIN_X, text_width, &mut items);
+    layout.blocks(rest, PAGE.margin.x, text_width, &mut items);
     let (pages, anchors) = paginate::paginate(items, text_height);
     let count = pages.len().max(1);
     let header = layout.header_line(title, text_width);
@@ -467,8 +463,8 @@ pub fn write_with(
         Some(format!(
             "[{} 0 R /XYZ {:.2} {:.2} null]",
             page_ids[*page],
-            MARGIN_X,
-            page_height - MARGIN_TOP - y + 6.0
+            PAGE.margin.x,
+            page_height - PAGE.margin.top - y + 6.0
         ))
     };
 
@@ -478,7 +474,7 @@ pub fn write_with(
         let draws = compose(&placed, &layout.decors, &[]);
         let mut ops = String::new();
         let mut annotations = Vec::new();
-        for draw in draws.iter().map(|draw| draw.shifted(0.0, MARGIN_TOP)) {
+        for draw in draws.iter().map(|draw| draw.shifted(0.0, PAGE.margin.top)) {
             match draw {
                 Draw::Fill {
                     x,
@@ -528,12 +524,12 @@ pub fn write_with(
                     let bottom = page_height - y - size;
                     ops.push_str(&format!(
                         "{} RG 0.8 w {x:.2} {bottom:.2} {size:.2} {size:.2} re S\n",
-                        colour(MUTED)
+                        colour(PAGE.colours.muted)
                     ));
                     if checked {
                         ops.push_str(&format!(
                             "{} RG 1.2 w {:.2} {:.2} m {:.2} {:.2} l {:.2} {:.2} l S\n",
-                            colour(layout::TEXT),
+                            colour(PAGE.colours.text),
                             x + size * 0.2,
                             bottom + size * 0.5,
                             x + size * 0.42,
@@ -589,25 +585,35 @@ pub fn write_with(
         // The running header from the second page, and the page number.
         if let Some(header) = header.as_ref().filter(|_| number > 0) {
             let x = if header.rtl() {
-                page_width - MARGIN_X - header.width
+                page_width - PAGE.margin.x - header.width
             } else {
-                MARGIN_X
+                PAGE.margin.x
             };
-            text_ops(&mut ops, x, MARGIN_TOP - 26.0, header, page_height, &faces);
+            text_ops(
+                &mut ops,
+                x,
+                PAGE.margin.top - PAGE.header.baseline_above_text,
+                header,
+                page_height,
+                &faces,
+            );
             ops.push_str(&format!(
-                "{} RG 0.5 w {MARGIN_X:.2} {:.2} m {:.2} {:.2} l S\n",
-                colour(RULE),
-                page_height - MARGIN_TOP + 18.0,
-                page_width - MARGIN_X,
-                page_height - MARGIN_TOP + 18.0
+                "{} RG {} w {:.2} {:.2} m {:.2} {:.2} l S\n",
+                colour(PAGE.colours.rule),
+                PAGE.header.rule_width,
+                PAGE.margin.x,
+                page_height - PAGE.margin.top + PAGE.header.rule_above_text,
+                page_width - PAGE.margin.x,
+                page_height - PAGE.margin.top + PAGE.header.rule_above_text
             ));
         }
         let folio = format!("{} / {count}", number + 1).into_bytes();
         ops.push_str(&format!(
-            "BT /F1 8 Tf {} rg {:.2} {:.2} Td {} Tj ET\n",
-            colour(MUTED),
-            (page_width - Font::Regular.width(&folio, 8.0)) / 2.0,
-            MARGIN_BOTTOM / 2.0,
+            "BT /F1 {} Tf {} rg {:.2} {:.2} Td {} Tj ET\n",
+            PAGE.footer.size,
+            colour(PAGE.colours.muted),
+            (page_width - Font::Regular.width(&folio, PAGE.footer.size)) / 2.0,
+            PAGE.footer.baseline_from_bottom,
             pdf_string(&folio)
         ));
         let content = objects.add(Objects::stream(
