@@ -714,7 +714,7 @@ describe("the block handle", () => {
     const option = await screen.findByRole("option", { name: /Image from the gallery/ });
     fireEvent.click(option);
     const dialog = await screen.findByRole("dialog", { name: "Insert an image" });
-    fireEvent.click(await within(dialog).findByTitle("A sunset over the gate"));
+    fireEvent.click(await within(dialog).findByRole("button", { name: /A sunset over the gate/ }));
     await waitFor(() =>
       expect(assets.importNoteAssetFromGallery).toHaveBeenCalledWith("sunset.png"),
     );
