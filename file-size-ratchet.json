@@ -3,7 +3,7 @@
   "exceptions": {
     "src/components/agent/AgentWorkspace.tsx": 11531,
     "src-tauri/src/hermes_bridge.rs": 10426,
-    "src-tauri/src/dictation.rs": 5775,
+    "src-tauri/src/dictation.rs": 5753,
     "src-tauri/src/db/repositories.rs": 5350,
     "src/app/App.tsx": 3795,
     "src/lib/tauri.ts": 2675,
@@ -12,6 +12,6 @@
     "src-tauri/src/domain/processing.rs": 2384
   },
   "held": {
-    "src-tauri/src/lib.rs": 1998
+    "src-tauri/src/lib.rs": 1997
   }
 }

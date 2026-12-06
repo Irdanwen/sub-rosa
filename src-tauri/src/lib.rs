@@ -169,12 +169,9 @@ const OPEN_SETTINGS_EVENT: &str = "june://open-settings";
 #[cfg(desktop)]
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // x, y: hit-tested on macOS alone.
 struct RecordingPresenceBounds {
-    // Sent by the webview on every desktop; read by the macOS first-mouse
-    // hit test alone (`contains`).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     x: f64,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     y: f64,
     width: f64,
     height: f64,
@@ -182,11 +179,6 @@ struct RecordingPresenceBounds {
 
 #[cfg(desktop)]
 impl RecordingPresenceBounds {
-    #[cfg(target_os = "macos")]
-    fn contains(self, x: f64, y: f64) -> bool {
-        x >= self.x && x <= self.x + self.width && y >= self.y && y <= self.y + self.height
-    }
-
     fn is_valid(self) -> bool {
         self.width > 0.0 && self.height > 0.0
     }
@@ -202,10 +194,9 @@ struct SetRecordingPresenceBoundsRequest {
 
 #[cfg(desktop)]
 #[derive(Debug, Clone)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // bounds: hit-tested on macOS alone.
 struct RegisteredRecordingPresenceBounds {
     owner_id: String,
-    // Kept on every desktop, hit-tested on macOS alone.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     bounds: RecordingPresenceBounds,
 }
 
@@ -1959,7 +1950,8 @@ unsafe fn main_first_mouse_hits_recording_presence(
     let point: NSPoint = msg_send![event, locationInWindow];
     let x = point.x;
     let y = frame.size.height - point.y;
-    registered.bounds.contains(x, y)
+    let bounds = registered.bounds;
+    x >= bounds.x && x <= bounds.x + bounds.width && y >= bounds.y && y <= bounds.y + bounds.height
 }
 
 #[cfg(target_os = "macos")]

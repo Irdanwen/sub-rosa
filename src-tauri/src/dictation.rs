@@ -3971,29 +3971,11 @@ fn is_silent_transcription_error(event: &serde_json::Value) -> bool {
 /// is_visible() can't tell a transparent window from a shown one.
 static HUD_WOKEN_FADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Wake the HUD window for the meeting prompt without revealing it. The
-/// webview of a long-hidden window may be suspended and slow to process the
-/// detection event, but showing it eagerly at full alpha flashes a stale
-/// frame — bare frost, then a clipped pill — until the webview's resize
-/// lands. Show it fully transparent instead; the webview sizes the window
-/// and fades it in via dictation_hud_show.
+/// The meeting prompt's wake of the HUD: macOS's meeting detection alone.
 #[cfg(target_os = "macos")]
-pub(crate) fn wake_hud_window(app: &AppHandle) {
-    if let Some(hud) = app.get_webview_window("hud") {
-        if hud.is_visible().unwrap_or(false) {
-            // Already up — either with real content (leave it alone) or
-            // from an earlier wake (already transparent).
-            return;
-        }
-        // Meeting prompts always come up top-center; dictation_hud_show
-        // re-centers precisely once the webview has sized the window.
-        position_hud_window_top_center(&hud);
-        HUD_WOKEN_FADED.store(true, std::sync::atomic::Ordering::Relaxed);
-        let alpha_hud = hud.clone();
-        let _ = app.run_on_main_thread(move || set_window_alpha(&alpha_hud, 0.0));
-        let _ = hud.show();
-    }
-}
+mod hud_wake;
+#[cfg(target_os = "macos")]
+pub(crate) use hud_wake::wake_hud_window;
 
 fn schedule_hud_hide(app: &AppHandle, delay: Duration) {
     let app = app.clone();
@@ -4069,19 +4051,6 @@ fn current_or_next_hud_position(
     default_hud_position(hud, window_size)
         .map(|(x, y)| PhysicalPosition::new(x, y))
         .or_else(|| hud.outer_position().ok())
-}
-
-/// Meeting prompts always enter at the default top-center spot. They're
-/// transient notifications, not the user's parked dictation pill, so the
-/// saved drag position doesn't apply to them.
-#[cfg(target_os = "macos")]
-fn position_hud_window_top_center(hud: &WebviewWindow) {
-    let Ok(window_size) = hud.outer_size() else {
-        return;
-    };
-    if let Some((x, y)) = default_hud_position(hud, window_size) {
-        let _ = hud.set_position(PhysicalPosition::new(x, y));
-    }
 }
 
 fn default_hud_position(hud: &WebviewWindow, window_size: PhysicalSize<u32>) -> Option<(i32, i32)> {
