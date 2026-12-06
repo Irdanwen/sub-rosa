@@ -502,6 +502,7 @@
   "A weekly pass over Sub Rosa's memory to merge duplicates and drop stale facts.": "Un passaggio settimanale sulla memoria di Sub Rosa per unire i duplicati ed eliminare i fatti superati.",
   "A wide shot and a close shot that continues it, cut together.": "Un campo lungo e un primo piano che lo prosegue, montati insieme.",
   "A zone keeps the picture's shape: only the zone is replaced.": "Una zona mantiene la forma dell'immagine: viene sostituita solo la zona.",
+  "A4": "A4",
   "About": "Informazioni",
   "about {credits} credits": "circa {credits} crediti",
   "About {credits} credits a minute for listening and speaking, plus the replies themselves.": "Circa {credits} crediti al minuto per ascoltare e parlare, più le risposte stesse.",
@@ -3608,6 +3609,7 @@
   "Pan left": "Panoramica a sinistra",
   "Pan right": "Panoramica a destra",
   "Panel": "Tavola",
+  "Paper size": "Formato carta",
   "Paragraph style": "Stile del paragrafo",
   "Parallel tool calls": "Chiamate di strumenti in parallelo",
   "Parts of a file are missing from the service. This device is sending them again.": "Alcune parti di un file mancano dal servizio. Questo dispositivo le sta inviando di nuovo.",
@@ -6161,6 +6163,7 @@
   "Urban night, energy.": "Notte urbana, energia.",
   "Urgent": "Urgente",
   "URL": "URL",
+  "US Letter": "Lettera US",
   "usage": "a consumo",
   "Usage": "Utilizzo",
   "usage priced": "prezzo a consumo",
@@ -6710,5 +6713,10 @@
   "The prompt could not be written from the passage, so the passage itself is the prompt.": "Non è stato possibile scrivere il prompt dal passaggio, quindi il prompt è il passaggio stesso.",
   "This image is being made on another device": "Questa immagine si sta creando su un altro dispositivo",
   "Writing a prompt from the passage…": "Scrittura di un prompt dal passaggio…",
-  "Written from the passage by a private model. Edit it as you like.": "Scritto dal passaggio da un modello privato. Modificalo come preferisci."
+  "Written from the passage by a private model. Edit it as you like.": "Scritto dal passaggio da un modello privato. Modificalo come preferisci.",
+  "1 page": "1 pagina",
+  "100%": "100%",
+  "Fit": "Adatta",
+  "Leave the page view": "Esci dalla vista pagina",
+  "Show as pages": "Mostra come pagine"
 }

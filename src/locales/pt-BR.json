@@ -502,6 +502,7 @@
   "A weekly pass over Sub Rosa's memory to merge duplicates and drop stale facts.": "Uma revisão semanal da memória do Sub Rosa para mesclar duplicatas e descartar fatos desatualizados.",
   "A wide shot and a close shot that continues it, cut together.": "Um plano aberto e um plano fechado que o continua, montados juntos.",
   "A zone keeps the picture's shape: only the zone is replaced.": "Uma zona mantém o formato da imagem: só a zona é substituída.",
+  "A4": "A4",
   "About": "Sobre",
   "about {credits} credits": "cerca de {credits} créditos",
   "About {credits} credits a minute for listening and speaking, plus the replies themselves.": "Cerca de {credits} créditos por minuto para ouvir e falar, além das próprias respostas.",
@@ -3608,6 +3609,7 @@
   "Pan left": "Panorâmica à esquerda",
   "Pan right": "Panorâmica à direita",
   "Panel": "Quadro",
+  "Paper size": "Tamanho do papel",
   "Paragraph style": "Estilo de parágrafo",
   "Parallel tool calls": "Chamadas de ferramentas em paralelo",
   "Parts of a file are missing from the service. This device is sending them again.": "Partes de um arquivo estão faltando no serviço. Este dispositivo está enviando de novo.",
@@ -6161,6 +6163,7 @@
   "Urban night, energy.": "Noite urbana, energia.",
   "Urgent": "Urgente",
   "URL": "URL",
+  "US Letter": "Carta US",
   "usage": "pelo uso",
   "Usage": "Uso",
   "usage priced": "cobrado por uso",
@@ -6710,5 +6713,10 @@
   "The prompt could not be written from the passage, so the passage itself is the prompt.": "Não foi possível escrever o prompt a partir do trecho, então o próprio trecho é o prompt.",
   "This image is being made on another device": "Esta imagem está sendo criada em outro dispositivo",
   "Writing a prompt from the passage…": "Escrevendo um prompt a partir do trecho…",
-  "Written from the passage by a private model. Edit it as you like.": "Escrito a partir do trecho por um modelo privado. Edite como quiser."
+  "Written from the passage by a private model. Edit it as you like.": "Escrito a partir do trecho por um modelo privado. Edite como quiser.",
+  "1 page": "1 página",
+  "100%": "100%",
+  "Fit": "Ajustar",
+  "Leave the page view": "Sair da visualização de página",
+  "Show as pages": "Mostrar como páginas"
 }

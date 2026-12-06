@@ -1,0 +1,134 @@
+{
+  "$comment": "The printed page of a note, in points (1/72 in). One source for the page view (src/components/note-editor/page) and, once both are merged, the PDF writer (src-tauri/src/note_document/pdf, ADR-0176). Values taken from that writer at 19d7711d7; note-page-geometry.test.ts holds the two together. viewGap is the page view's own: the desk between two sheets.",
+  "papers": {
+    "a4": [595.28, 841.89],
+    "letter": [612, 792]
+  },
+  "margin": {
+    "x": 62,
+    "top": 72,
+    "bottom": 68
+  },
+  "header": {
+    "size": 8,
+    "baselineAboveText": 26,
+    "ruleAboveText": 18,
+    "ruleWidth": 0.5
+  },
+  "footer": {
+    "size": 8,
+    "baselineFromBottom": 34
+  },
+  "title": {
+    "size": 22,
+    "rule": 14,
+    "ruleAt": 6,
+    "ruleWidth": 0.75,
+    "gapAfter": 8
+  },
+  "body": {
+    "size": 10.5,
+    "leading": 1.45,
+    "paragraphGap": 6
+  },
+  "headings": {
+    "sizes": [17, 13.5, 11.5],
+    "gapsBefore": [14, 10, 7],
+    "gapAfter": 4
+  },
+  "code": {
+    "size": 8.6,
+    "lineHeight": 1.4,
+    "inset": 8,
+    "pad": 6,
+    "gapAfter": 8,
+    "keptWholeUpTo": 8
+  },
+  "list": {
+    "indent": 18,
+    "bullet": 6,
+    "bulletSize": 2.8,
+    "check": 4,
+    "checkSize": 8.2,
+    "itemGap": 2.5,
+    "gapAfter": 4
+  },
+  "quote": {
+    "inset": 12,
+    "bar": 2.5,
+    "pad": 2,
+    "gapAfter": 8
+  },
+  "callout": {
+    "insetLeft": 14,
+    "insetRight": 10,
+    "pad": 8,
+    "bar": 3,
+    "labelSize": 9.5,
+    "labelGap": 2,
+    "gapAfter": 10,
+    "wash": 0.09
+  },
+  "details": {
+    "inset": 12,
+    "bar": 1,
+    "gapAfterSummary": 3,
+    "gapAfter": 8
+  },
+  "table": {
+    "size": 9.5,
+    "cellPad": 5,
+    "cellMin": 24,
+    "gapAfter": 10
+  },
+  "image": {
+    "pageShare": 0.8,
+    "pointsPerPixel": 0.75,
+    "pad": 2,
+    "missingHeight": 52,
+    "captionSize": 9,
+    "captionPad": 3,
+    "gapAfter": 8
+  },
+  "columns": {
+    "gutter": 16,
+    "stackedAbove": 0.9,
+    "gapAfter": 8
+  },
+  "rule": {
+    "height": 16
+  },
+  "toc": {
+    "titleSize": 13,
+    "titleGap": 4,
+    "indent": 14,
+    "entryGap": [3, 1],
+    "numberRoom": 28,
+    "leaderGap": 4,
+    "gapAfter": 10
+  },
+  "linkCard": {
+    "padY": 9,
+    "padX": 10,
+    "titleSize": 10,
+    "gapAfter": 8
+  },
+  "colours": {
+    "paper": [1, 1, 1],
+    "text": [0.122, 0.137, 0.157],
+    "muted": [0.42, 0.447, 0.502],
+    "link": [0.122, 0.373, 0.678],
+    "rule": [0.82, 0.835, 0.859],
+    "codeGround": [0.953, 0.957, 0.965],
+    "highlight": [0.996, 0.941, 0.541],
+    "headings": [[0.067, 0.094, 0.153], [0.122, 0.161, 0.216], [0.216, 0.255, 0.32]],
+    "callouts": {
+      "note": [0.181, 0.42, 0.545],
+      "tip": [0.122, 0.42, 0.247],
+      "important": [0.524, 0.409, 0.715],
+      "warning": [0.541, 0.353, 0.063],
+      "caution": [0.545, 0.102, 0.102]
+    }
+  },
+  "viewGap": 24
+}

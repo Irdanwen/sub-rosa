@@ -27,6 +27,8 @@ import { registerIllustrationTarget } from "../../lib/note-illustration";
 import { GalleryPicker } from "../studio/GalleryPicker";
 import { InlineNotice } from "../ui/InlineNotice";
 import { useWordProcessor } from "../../lib/note-word-processor";
+import { usePageSettings } from "../../lib/note-page/preference";
+import { PageSheet } from "./page/PageSheet";
 import "../../styles/note-editing.css";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -48,6 +50,10 @@ type NotePreviewProps = {
    * document is untouched either way -- this only decides whether a caret can
    * land in it. */
   editable?: boolean;
+  /** Offers the page view (desktop), with this title at the top of the first
+   * page and in the running header. Absent where a note body is shown
+   * outside its own editor. */
+  pageTitle?: string;
 };
 
 export function NotePreview({
@@ -56,6 +62,7 @@ export function NotePreview({
   onChange,
   emptyPlaceholder,
   editable = true,
+  pageTitle,
 }: NotePreviewProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [toolbar, setToolbar] = useState<Anchor | null>(null);
@@ -75,6 +82,8 @@ export function NotePreview({
   // The fixed bar is a desktop surface, and a writing one: a phone has its
   // docked bar, and reading has nothing to format.
   const barShown = wordProcessor && !docked && editable;
+  // The page view is a desktop surface: a sheet fitted to a phone is too small to read.
+  const pageView = usePageSettings().on && pageTitle !== undefined && !docked;
   // Where a gallery picture will land, while the gallery is open.
   const [galleryAt, setGalleryAt] = useState<number | null>(null);
   const [illustrate, setIllustrate] = useState<IllustrateRequest | null>(null);
@@ -337,7 +346,9 @@ export function NotePreview({
           }
         />
       ) : null}
-      <EditorContent editor={editor} />
+      <PageSheet editor={editor} on={pageView} title={pageTitle ?? ""}>
+        <EditorContent editor={editor} />
+      </PageSheet>
       {editor && !docked && editable ? (
         <BlockHandle editor={editor} containerRef={wrapRef} />
       ) : null}

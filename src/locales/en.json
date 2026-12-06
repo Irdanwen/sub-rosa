@@ -502,6 +502,7 @@
   "A weekly pass over Sub Rosa's memory to merge duplicates and drop stale facts.": "A weekly pass over Sub Rosa's memory to merge duplicates and drop stale facts.",
   "A wide shot and a close shot that continues it, cut together.": "A wide shot and a close shot that continues it, cut together.",
   "A zone keeps the picture's shape: only the zone is replaced.": "A zone keeps the picture's shape: only the zone is replaced.",
+  "A4": "A4",
   "About": "About",
   "about {credits} credits": "about {credits} credits",
   "About {credits} credits a minute for listening and speaking, plus the replies themselves.": "About {credits} credits a minute for listening and speaking, plus the replies themselves.",
@@ -3608,6 +3609,7 @@
   "Pan left": "Pan left",
   "Pan right": "Pan right",
   "Panel": "Panel",
+  "Paper size": "Paper size",
   "Paragraph style": "Paragraph style",
   "Parallel tool calls": "Parallel tool calls",
   "Parts of a file are missing from the service. This device is sending them again.": "Parts of a file are missing from the service. This device is sending them again.",
@@ -6161,6 +6163,7 @@
   "Urban night, energy.": "Urban night, energy.",
   "Urgent": "Urgent",
   "URL": "URL",
+  "US Letter": "US Letter",
   "usage": "usage",
   "Usage": "Usage",
   "usage priced": "usage priced",
@@ -6710,5 +6713,10 @@
   "The prompt could not be written from the passage, so the passage itself is the prompt.": "The prompt could not be written from the passage, so the passage itself is the prompt.",
   "This image is being made on another device": "This image is being made on another device",
   "Writing a prompt from the passage…": "Writing a prompt from the passage…",
-  "Written from the passage by a private model. Edit it as you like.": "Written from the passage by a private model. Edit it as you like."
+  "Written from the passage by a private model. Edit it as you like.": "Written from the passage by a private model. Edit it as you like.",
+  "1 page": "1 page",
+  "100%": "100%",
+  "Fit": "Fit",
+  "Leave the page view": "Leave the page view",
+  "Show as pages": "Show as pages"
 }
