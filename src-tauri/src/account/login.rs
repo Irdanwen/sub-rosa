@@ -165,7 +165,7 @@ pub async fn account_login_passkey(app: AppHandle, device_name: String) -> Resul
     #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
     {
         let _ = (app, device_name);
-        return Err(error("account_passkey_unavailable"));
+        Err(error("account_passkey_unavailable"))
     }
     #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
     {

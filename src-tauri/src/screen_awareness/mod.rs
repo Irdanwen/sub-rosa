@@ -231,10 +231,12 @@ pub async fn screen_awareness_capture(
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let mut looking_at: LookingAt = {
         let _ = &picture_path;
-        return Err(AppError::new(
+        // `?` rather than `return`: the same early error, without making
+        // the rest of the function unreachable code on this target.
+        Err(AppError::new(
             "screen_awareness_unavailable",
             "Screen awareness is not available on this system.",
-        ));
+        ))?
     };
 
     looking_at.captured_at = chrono::Utc::now().to_rfc3339();

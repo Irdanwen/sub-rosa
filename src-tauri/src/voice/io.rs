@@ -47,6 +47,7 @@ pub fn open(sink: MicSink, allow_platform_echo_cancelling: bool) -> Result<Audio
 /// The platform's echo-cancelling route when it is allowed and starts,
 /// otherwise the plain one. `allow` false (the watchdog's reopen) never
 /// tries the echo-cancelling route again.
+#[cfg(any(target_os = "ios", target_os = "macos", target_os = "android", test))]
 fn prefer_echo_cancelling<T>(
     allow: bool,
     echo_cancelling: impl FnOnce() -> Result<T, String>,
