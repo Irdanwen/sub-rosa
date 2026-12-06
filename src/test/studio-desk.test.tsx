@@ -365,7 +365,13 @@ describe("where a saved tab opens now", () => {
     expect(studioPlaceFor("film")).toEqual({ place: "projects", section: "films" });
     expect(studioPlaceFor("films")).toEqual({ place: "projects", section: "films" });
     expect(studioPlaceFor("bible")).toEqual({ place: "projects", section: "bible" });
-    expect(studioPlaceFor("assemble")).toEqual({ place: "projects", section: "assemble" });
+    // Assemble went into the timeline (ADR-0170 addendum 2026-12-05).
+    expect(studioPlaceFor("assemble", "p1")).toEqual({
+      place: "project",
+      mode: "video",
+      projectId: "p1",
+      space: "timeline",
+    });
     // The six tabs of ADR-0111 and its addendum.
     expect(studioPlaceFor("image")).toEqual({ place: "desk", desk: "image" });
     expect(studioPlaceFor("video")).toEqual({ place: "desk", desk: "video" });
@@ -390,7 +396,6 @@ describe("where a saved tab opens now", () => {
       "workflows",
       "projects",
       "bible",
-      "assemble",
       "gallery",
     ]) {
       const place = studioPlaceFor(saved);

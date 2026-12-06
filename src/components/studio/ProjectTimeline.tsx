@@ -1,24 +1,50 @@
+// The Studio's timeline (ADR-0061, laid out by ADR-0170): the project's media
+// on the left, the black monitor and its transport in the middle, the
+// inspector on the right, the tracks underneath with the tools above them.
+// One renderer draws the monitor and records the export; one document holds
+// the cut, and every change to it goes through `commit`, so it can be undone.
+
+import { IconArrowRedoDown } from "central-icons/IconArrowRedoDown";
+import { IconArrowUndoUp } from "central-icons/IconArrowUndoUp";
+import { IconChevronDownSmall } from "central-icons/IconChevronDownSmall";
 import { IconChevronLeft } from "central-icons/IconChevronLeft";
 import { IconChevronRight } from "central-icons/IconChevronRight";
-import { IconPlusSmall } from "central-icons/IconPlusSmall";
-import { IconSpeaker } from "central-icons/IconSpeaker";
-import { useEffect, useRef, useState } from "react";
-import { t } from "../../lib/i18n";
-import { messageFromError } from "../../lib/errors";
+import { IconCursor1 } from "central-icons/IconCursor1";
+import { IconFastForward } from "central-icons/IconFastForward";
+import { IconMagnet } from "central-icons/IconMagnet";
+import { IconPause } from "central-icons/IconPause";
+import { IconPlay } from "central-icons/IconPlay";
+import { IconRewind } from "central-icons/IconRewind";
+import { IconScissors1 } from "central-icons/IconScissors1";
+import { IconSparkle } from "central-icons/IconSparkle";
+import { IconSplit } from "central-icons/IconSplit";
+import { IconSquareBehindSquare1 } from "central-icons/IconSquareBehindSquare1";
+import { IconText1 } from "central-icons/IconText1";
+import { IconTrashCanSimple } from "central-icons/IconTrashCanSimple";
+import { IconZoomIn } from "central-icons/IconZoomIn";
+import { IconZoomOut } from "central-icons/IconZoomOut";
 import {
-  artifactSrc,
-  clipThumbnailSrc,
-  exportArtifact,
-  saveArtifactFromBase64,
-} from "../../lib/studio/artifacts";
-import { blobToBase64, pickRecorderMime } from "../../lib/studio/assemble";
+  type DragEvent,
+  forwardRef,
+  type ReactNode,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { messageFromError } from "../../lib/errors";
+import { t } from "../../lib/i18n";
+import { artifactSrc, exportArtifact, saveArtifactFromBase64 } from "../../lib/studio/artifacts";
+import { blobToBase64 } from "../../lib/studio/assemble";
+import { formatElapsed } from "../../lib/studio/async-job";
 import { EditorCompositor, recordEditor } from "../../lib/studio/editor/compositor";
 import {
-  type AnimatedProperty,
+  createEditorClip,
   type EditorClip,
   type EditorDocument,
   type EditorTrack,
-  createEditorClip,
   duplicateClip,
   durationFrames,
   fps,
@@ -27,35 +53,62 @@ import {
   replaceClip,
   resizeClip,
   resizeClipLeft,
-  setKeyframe,
   snapFrame,
   splitClip,
   titleTrack,
   validateEditorDocument,
-  valueAt,
 } from "../../lib/studio/editor/document";
+import { ducksUnderDialogue } from "../../lib/studio/editor/duck";
 import {
   editorBundle,
   editorMediaPaths,
   interchangeProblems,
+  montageSubtitles,
 } from "../../lib/studio/editor/interchange";
-import { parseCube } from "../../lib/studio/editor/lut";
-import { ducksUnderDialogue } from "../../lib/studio/editor/duck";
+import { MONTAGE_ARTIFACT_MIME, placeMedia } from "../../lib/studio/editor/montage";
+import { montageJudge, reviewMontage } from "../../lib/studio/editor/review";
+import type { JudgeVerdict } from "../../lib/studio/judge";
 import { writeTimelineBundle } from "../../lib/studio/timeline/bundle";
 import type { TimelineFormat } from "../../lib/studio/timeline/types";
-import type { StudioArtifact } from "../../lib/studio/types";
+import type { MediaCatalog, StudioArtifact } from "../../lib/studio/types";
+import { Popover } from "../ui/Popover";
+import { TimelineInspector } from "./TimelineInspector";
 import "./project-timeline.css";
+
+type Tool = "select" | "cut";
+
+/** What the space around the timeline may ask of it. Both are one change of
+ * the cut, undone at once. */
+export interface TimelineHandle {
+  /** Place files, after the last clip of their track. */
+  add: (artifacts: StudioArtifact[]) => Promise<void>;
+  /** Apply a change made elsewhere (takes, music, a film). */
+  apply: (change: (doc: EditorDocument) => EditorDocument, brought?: StudioArtifact[]) => void;
+}
 
 interface Props {
   value: EditorDocument;
   onChange: (value: EditorDocument) => void;
-  onAddMedia: (artifact: StudioArtifact, seconds: number) => Promise<EditorClip>;
   artifacts: StudioArtifact[];
+  /** The project's name: it names what is exported. */
+  name: string;
+  /** The project's media, drawn in the left column. */
+  media?: ReactNode;
+  /** More ways to add to the cut (takes, music, a film, the gallery). */
+  addMenu?: ReactNode;
+  /** Where Add, Review and Export go: the project's head, when it has a
+   * place for them; otherwise the end of the tool row. */
+  actionsSlot?: HTMLElement | null;
+  /** Files from the Finder dropped on a track, brought into the project. */
+  onImportFiles?: (files: File[]) => Promise<StudioArtifact[]>;
+  /** The review needs a model that can see; without a catalog there is none. */
+  catalog?: MediaCatalog;
   onExportArtifact: (artifact: StudioArtifact) => Promise<void>;
   exportDisabled: boolean;
   onExportStart: () => boolean;
   onExportEnd: () => void;
 }
+
 function timecode(frame: number, rate: number): string {
   const seconds = Math.floor(frame / rate),
     remainder = Math.floor(frame - seconds * rate);
@@ -66,9 +119,11 @@ function timecode(frame: number, rate: number): string {
       "0",
     )}:${(seconds % 60).toString().padStart(2, "0")}:${remainder.toString().padStart(2, "0")}`;
 }
-async function mediaDuration(artifact: StudioArtifact): Promise<number> {
+
+/** How long a file lasts: a still five seconds, the rest measured. */
+async function mediaDuration(artifact: StudioArtifact) {
   if (artifact.kind === "image") return 5;
-  return new Promise((resolve, reject) => {
+  return new Promise<number>((resolve, reject) => {
     const media = document.createElement("video");
     media.preload = "metadata";
     const cleanup = () => {
@@ -94,69 +149,43 @@ async function mediaDuration(artifact: StudioArtifact): Promise<number> {
     media.src = artifactSrc(artifact);
   });
 }
-const PROPERTY_LABELS: Record<AnimatedProperty, () => string> = {
-  x: () => t("Horizontal position"),
-  y: () => t("Vertical position"),
-  scale: () => t("Scale"),
-  rotation: () => t("Rotation"),
-  opacity: () => t("Opacity"),
-  volume: () => t("Volume"),
-  speed: () => t("Speed"),
-};
-function NumberField({
-  label,
-  value,
-  onChange,
-  min,
-  max,
-  step = 1,
-  disabled = false,
-}: {
-  label: string;
-  value: number;
-  onChange: (value: number) => void;
-  min?: number;
-  max?: number;
-  step?: number;
-  disabled?: boolean;
-}) {
-  return (
-    <label className="project-timeline-field">
-      <span>{label}</span>
-      <input
-        type="number"
-        value={Number(value.toFixed(4))}
-        min={min}
-        max={max}
-        step={step}
-        disabled={disabled}
-        onChange={(event) => {
-          const n = event.currentTarget.valueAsNumber;
-          if (Number.isFinite(n))
-            onChange(Math.max(min ?? -Infinity, Math.min(max ?? Infinity, n)));
-        }}
-      />
-    </label>
-  );
+
+/** Seconds between two labels of the ruler, so labels stay apart. */
+function rulerStep(zoom: number): number {
+  return [1, 2, 5, 10, 15, 30, 60, 120, 300].find((step) => step * zoom >= 64) ?? 600;
 }
 
-export function ProjectTimeline({
-  value,
-  onChange,
-  onAddMedia,
-  artifacts,
-  onExportArtifact,
-  exportDisabled,
-  onExportStart,
-  onExportEnd,
-}: Props) {
+/** The frame under a pointer, on a lane. */
+function frameAt(event: { clientX: number }, lane: Element, rate: number, zoom: number) {
+  const frame = Math.round(((event.clientX - lane.getBoundingClientRect().left) * rate) / zoom);
+  return Number.isFinite(frame) ? Math.max(0, frame) : 0;
+}
+
+export const ProjectTimeline = forwardRef<TimelineHandle, Props>(function ProjectTimeline(
+  {
+    value,
+    onChange,
+    artifacts,
+    name,
+    media,
+    addMenu,
+    actionsSlot,
+    onImportFiles,
+    catalog,
+    onExportArtifact,
+    exportDisabled,
+    onExportStart,
+    onExportEnd,
+  }: Props,
+  ref,
+) {
   const [selectedId, setSelectedId] = useState<string>();
   const [frame, setFrame] = useState(0),
     [playing, setPlaying] = useState(false),
     [zoom, setZoom] = useState(60),
-    [snap, setSnap] = useState(true);
-  const [search, setSearch] = useState(""),
-    [error, setError] = useState<string>(),
+    [snap, setSnap] = useState(true),
+    [tool, setTool] = useState<Tool>("select");
+  const [error, setError] = useState<string>(),
     [status, setStatus] = useState<string>();
   const [busy, setBusy] = useState(false),
     [ready, setReady] = useState(false),
@@ -169,7 +198,28 @@ export function ProjectTimeline({
     origin: number;
     delta: number;
   }>();
+  const [dropTarget, setDropTarget] = useState<{ trackId: string; frame: number }>();
   const [keyframeMode, setKeyframeMode] = useState(false);
+  const [verdict, setVerdict] = useState<JudgeVerdict>();
+  const [reviewing, setReviewing] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  // Files brought in by a drop, known here before the parent's list catches
+  // up, so the monitor never prepares a clip whose file it cannot find.
+  const [brought, setBrought] = useState<StudioArtifact[]>([]);
+  const known = useMemo(() => {
+    const ids = new Set(artifacts.map((artifact) => artifact.id));
+    return [...artifacts, ...brought.filter((artifact) => !ids.has(artifact.id))];
+  }, [artifacts, brought]);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  // A file measured for this editor lands in it, or nowhere: an editor
+  // replaced by another project's while it measured adds nothing.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
   const canvas = useRef<HTMLCanvasElement>(null),
     renderer = useRef<EditorCompositor>(),
     abort = useRef<AbortController>();
@@ -193,7 +243,7 @@ export function ProjectTimeline({
     end = Math.max(duration, rate * 10),
     local = selected ? Math.max(0, Math.min(selected.duration - 1, frame - selected.start)) : 0;
   const problems = validateEditorDocument(value),
-    exchangeProblems = interchangeProblems(value, artifacts);
+    exchangeProblems = interchangeProblems(value, known);
   const commit = (next: EditorDocument) => {
     if (next === value) return;
     history.current.past.push(value);
@@ -248,7 +298,7 @@ export function ProjectTimeline({
     setReady(false);
     setPlaying(false);
     void instance
-      .prepare(value, artifacts)
+      .prepare(value, known)
       .then(async () => {
         if (cancelled) return;
         await instance.seek(
@@ -264,7 +314,7 @@ export function ProjectTimeline({
       cancelled = true;
     };
     // Seeking is separate from preparing source media.
-  }, [value, artifacts]);
+  }, [value, known]);
   useEffect(() => {
     if (!ready || playing) return;
     let cancelled = false;
@@ -316,14 +366,34 @@ export function ProjectTimeline({
     // Playback owns the clock; updating the displayed frame must not restart it.
   }, [playing, value, duration, rate]);
 
-  async function addArtifact(artifact: StudioArtifact) {
+  /** Place files, one after the other from where they were dropped, as one
+   * change: undone at once. */
+  async function addArtifacts(
+    list: StudioArtifact[],
+    at: { trackId?: string; frame?: number } = {},
+  ) {
+    if (!list.length) return;
     setError(undefined);
     setBusy(true);
     try {
-      const seconds = await mediaDuration(artifact);
-      const clip = await onAddMedia(artifact, seconds);
-      setSelectedId(clip.id);
-      setFrame(clip.start);
+      const seconds = await Promise.all(list.map(mediaDuration));
+      if (!alive.current) return;
+      // Measuring takes time: place on the cut as it is now, not as it was.
+      const { value: base, commit: apply } = latest.current;
+      let next = base;
+      let last: EditorClip | undefined;
+      let place = at;
+      for (const [index, artifact] of list.entries()) {
+        const placed = placeMedia(next, artifact, seconds[index], place);
+        next = placed.doc;
+        last = placed.clip;
+        place = { trackId: placed.clip.trackId, frame: placed.clip.start + placed.clip.duration };
+      }
+      apply(next);
+      if (last) {
+        setSelectedId(last.id);
+        setFrame(last.start);
+      }
     } catch (cause) {
       setError(messageFromError(cause));
     } finally {
@@ -354,18 +424,42 @@ export function ProjectTimeline({
     commit({ ...value, tracks, clips: [...value.clips, clip] });
     setSelectedId(clip.id);
   }
-  function property(property: AnimatedProperty, n: number) {
-    if (!selected) return;
-    update(
-      keyframeMode
-        ? setKeyframe(selected, property, local, n)
-        : {
-            ...selected,
-            properties: { ...selected.properties, [property]: [{ frame: 0, value: n }] },
-          },
-    );
+  const latest = useRef({ value, addArtifacts, commit });
+  latest.current = { value, addArtifacts, commit };
+  useImperativeHandle(
+    ref,
+    () => ({
+      add: async (list) => {
+        setBrought((current) => [...current, ...list]);
+        await latest.current.addArtifacts(list);
+      },
+      apply: (change, list = []) => {
+        if (list.length) setBrought((current) => [...current, ...list]);
+        latest.current.commit(change(latest.current.value));
+      },
+    }),
+    [],
+  );
+  async function review() {
+    if (reviewing) return;
+    const model = montageJudge(catalog);
+    if (!model) {
+      setError(t("No model on this account can look at pictures."));
+      return;
+    }
+    setReviewing(true);
+    setError(undefined);
+    setVerdict(undefined);
+    try {
+      const result = await reviewMontage(value, known, model, name);
+      setVerdict(result);
+      if (!result) setStatus(t("The judge had nothing to say this time."));
+    } finally {
+      setReviewing(false);
+    }
   }
   async function exportVideo(interchange = false) {
+    setExportOpen(false);
     if (exportDisabled || !onExportStart()) return;
     setBusy(true);
     setError(undefined);
@@ -374,20 +468,20 @@ export function ProjectTimeline({
     abort.current = new AbortController();
     try {
       const snapshot = structuredClone(value),
-        result = await recordEditor(snapshot, artifacts, {
+        result = await recordEditor(snapshot, known, {
           signal: abort.current.signal,
           onProgress: setProgress,
         });
       const artifact = await saveArtifactFromBase64(
         await blobToBase64(result.blob),
         result.extension,
-        { kind: "video", model: "assembly", prompt: t("Montage export") },
+        { kind: "video", model: "assembly", prompt: name },
       );
       await onExportArtifact(artifact);
       if (interchange) {
         const output = await writeTimelineBundle(
           {
-            name: t("Montage"),
+            name,
             width: snapshot.width,
             height: snapshot.height,
             frameRate: snapshot.frameRate,
@@ -402,7 +496,9 @@ export function ProjectTimeline({
               },
             ],
             editorDocument: JSON.stringify(snapshot),
-            additionalMedia: editorMediaPaths(snapshot, artifacts),
+            additionalMedia: editorMediaPaths(snapshot, known),
+            // A rendered film keeps the lines' subtitles beside it.
+            ...montageSubtitles(snapshot, known),
           },
           format,
         );
@@ -432,12 +528,13 @@ export function ProjectTimeline({
       await exportVideo(true);
       return;
     }
+    setExportOpen(false);
     if (exportDisabled || !onExportStart()) return;
     setBusy(true);
     setError(undefined);
     try {
       const result = await writeTimelineBundle(
-        { ...editorBundle(value, artifacts, t("Montage")), editorDocument: JSON.stringify(value) },
+        { ...editorBundle(value, known, name), editorDocument: JSON.stringify(value) },
         format,
       );
       setStatus(
@@ -466,103 +563,162 @@ export function ProjectTimeline({
     } else if (drag.mode === "left") commit(resizeClipLeft(value, clip.id, drag.delta));
     else commit(resizeClip(value, clip.id, clip.duration + drag.delta));
   }
-  const media = artifacts.filter((artifact) =>
-    `${artifact.fileName} ${artifact.prompt}`.toLowerCase().includes(search.toLowerCase()),
+  function laneDragOver(event: DragEvent<HTMLDivElement>, track: EditorTrack) {
+    const types = event.dataTransfer.types;
+    if (!types.includes(MONTAGE_ARTIFACT_MIME) && !types.includes("Files")) return;
+    event.preventDefault();
+    if (track.locked || busy) {
+      event.dataTransfer.dropEffect = "none";
+      return;
+    }
+    event.dataTransfer.dropEffect = "copy";
+    setDropTarget({ trackId: track.id, frame: frameAt(event, event.currentTarget, rate, zoom) });
+  }
+  async function laneDrop(event: DragEvent<HTMLDivElement>, track: EditorTrack) {
+    event.preventDefault();
+    setDropTarget(undefined);
+    if (track.locked || busy) return;
+    const at = { trackId: track.id, frame: frameAt(event, event.currentTarget, rate, zoom) };
+    const id = event.dataTransfer.getData(MONTAGE_ARTIFACT_MIME);
+    if (id) {
+      const artifact = known.find((item) => item.id === id);
+      if (artifact) await addArtifacts([artifact], at);
+      else setError(t("That file is not in this project yet."));
+      return;
+    }
+    const files = [...event.dataTransfer.files];
+    if (!files.length || !onImportFiles) return;
+    setBusy(true);
+    try {
+      const imported = await onImportFiles(files);
+      setBrought((current) => [...current, ...imported]);
+      setBusy(false);
+      await addArtifacts(imported, at);
+    } catch (cause) {
+      setError(messageFromError(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const splittable = (clip: EditorClip | undefined, at: number) =>
+    clip && !isLocked(value, clip) && at > clip.start && at < clip.start + clip.duration;
+  const step = rulerStep(zoom);
+  const seconds = end / rate;
+  const exportSeconds = duration / rate;
+  const finish = (
+    <div className="project-timeline-group project-timeline-finish">
+      {addMenu}
+      <button
+        type="button"
+        disabled={!duration || busy || reviewing}
+        onClick={() => void review()}
+        title={t("A model looks at one frame per shot and says what is weak")}
+      >
+        <IconSparkle size={16} aria-hidden="true" />
+        {reviewing ? t("Watching it...") : t("Review the cut")}
+      </button>
+      <button
+        ref={exportButton}
+        type="button"
+        className="project-timeline-primary"
+        aria-haspopup="dialog"
+        aria-expanded={exportOpen}
+        disabled={!duration || busy || exportDisabled || problems.length > 0}
+        onClick={() => setExportOpen(!exportOpen)}
+      >
+        {t("Export")}
+        <IconChevronDownSmall size={14} aria-hidden="true" />
+      </button>
+      <Popover
+        anchorRef={exportButton}
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        label={t("Export")}
+        className="project-timeline-export"
+        tone="stage"
+        width={320}
+      >
+        <section>
+          <h4>{t("The film")}</h4>
+          <p className="project-timeline-help">
+            {t(
+              "A video file, saved in the gallery and the project. It records in real time: about {duration}. Keep the app open until it finishes.",
+              { duration: formatElapsed(exportSeconds * 1000) },
+            )}{" "}
+            {t("Its sound is set to one steady level.")}
+          </p>
+          <button
+            type="button"
+            className="project-timeline-primary"
+            onClick={() => void exportVideo()}
+          >
+            {t("Export the film")}
+          </button>
+        </section>
+        <section>
+          <h4>{t("An editable montage")}</h4>
+          <p className="project-timeline-help">
+            {t(
+              "The bundle contains copies of your media and the original Sub Rosa montage document.",
+            )}
+          </p>
+          <label className="project-timeline-field">
+            <span>{t("For")}</span>
+            <select
+              value={format}
+              onChange={(event) => setFormat(event.target.value as TimelineFormat)}
+            >
+              <option value="fcpxml">{t("Final Cut Pro and Resolve")}</option>
+              <option value="xmeml">{t("Premiere Pro")}</option>
+            </select>
+          </label>
+          {!!exchangeProblems.length && (
+            <p className="project-timeline-help">
+              {t(
+                "These edits need to be rendered into the exported video: {effects}. The original Sub Rosa montage keeps them editable.",
+                { effects: exchangeProblems.join(", ") },
+              )}
+            </p>
+          )}
+          <button type="button" onClick={() => void exportInterchange()}>
+            {exchangeProblems.length ? t("Render and export bundle") : t("Export montage bundle")}
+          </button>
+        </section>
+      </Popover>
+    </div>
   );
   return (
     <section
       className="project-timeline"
       aria-label={t("Montage editor")}
       data-history={historyTick}
+      data-tool={tool}
     >
-      <div className="project-timeline-toolbar">
-        <div className="project-timeline-actions">
-          <button type="button" onClick={undo} disabled={!history.current.past.length || busy}>
-            {t("Undo")}
-          </button>
-          <button type="button" onClick={redo} disabled={!history.current.future.length || busy}>
-            {t("Redo")}
-          </button>
-          <button type="button" onClick={addTitle} disabled={busy}>
-            {t("Add title")}
-          </button>
-        </div>
-        <span className="project-timeline-time">
-          {timecode(frame, rate)} / {timecode(duration, rate)}
-        </span>
-        <div className="project-timeline-actions">
-          <button
-            type="button"
-            disabled={!duration || busy || exportDisabled || problems.length > 0}
-            onClick={() => void exportVideo()}
-          >
-            {t("Export film")}
-          </button>
-        </div>
-      </div>
-      {error && (
-        <p className="project-timeline-error" role="alert">
-          {error}
-        </p>
-      )}
-      {status && <p role="status">{status}</p>}
-      {progress !== undefined && (
-        <div className="project-timeline-progress">
-          <progress value={progress} max={1} />
-          <span>{t("Exporting: {percent}%", { percent: Math.round(progress * 100) })}</span>
-          <button type="button" onClick={() => abort.current?.abort()}>
-            {t("Cancel export")}
-          </button>
-        </div>
-      )}
-      <div className="project-timeline-workbench">
-        <aside className="project-timeline-media">
-          <h3>{t("Project media")}</h3>
-          <input
-            type="search"
-            aria-label={t("Search media")}
-            placeholder={t("Search media")}
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          <p className="project-timeline-help">
-            {t(
-              "Add a take to the montage. Changing the selected take in a plan leaves this cut intact.",
-            )}
-          </p>
-          <div className="project-timeline-media-list">
-            {media.map((artifact) => (
-              <button
-                type="button"
-                key={artifact.id}
-                disabled={busy}
-                className="project-timeline-media-item"
-                onClick={() => void addArtifact(artifact)}
-              >
-                {artifact.kind === "image" ? (
-                  <img src={artifactSrc(artifact)} alt="" loading="lazy" />
-                ) : artifact.kind === "video" ? (
-                  <video src={clipThumbnailSrc(artifact)} muted playsInline preload="metadata" />
-                ) : (
-                  <span className="project-timeline-audio-mark">
-                    <IconSpeaker size={18} aria-hidden="true" />
-                  </span>
-                )}
-                <span>
-                  {artifact.prompt?.slice(0, 60) || artifact.fileName}
-                  <small>{artifact.model}</small>
-                </span>
-                <IconPlusSmall size={16} aria-hidden="true" />
-              </button>
-            ))}
-            {!media.length && <p>{t("Your project media will appear here.")}</p>}
-          </div>
-        </aside>
-        <div className="project-timeline-monitor">
+      {media ? <div className="project-timeline-media">{media}</div> : null}
+      <div className="project-timeline-monitor project-timeline-pane">
+        <div className="project-timeline-screen">
           <canvas ref={canvas} aria-label={t("Montage preview")} />
-          <div className="project-timeline-transport">
+        </div>
+        <div className="project-timeline-transport">
+          <span className="project-timeline-time">
+            {timecode(frame, rate)} / {timecode(duration, rate)}
+          </span>
+          <div className="project-timeline-transport-keys">
             <button
               type="button"
+              className="project-timeline-icon"
+              disabled={busy}
+              onClick={() => {
+                setPlaying(false);
+                setFrame(0);
+              }}
+              aria-label={t("Go to start")}
+            >
+              <IconRewind size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="project-timeline-icon"
               disabled={busy}
               onClick={() => {
                 setPlaying(false);
@@ -574,13 +730,20 @@ export function ProjectTimeline({
             </button>
             <button
               type="button"
+              className="project-timeline-icon project-timeline-play"
               disabled={!ready || !duration || busy || problems.length > 0}
               onClick={() => setPlaying(!playing)}
+              aria-label={playing ? t("Pause") : t("Play")}
             >
-              {playing ? t("Pause") : t("Play")}
+              {playing ? (
+                <IconPause size={18} aria-hidden="true" />
+              ) : (
+                <IconPlay size={18} aria-hidden="true" />
+              )}
             </button>
             <button
               type="button"
+              className="project-timeline-icon"
               disabled={busy}
               onClick={() => {
                 setPlaying(false);
@@ -590,336 +753,159 @@ export function ProjectTimeline({
             >
               <IconChevronRight size={16} aria-hidden="true" />
             </button>
-            <span>
-              {value.width} × {value.height}
-            </span>
+            <button
+              type="button"
+              className="project-timeline-icon"
+              disabled={busy}
+              onClick={() => {
+                setPlaying(false);
+                setFrame(Math.max(0, duration - 1));
+              }}
+              aria-label={t("Go to end")}
+            >
+              <IconFastForward size={16} aria-hidden="true" />
+            </button>
           </div>
-          <p className="project-timeline-help">
-            {t("Export runs in real time. Keep the app open until it finishes.")}{" "}
-            {pickRecorderMime()?.extension.toUpperCase()}
-          </p>
+          <span className="project-timeline-time">
+            {t("{width} × {height}, {rate} fps", {
+              width: value.width,
+              height: value.height,
+              rate: Number(rate.toFixed(3)),
+            })}
+          </span>
         </div>
-        <aside className="project-timeline-inspector">
-          <h3>{t("Clip settings")}</h3>
-          {selected ? (
-            <fieldset disabled={locked || busy} className="project-timeline-inspector-fields">
-              <label className="project-timeline-field">
-                <span>{t("Name")}</span>
-                <input
-                  value={selected.name}
-                  onChange={(event) => update({ ...selected, name: event.target.value })}
-                />
-              </label>
-              {selected.title !== undefined && (
-                <label className="project-timeline-field">
-                  <span>{t("Title text")}</span>
-                  <textarea
-                    value={selected.title}
-                    onChange={(event) => update({ ...selected, title: event.target.value })}
-                  />
-                </label>
-              )}
-              <label className="project-timeline-field">
-                <span>{t("Track")}</span>
-                <select
-                  value={selected.trackId}
-                  onChange={(event) => update({ ...selected, trackId: event.target.value })}
-                >
-                  {value.tracks
-                    .filter(
-                      (track) =>
-                        track.kind ===
-                        value.tracks.find((track) => track.id === selected.trackId)?.kind,
-                    )
-                    .map((track) => (
-                      <option key={track.id} value={track.id} disabled={track.locked}>
-                        {track.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <NumberField
-                label={t("Start (frames)")}
-                value={selected.start}
-                min={0}
-                onChange={(start) => update({ ...selected, start: Math.round(start) })}
-              />
-              <NumberField
-                label={t("Duration (frames)")}
-                value={selected.duration}
-                min={1}
-                onChange={(duration) => commit(resizeClip(value, selected.id, duration))}
-              />
-              {selected.artifactId && (
-                <NumberField
-                  label={t("Source in (frames)")}
-                  value={selected.sourceStart}
-                  min={0}
-                  max={selected.sourceDuration - 1}
-                  onChange={(sourceStart) => update({ ...selected, sourceStart })}
-                />
-              )}
-              <details open>
-                <summary>{t("Transform and sound")}</summary>
-                <label className="project-timeline-check">
-                  <input
-                    type="checkbox"
-                    checked={keyframeMode}
-                    onChange={(event) => setKeyframeMode(event.target.checked)}
-                  />
-                  {t("Keyframe at playhead")}
-                </label>
-                <p className="project-timeline-help">
-                  {keyframeMode
-                    ? t(
-                        "Changes create a keyframe at the current frame. Values interpolate between keyframes.",
-                      )
-                    : t(
-                        "Changes apply to the whole clip and replace existing keyframes for that property.",
-                      )}
-                </p>
-                {(Object.keys(PROPERTY_LABELS) as AnimatedProperty[]).map((key) => (
-                  <div key={key}>
-                    <NumberField
-                      label={PROPERTY_LABELS[key]()}
-                      value={valueAt(selected.properties[key], local)}
-                      min={
-                        key === "speed"
-                          ? 0.0625
-                          : key === "scale"
-                            ? 0.01
-                            : key === "opacity" || key === "volume"
-                              ? 0
-                              : undefined
-                      }
-                      max={
-                        key === "speed"
-                          ? 16
-                          : key === "opacity"
-                            ? 1
-                            : key === "volume"
-                              ? 4
-                              : undefined
-                      }
-                      step={key === "rotation" || key === "x" || key === "y" ? 1 : 0.05}
-                      onChange={(n) => property(key, n)}
-                    />
-                    {selected.properties[key].length > 1 && (
-                      <div className="project-timeline-keyframes">
-                        {selected.properties[key].map((point) => (
-                          <button
-                            type="button"
-                            key={point.frame}
-                            onClick={() => setFrame(selected.start + point.frame)}
-                            title={t("Go to keyframe")}
-                          >
-                            {point.frame}: {Number(point.value.toFixed(2))}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  onClick={() =>
-                    update({
-                      ...selected,
-                      properties: Object.fromEntries(
-                        Object.entries(selected.properties).map(([key, points]) => [
-                          key,
-                          points.length > 1
-                            ? points.filter((point) => point.frame !== local)
-                            : points,
-                        ]),
-                      ) as EditorClip["properties"],
-                    })
-                  }
-                >
-                  {t("Remove keyframes at playhead")}
-                </button>
-              </details>
-              <details>
-                <summary>{t("Fades and crop")}</summary>
-                <NumberField
-                  label={t("Fade in (frames)")}
-                  value={selected.fadeIn}
-                  min={0}
-                  max={Math.max(selected.duration, selected.fadeIn)}
-                  onChange={(fadeIn) =>
-                    update({ ...selected, fadeIn: Math.round(fadeIn), fadeInOffset: 0 })
-                  }
-                />
-                <NumberField
-                  label={t("Fade out (frames)")}
-                  value={selected.fadeOut}
-                  min={0}
-                  max={Math.max(selected.duration, selected.fadeOut)}
-                  onChange={(fadeOut) =>
-                    update({ ...selected, fadeOut: Math.round(fadeOut), fadeOutOffset: 0 })
-                  }
-                />
-                {(
-                  [
-                    { key: "left", label: t("Crop left") },
-                    { key: "right", label: t("Crop right") },
-                    { key: "top", label: t("Crop top") },
-                    { key: "bottom", label: t("Crop bottom") },
-                  ] as const
-                ).map(({ key, label }) => (
-                  <NumberField
-                    key={key}
-                    label={label}
-                    value={selected.crop[key]}
-                    min={0}
-                    max={0.49}
-                    step={0.01}
-                    onChange={(n) => update({ ...selected, crop: { ...selected.crop, [key]: n } })}
-                  />
-                ))}
-              </details>
-              <details>
-                <summary>{t("Colour and blur")}</summary>
-                {(
-                  [
-                    { key: "exposure", label: t("Exposure"), min: -5, max: 5 },
-                    { key: "contrast", label: t("Contrast"), min: 0, max: 3 },
-                    { key: "saturation", label: t("Saturation"), min: 0, max: 3 },
-                    { key: "temperature", label: t("Temperature"), min: -2, max: 2 },
-                    { key: "blur", label: t("Blur"), min: 0, max: 30 },
-                  ] as const
-                ).map(({ key, label, min, max }) => (
-                  <NumberField
-                    key={key}
-                    label={label}
-                    value={selected.grade[key]}
-                    min={min}
-                    max={max}
-                    step={0.05}
-                    onChange={(n) =>
-                      update({ ...selected, grade: { ...selected.grade, [key]: n } })
-                    }
-                  />
-                ))}
-                <label className="project-timeline-field">
-                  <span>{t("Import 3D LUT (.cube)")}</span>
-                  <input
-                    type="file"
-                    accept=".cube"
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (file)
-                        void file
-                          .text()
-                          .then((text) =>
-                            update({
-                              ...selected,
-                              grade: { ...selected.grade, lut: parseCube(text, file.name) },
-                            }),
-                          )
-                          .catch((cause) => setError(messageFromError(cause)));
-                      event.target.value = "";
-                    }}
-                  />
-                </label>
-                {selected.grade.lut && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      update({ ...selected, grade: { ...selected.grade, lut: undefined } })
-                    }
-                  >
-                    {t("Remove LUT: {name}", { name: selected.grade.lut.name })}
-                  </button>
-                )}
-              </details>
-              <details>
-                <summary>{t("Colour curves")}</summary>
-                <p className="project-timeline-help">
-                  {t(
-                    "Set output levels for shadows, quarter tones, midtones, three-quarter tones and highlights.",
-                  )}
-                </p>
-                {(
-                  [
-                    { key: "master", label: t("Master") },
-                    { key: "red", label: t("Red") },
-                    { key: "green", label: t("Green") },
-                    { key: "blue", label: t("Blue") },
-                  ] as const
-                ).map(({ key, label }) => (
-                  <fieldset key={key} className="project-timeline-curve">
-                    <legend>{label}</legend>
-                    {selected.grade.curves[key].map((n, i) => (
-                      <input
-                        key={`${key}-${["shadows", "quarter", "midtones", "threeQuarter", "highlights"][i]}`}
-                        type="number"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={n}
-                        aria-label={t("{channel} curve point {point}", {
-                          channel: label,
-                          point: i + 1,
-                        })}
-                        onChange={(event) => {
-                          const n = event.target.valueAsNumber;
-                          if (Number.isFinite(n))
-                            update({
-                              ...selected,
-                              grade: {
-                                ...selected.grade,
-                                curves: {
-                                  ...selected.grade.curves,
-                                  [key]: selected.grade.curves[key].map((old, j) =>
-                                    i === j ? Math.max(0, Math.min(1, n)) : old,
-                                  ),
-                                },
-                              },
-                            });
-                        }}
-                      />
-                    ))}
-                  </fieldset>
-                ))}
-              </details>
-            </fieldset>
-          ) : (
-            <p className="project-timeline-help">
-              {t("Select a clip to trim it, change its speed or adjust its picture and sound.")}
+        <div className="project-timeline-notices">
+          {error && (
+            <p className="project-timeline-error" role="alert">
+              {error}
             </p>
           )}
-          {locked && <p>{t("Unlock this track to edit the clip.")}</p>}
-        </aside>
+          {status && <p role="status">{status}</p>}
+          {progress !== undefined && (
+            <div className="project-timeline-progress">
+              <progress value={progress} max={1} />
+              <span>{t("Exporting: {percent}%", { percent: Math.round(progress * 100) })}</span>
+              <button type="button" onClick={() => abort.current?.abort()}>
+                {t("Cancel export")}
+              </button>
+            </div>
+          )}
+          {verdict ? (
+            <div className="project-timeline-verdict" data-passes={verdict.passes}>
+              <p>
+                {verdict.score}/10 {verdict.summary}
+              </p>
+              {verdict.weakest.length > 0 ? (
+                <ul>
+                  {verdict.weakest.map((weakness) => (
+                    <li key={`${weakness.label}-${weakness.why}`}>
+                      <strong>{weakness.label}</strong> {weakness.why}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+          {!!problems.length && (
+            <ul className="project-timeline-error">
+              {problems.map((problem) => (
+                <li key={problem}>{problem}</li>
+              ))}
+            </ul>
+          )}
+        </div>
       </div>
-      <div className="project-timeline-cut-toolbar">
-        <div className="project-timeline-actions">
+      <TimelineInspector
+        value={value}
+        selected={selected}
+        locked={locked}
+        busy={busy}
+        local={local}
+        keyframeMode={keyframeMode}
+        onKeyframeMode={setKeyframeMode}
+        commit={commit}
+        update={update}
+        onSeek={setFrame}
+        onError={setError}
+      />
+      <div
+        className="project-timeline-tools project-timeline-pane"
+        role="toolbar"
+        aria-label={t("Timeline tools")}
+      >
+        <div className="project-timeline-group">
           <button
             type="button"
-            disabled={
-              !selected ||
-              locked ||
-              busy ||
-              frame <= selected.start ||
-              frame >= selected.start + selected.duration
-            }
-            onClick={() => selected && commit(splitClip(value, selected.id, frame))}
+            aria-pressed={tool === "select"}
+            onClick={() => setTool("select")}
+            title={t("Select and move clips")}
           >
-            {t("Split at playhead")}
+            <IconCursor1 size={16} aria-hidden="true" />
+            {t("Selection")}
           </button>
           <button
             type="button"
+            aria-pressed={tool === "cut"}
+            onClick={() => setTool("cut")}
+            title={t("Click a clip to cut it there")}
+          >
+            <IconScissors1 size={16} aria-hidden="true" />
+            {t("Cut clips")}
+          </button>
+          <button
+            type="button"
+            disabled={busy || !splittable(selected, frame)}
+            onClick={() => selected && commit(splitClip(value, selected.id, frame))}
+            title={t("Split the selected clip at the playhead")}
+          >
+            <IconSplit size={16} aria-hidden="true" />
+            {t("Split")}
+          </button>
+          <button type="button" onClick={addTitle} disabled={busy} title={t("Add a title")}>
+            <IconText1 size={16} aria-hidden="true" />
+            {t("Text")}
+          </button>
+        </div>
+        <div className="project-timeline-group">
+          <button
+            type="button"
+            className="project-timeline-icon"
+            onClick={undo}
+            disabled={!history.current.past.length || busy}
+            aria-label={t("Undo")}
+            title={t("Undo")}
+          >
+            <IconArrowUndoUp size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="project-timeline-icon"
+            onClick={redo}
+            disabled={!history.current.future.length || busy}
+            aria-label={t("Redo")}
+            title={t("Redo")}
+          >
+            <IconArrowRedoDown size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="project-timeline-icon"
             disabled={!selected || locked || busy}
             onClick={() => selected && commit(duplicateClip(value, selected.id))}
+            aria-label={t("Duplicate")}
+            title={t("Duplicate")}
           >
-            {t("Duplicate")}
+            <IconSquareBehindSquare1 size={16} aria-hidden="true" />
           </button>
           <button
             type="button"
+            className="project-timeline-icon"
             disabled={!selected || locked || busy}
             onClick={() => selected && commit(removeClip(value, selected.id))}
+            aria-label={t("Delete")}
+            title={t("Delete")}
           >
-            {t("Delete")}
+            <IconTrashCanSimple size={16} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -929,44 +915,78 @@ export function ProjectTimeline({
             {t("Delete and close gap")}
           </button>
         </div>
-        <label className="project-timeline-check">
-          <input
-            type="checkbox"
-            checked={snap}
-            onChange={(event) => setSnap(event.target.checked)}
-          />
-          {t("Snap")}
-        </label>
-        <label className="project-timeline-check">
-          {t("Zoom")}
+        <div className="project-timeline-group">
+          <button
+            type="button"
+            className="project-timeline-icon"
+            aria-pressed={snap}
+            onClick={() => setSnap(!snap)}
+            aria-label={t("Snap")}
+            title={t("Snap")}
+          >
+            <IconMagnet size={16} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="project-timeline-icon"
+            disabled={zoom <= 10}
+            onClick={() => setZoom(Math.max(10, Math.round(zoom / 1.5)))}
+            aria-label={t("Zoom out")}
+            title={t("Zoom out")}
+          >
+            <IconZoomOut size={16} aria-hidden="true" />
+          </button>
           <input
             type="range"
             min={10}
             max={240}
             value={zoom}
+            aria-label={t("Zoom")}
             onChange={(event) => setZoom(Number(event.target.value))}
           />
-        </label>
+          <button
+            type="button"
+            className="project-timeline-icon"
+            disabled={zoom >= 240}
+            onClick={() => setZoom(Math.min(240, Math.round(zoom * 1.5)))}
+            aria-label={t("Zoom in")}
+            title={t("Zoom in")}
+          >
+            <IconZoomIn size={16} aria-hidden="true" />
+          </button>
+        </div>
+        {actionsSlot ? null : finish}
       </div>
-      <div className="project-timeline-scroll">
+      <div className="project-timeline-scroll project-timeline-pane">
         <div
           className="project-timeline-track-sheet"
-          style={{ minWidth: Math.max(700, (end / rate) * zoom + 160) }}
+          style={{ minWidth: Math.max(700, seconds * zoom + 160) }}
         >
           <div className="project-timeline-ruler">
             <span>{t("Tracks")}</span>
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, end - 1)}
-              value={Math.min(frame, Math.max(1, end - 1))}
-              style={{ width: (end / rate) * zoom }}
-              aria-label={t("Playhead")}
-              onChange={(event) => {
-                setPlaying(false);
-                setFrame(Number(event.target.value));
-              }}
-            />
+            <div className="project-timeline-ruler-scale">
+              <div className="project-timeline-ticks" aria-hidden="true">
+                {Array.from({ length: Math.floor(seconds / step) + 1 }, (_, i) => i * step).map(
+                  (second) => (
+                    <span key={second} style={{ left: second * zoom }}>
+                      {timecode(second * rate, rate).slice(0, 5)}
+                    </span>
+                  ),
+                )}
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, end - 1)}
+                value={Math.min(frame, Math.max(1, end - 1))}
+                style={{ width: seconds * zoom }}
+                aria-label={t("Playhead")}
+                onChange={(event) => {
+                  setPlaying(false);
+                  setFrame(Number(event.target.value));
+                }}
+              />
+            </div>
           </div>
           {value.tracks.map((track) => (
             <div className="project-timeline-track-row" key={track.id}>
@@ -1019,11 +1039,29 @@ export function ProjectTimeline({
                   )}
                 </div>
               </div>
-              <div className="project-timeline-lane" style={{ backgroundSize: `${zoom}px 100%` }}>
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: a drop zone; the media's "Add to the timeline" is the keyboard way in */}
+              <div
+                className="project-timeline-lane"
+                data-kind={track.kind}
+                data-drop={dropTarget?.trackId === track.id ? "true" : undefined}
+                style={{ backgroundSize: `${zoom}px 100%` }}
+                onDragOver={(event) => laneDragOver(event, track)}
+                onDragLeave={(event) => {
+                  if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                  setDropTarget(undefined);
+                }}
+                onDrop={(event) => void laneDrop(event, track)}
+              >
                 <div
                   className="project-timeline-playhead"
                   style={{ left: (frame / rate) * zoom }}
                 />
+                {dropTarget?.trackId === track.id ? (
+                  <div
+                    className="project-timeline-drop-mark"
+                    style={{ left: (dropTarget.frame / rate) * zoom }}
+                  />
+                ) : null}
                 {value.clips
                   .filter((clip) => clip.trackId === track.id)
                   .map((clip) => {
@@ -1042,9 +1080,10 @@ export function ProjectTimeline({
                         : moving?.mode === "right"
                           ? Math.min(0, moving.delta)
                           : 0);
+                    const trims = tool === "select" && !track.locked && !busy;
                     return (
                       <div
-                        className={`project-timeline-clip${clip.id === selectedId ? " is-selected" : ""}${track.kind === "audio" ? " is-audio" : ""}`}
+                        className={`project-timeline-clip${clip.id === selectedId ? " is-selected" : ""}${track.kind === "audio" ? " is-audio" : ""}${clip.title !== undefined ? " is-title" : ""}`}
                         key={clip.id}
                         style={{
                           left: (Math.max(0, start) / rate) * zoom,
@@ -1055,7 +1094,7 @@ export function ProjectTimeline({
                           type="button"
                           className="project-timeline-trim-handle"
                           aria-label={t("Trim clip start")}
-                          disabled={track.locked || busy}
+                          disabled={!trims}
                           onPointerDown={(event) => {
                             event.currentTarget.setPointerCapture(event.pointerId);
                             setSelectedId(clip.id);
@@ -1078,13 +1117,27 @@ export function ProjectTimeline({
                           type="button"
                           className="project-timeline-clip-body"
                           aria-pressed={clip.id === selectedId}
-                          onClick={() => {
+                          aria-label={
+                            tool === "cut" ? t("Cut {name} here", { name: clip.name }) : undefined
+                          }
+                          onClick={(event) => {
                             setSelectedId(clip.id);
+                            if (tool === "cut") {
+                              // A pointer cuts where it clicked; the keyboard,
+                              // which has no position, at the playhead.
+                              const lane = event.currentTarget.closest(".project-timeline-lane");
+                              const at =
+                                event.detail === 0 || !lane
+                                  ? frame
+                                  : frameAt(event, lane, rate, zoom);
+                              if (splittable(clip, at)) commit(splitClip(value, clip.id, at));
+                              return;
+                            }
                             if (!playing) setFrame(clip.start);
                           }}
                           onPointerDown={(event) => {
                             setSelectedId(clip.id);
-                            if (track.locked || busy) return;
+                            if (tool !== "select" || track.locked || busy) return;
                             event.currentTarget.setPointerCapture(event.pointerId);
                             setDrag({ id: clip.id, mode: "move", origin: event.clientX, delta: 0 });
                           }}
@@ -1105,7 +1158,7 @@ export function ProjectTimeline({
                           type="button"
                           className="project-timeline-trim-handle"
                           aria-label={t("Trim clip end")}
-                          disabled={track.locked || busy}
+                          disabled={!trims}
                           onPointerDown={(event) => {
                             event.currentTarget.setPointerCapture(event.pointerId);
                             setSelectedId(clip.id);
@@ -1135,82 +1188,41 @@ export function ProjectTimeline({
               </div>
             </div>
           ))}
+          <div className="project-timeline-footer">
+            {(["video", "audio"] as const).map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  commit({
+                    ...value,
+                    tracks: [
+                      ...value.tracks,
+                      {
+                        id: crypto.randomUUID(),
+                        name: kind === "video" ? t("Picture track") : t("Audio track"),
+                        kind,
+                        locked: false,
+                        muted: false,
+                        hidden: false,
+                      },
+                    ],
+                  })
+                }
+              >
+                {kind === "video" ? t("Add picture track") : t("Add audio track")}
+              </button>
+            ))}
+            <span className="project-timeline-help">
+              {t(
+                "Drag media onto a track. Drag clips to move them, their edges to trim. Positions and cuts use whole frames.",
+              )}
+            </span>
+          </div>
         </div>
       </div>
-      <div className="project-timeline-footer">
-        <div className="project-timeline-actions">
-          {(["video", "audio"] as const).map((kind) => (
-            <button
-              key={kind}
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                commit({
-                  ...value,
-                  tracks: [
-                    ...value.tracks,
-                    {
-                      id: crypto.randomUUID(),
-                      name: kind === "video" ? t("Picture track") : t("Audio track"),
-                      kind,
-                      locked: false,
-                      muted: false,
-                      hidden: false,
-                    },
-                  ],
-                })
-              }
-            >
-              {kind === "video" ? t("Add picture track") : t("Add audio track")}
-            </button>
-          ))}
-        </div>
-        <span className="project-timeline-help">
-          {t(
-            "Drag clips to move them. Drag their edges inward to trim. Positions and cuts use whole frames.",
-          )}
-        </span>
-      </div>
-      {!!problems.length && (
-        <ul className="project-timeline-error">
-          {problems.map((problem) => (
-            <li key={problem}>{problem}</li>
-          ))}
-        </ul>
-      )}
-      <details className="project-timeline-exchange">
-        <summary>{t("Export an editable montage")}</summary>
-        <p>
-          {t(
-            "The bundle contains copies of your media and the original Sub Rosa montage document.",
-          )}
-        </p>
-        <label className="project-timeline-field">
-          <span>{t("Format")}</span>
-          <select
-            value={format}
-            onChange={(event) => setFormat(event.target.value as TimelineFormat)}
-          >
-            <option value="fcpxml">{t("Final Cut Pro and Resolve")}</option>
-            <option value="xmeml">{t("Premiere Pro")}</option>
-          </select>
-        </label>
-        {!!exchangeProblems.length && (
-          <p role="status">
-            {t(
-              "These edits need to be rendered into the exported video: {effects}. The original Sub Rosa montage keeps them editable.",
-              { effects: exchangeProblems.join(", ") },
-            )}
-          </p>
-        )}
-        <button
-          type="button"
-          disabled={busy || exportDisabled || !duration || problems.length > 0}
-          onClick={() => void exportInterchange()}
-        >
-          {exchangeProblems.length ? t("Render and export bundle") : t("Export montage bundle")}
-        </button>
-      </details>
+      {actionsSlot ? createPortal(finish, actionsSlot) : null}
     </section>
   );
-}
+});

@@ -32,69 +32,6 @@
   color: var(--muted-foreground);
 }
 
-/* Assemble: the ordered cut list and its inline preview player. */
-.studio-cutlist {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-}
-
-.studio-cut {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-lg);
-  background: var(--card);
-}
-
-.studio-cut-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-}
-
-.studio-cut-title {
-  font-size: var(--fs-sm);
-  color: var(--foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.studio-cut-trim {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-}
-
-.studio-cut-trim label {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  font-size: var(--fs-sm);
-  color: var(--muted-foreground);
-}
-
-.studio-cut-trim .studio-input {
-  width: 64px;
-}
-
-.studio-cut-length {
-  margin-left: auto;
-  font-size: var(--fs-sm);
-  color: var(--muted-foreground);
-}
-
-.studio-assemble-preview {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-5);
-}
-
 /* Comparison chips: one removable chip per extra model in a side-by-side run. */
 .studio-compare-chips {
   display: flex;
@@ -385,14 +322,6 @@
   color: var(--muted-foreground);
 }
 
-.studio-progress {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  font-size: var(--fs-sm);
-  color: var(--muted-foreground);
-}
-
 /* Shot chain: the sequence the next render joins, oldest shot first. */
 .studio-chain {
   display: flex;
@@ -599,12 +528,6 @@
   background: var(--card);
   border: 1px solid var(--border-subtle);
   border-radius: var(--r-lg);
-}
-
-.studio-video-player {
-  width: 100%;
-  border-radius: var(--r-md);
-  background: black;
 }
 
 .studio-audio-player {
@@ -1761,32 +1684,6 @@
   height: 32px;
 }
 
-/* A judge's verdict on the cut. Presented as information, not as a blocker:
-   nothing here stops an export, it just says what is worth doing again. */
-.studio-verdict {
-  padding: var(--sp-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-md);
-  background: var(--surface-subtle);
-}
-
-.studio-verdict[data-passes="false"] {
-  border-color: var(--border);
-}
-
-.studio-verdict-score {
-  margin: 0;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-}
-
-.studio-verdict-weak {
-  margin: var(--sp-2) 0 0;
-  padding-inline-start: var(--sp-4);
-  font-size: var(--fs-sm);
-  color: var(--muted-foreground);
-}
-
 /* What a judge said before a gate held. Advice next to the decision, never
    instead of it: the person still approves. */
 .studio-gate-verdict {
@@ -2310,17 +2207,6 @@
 .studio-gallery-filter > select {
   max-width: 220px;
 }
-.studio-media-list.studio-media-compact {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: var(--sp-6);
-}
-.studio-media-compact .studio-video-player {
-  aspect-ratio: 16 / 9;
-  max-height: 230px;
-  object-fit: contain;
-}
-
 /* --- cloned voices (ADR-0077) --------------------------------------------- */
 
 .cloned-voice-form {

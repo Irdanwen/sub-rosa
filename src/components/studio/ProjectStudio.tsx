@@ -21,24 +21,14 @@ import { BIBLE_ROLE_LABELS, type BibleRole } from "../../lib/studio/bible";
 import { foldLiveRender, nodeTarget, type LiveRender } from "../../lib/studio/project-activity";
 import { rememberRenderMs } from "../../lib/studio/render-eta";
 import {
-  createEditorClip,
-  fps,
-  insertionTrack,
-  type EditorClip,
-} from "../../lib/studio/editor/document";
-import { mediaSeconds } from "../../lib/studio/reference-media";
-import { artifactSrc } from "../../lib/studio/artifacts";
-import {
   compileCue,
   compileOpeningImage,
   compileBibleReference,
   compileProjectWithNotes,
-  shotSound,
   productionBudget,
   quoteProject,
   shotSeconds,
 } from "../../lib/studio/project-production";
-import { appendTakes, type TakeToPlace } from "../../lib/studio/project-montage";
 import { landReading, rerouteImportedShots } from "../../lib/studio/project-reading";
 import { referenceStyle } from "../../lib/studio/prompt/compose";
 import {
@@ -49,7 +39,6 @@ import {
   type ScoreProposal,
 } from "../../lib/studio/score";
 import { musicCapabilities } from "../../lib/studio/catalog";
-import { placeScore } from "../../lib/studio/score-montage";
 import { pickMusicModel } from "../../lib/studio/workflow/compile";
 import {
   getProject,
@@ -58,7 +47,6 @@ import {
   LAST_PROJECT_KEY,
   listProjects,
   listArtifactMetadata,
-  montageArtifacts,
   newProject,
   organizeArtifact,
   projectDocumentFits,
@@ -95,12 +83,11 @@ import { ProjectMusic } from "./ProjectMusic";
 import { ProjectQuoteDialog } from "./ProjectQuoteDialog";
 import { ProjectScript } from "./ProjectScript";
 import { ProjectShots } from "./ProjectShots";
-import { ProjectTimeline } from "./ProjectTimeline";
 import { STUDIO_IMAGE_RECOVERED_EVENT } from "../../lib/studio/image-job-recovery";
 import { STUDIO_FILM_NOTE_KEY } from "./studio-keys";
 import "./project-studio.css";
 
-type Section = "script" | "shots" | "bible" | "music" | "media" | "montage";
+type Section = "script" | "shots" | "bible" | "music" | "media";
 const LAST_PROJECT = LAST_PROJECT_KEY;
 type ReadyQuote = {
   projectId: string;
@@ -121,6 +108,7 @@ export function ProjectStudio({
   openRequest: asked,
   onOpenRequestApplied,
   onCreate,
+  onOpenTimeline,
 }: {
   catalog: MediaCatalog;
   /** A project to open by id, on a section: from its creation space, or
@@ -129,6 +117,8 @@ export function ProjectStudio({
   onOpenRequestApplied?: () => void;
   /** Opens a project's creation space (ADR-0170). */
   onCreate?: (projectId: string) => void;
+  /** Opens a project's timeline, where its montage is cut (ADR-0170). */
+  onOpenTimeline?: (projectId: string) => void;
 }) {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<StudioProject | null>(null);
@@ -140,8 +130,6 @@ export function ProjectStudio({
   const [saved, setSaved] = useState(true);
   const [error, setErrorState] = useState("");
   const [busy, setBusy] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  const exportingRef = useRef(false);
   const productionBusy = useRef(false);
   const [reading, setReading] = useState(false);
   const [archived, setArchived] = useState(false);
@@ -174,7 +162,6 @@ export function ProjectStudio({
     shotIds: string[];
   }>();
   const [proposing, setProposing] = useState(false);
-  const [musicNotice, setMusicNotice] = useState("");
   const abort = useRef<AbortController>();
   const resultWrites = useRef<Promise<void>>(Promise.resolve());
   const finishingReadings = useRef(new Set<string>());
@@ -734,10 +721,6 @@ export function ProjectStudio({
   };
   const prepare = async (shotId?: string, image = false) => {
     if (!current.current) return;
-    if (exportingRef.current) {
-      report(new Error(t("Wait for montage export to finish before generating.")));
-      return;
-    }
     setBusy(true);
     setError("");
     try {
@@ -786,11 +769,6 @@ export function ProjectStudio({
     }
   };
   const produce = async (ready: ReadyQuote) => {
-    if (exportingRef.current) {
-      setQuote(undefined);
-      report(new Error(t("Wait for montage export to finish before generating.")));
-      return;
-    }
     const origin = current.current;
     if (!origin || origin.id !== ready.projectId || epoch.current !== ready.version) {
       setQuote(undefined);
@@ -1081,83 +1059,6 @@ export function ProjectStudio({
       setBusy(false);
     }
   };
-  const addSelectedTakes = async () => {
-    const target = current.current;
-    if (!target) return;
-    setBusy(true);
-    try {
-      const selected: TakeToPlace[] = [];
-      for (const shot of target.document.shots) {
-        const artifact = artifacts.find((item) => item.id === shot.activeTakeId);
-        if (!artifact) continue;
-        const seconds = await mediaSeconds(artifactSrc(artifact), "video");
-        if (!seconds)
-          throw new Error(
-            t("A selected take could not be read. Check the file before adding it to the montage."),
-          );
-        selected.push({
-          title: shot.title,
-          artifactId: artifact.id,
-          seconds,
-          parentId: artifact.parentId,
-          parentHandoffSeconds: artifact.parentHandoffSeconds,
-          transition: shot.transition,
-          ...shotSound(shot, target.document, catalog),
-        });
-      }
-      if (current.current?.id !== target.id) return;
-      await edit((previous) => ({
-        ...previous,
-        document: {
-          ...previous.document,
-          timeline: appendTakes(previous.document.timeline, selected),
-        },
-      }));
-      setSection("montage");
-    } catch (cause) {
-      report(cause);
-    } finally {
-      setBusy(false);
-    }
-  };
-  /** Lay the chosen cue takes under their shots in the montage. */
-  const placeMusic = async () => {
-    const target = current.current;
-    const score = target ? projectScore(target.document) : undefined;
-    if (!target || !score) return;
-    setBusy(true);
-    setMusicNotice("");
-    try {
-      const seconds = new Map<string, number>();
-      for (const cue of score.cues) {
-        const take = artifacts.find((artifact) => artifact.id === cue.activeTakeId);
-        if (take) seconds.set(take.id, await mediaSeconds(artifactSrc(take), "audio"));
-      }
-      if (current.current?.id !== target.id) return;
-      let outcome: ReturnType<typeof placeScore> | undefined;
-      await edit((previous) => {
-        outcome = placeScore(previous.document.timeline, previous.document.shots, score, (id) =>
-          seconds.get(id),
-        );
-        return { ...previous, document: { ...previous.document, timeline: outcome.timeline } };
-      });
-      if (!outcome) return;
-      setMusicNotice(
-        outcome.unplaced.length
-          ? t("{count} cues placed. Not placed, their first shot is not in the montage: {names}.", {
-              count: outcome.placed,
-              names: outcome.unplaced.join(", "),
-            })
-          : t("{count} cues placed under their shots. The music dips under the dialogue.", {
-              count: outcome.placed,
-            }),
-      );
-    } catch (cause) {
-      report(cause);
-    } finally {
-      setBusy(false);
-    }
-  };
   const readScript = async () => {
     const origin = current.current;
     if (!origin) return;
@@ -1229,11 +1130,9 @@ export function ProjectStudio({
       projects={projects}
       projectId={project?.id}
       document={project?.document}
-      readOnly={busy || mediaSaving || exporting}
+      readOnly={busy || mediaSaving}
       onMetadata={async (artifact, title, projectIds) => {
         if (busy) throw new Error(t("Wait for production to finish before editing media."));
-        if (exportingRef.current)
-          throw new Error(t("Wait for montage export to finish before editing media."));
         const projectId = current.current?.id;
         const version = epoch.current;
         setMediaSaving(true);
@@ -1270,7 +1169,6 @@ export function ProjectStudio({
       }}
     />
   );
-  const timelineEpoch = epoch.current;
   const stepsDone = Object.values(progress).filter((result) => result.status === "done").length;
   // Every step a run records counts, the free ones included, so the bar and
   // the count above it agree.
@@ -1484,7 +1382,7 @@ export function ProjectStudio({
             <button
               type="button"
               className="btn btn-ghost"
-              disabled={busy || mediaSaving || exporting}
+              disabled={busy || mediaSaving}
               onClick={() => void back().catch(report)}
             >
               {t("All projects")}
@@ -1493,7 +1391,7 @@ export function ProjectStudio({
               <button
                 type="button"
                 className="btn btn-ghost"
-                disabled={busy || mediaSaving || exporting}
+                disabled={busy || mediaSaving}
                 onClick={() => onCreate(project.id)}
               >
                 {t("Create")}
@@ -1503,7 +1401,7 @@ export function ProjectStudio({
               key={`${project.id}:${openSession}`}
               aria-label={t("Project name")}
               defaultValue={project.name}
-              disabled={busy || mediaSaving || exporting}
+              disabled={busy || mediaSaving}
               onBlur={(event) => {
                 const name = event.target.value.trim() || t("Untitled project");
                 event.target.value = name;
@@ -1516,7 +1414,7 @@ export function ProjectStudio({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy || mediaSaving || exporting || !project.document.shots.length}
+              disabled={busy || mediaSaving || !project.document.shots.length}
               onClick={() => void prepare()}
             >
               {t("Quote production")}
@@ -1530,14 +1428,13 @@ export function ProjectStudio({
                 ["bible", t("Bible")],
                 ["music", t("Music")],
                 ["media", t("Media")],
-                ["montage", t("Montage")],
               ] as const
             ).map(([key, label]) => (
               <button
                 type="button"
                 key={key}
                 aria-current={section === key ? "page" : undefined}
-                disabled={mediaSaving || exporting || (busy && key === "media")}
+                disabled={mediaSaving || (busy && key === "media")}
                 onClick={() => setSection(key)}
               >
                 {label}
@@ -1550,6 +1447,22 @@ export function ProjectStudio({
                 ) : null}
               </button>
             ))}
+            {onOpenTimeline ? (
+              // The montage is the project's timeline (ADR-0170): saved
+              // first, so the timeline reads what is on screen.
+              <button
+                type="button"
+                disabled={mediaSaving}
+                onClick={() => {
+                  const id = project.id;
+                  void (writer.current?.flush() ?? Promise.resolve())
+                    .catch(() => undefined)
+                    .finally(() => onOpenTimeline(id));
+                }}
+              >
+                {t("Timeline")}
+              </button>
+            ) : null}
           </nav>
           {busy ? (
             <div className="project-run-status" role="status">
@@ -1646,7 +1559,7 @@ export function ProjectStudio({
               onImage={(id) => void prepare(id, true)}
               onBible={() => setSection("bible")}
               writingModelId={writingModelId}
-              busy={busy || exporting}
+              busy={busy}
               live={Object.values(live)}
               now={now}
               fresh={fresh}
@@ -1685,7 +1598,7 @@ export function ProjectStudio({
               onArtifact={addArtifact}
               onGenerate={(id, role) => void prepareBible(id, role)}
               writingModelId={writingModelId}
-              busy={busy || exporting}
+              busy={busy}
               live={Object.values(live)}
               now={now}
               fresh={fresh}
@@ -1726,148 +1639,13 @@ export function ProjectStudio({
               }}
               onDiscardProposal={() => setScoreProposal(undefined)}
               writingModelId={writingModelId}
-              busy={busy || exporting}
+              busy={busy}
               live={Object.values(live)}
               now={now}
               fresh={fresh}
             />
           ) : null}
           {section === "media" ? mediaEditor : null}
-          {section === "montage" ? (
-            <>
-              <div className="project-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={
-                    busy || exporting || !project.document.shots.some((shot) => shot.activeTakeId)
-                  }
-                  onClick={() => void addSelectedTakes()}
-                >
-                  {t("Append selected takes")}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  disabled={
-                    busy ||
-                    exporting ||
-                    !projectScore(project.document)?.cues.some((cue) => cue.activeTakeId)
-                  }
-                  onClick={() => void placeMusic()}
-                >
-                  {t("Place the music")}
-                </button>
-                <span className="project-muted" role="status">
-                  {musicNotice ||
-                    t("Existing montage clips stay unchanged when you select another take.")}
-                </span>
-              </div>
-              <ProjectTimeline
-                key={`${project.id}:${openSession}`}
-                value={project.document.timeline}
-                exportDisabled={busy || mediaSaving || exporting}
-                onExportStart={() => {
-                  if (productionBusy.current || busy || mediaSaving || exportingRef.current)
-                    return false;
-                  exportingRef.current = true;
-                  setExporting(true);
-                  return true;
-                }}
-                onExportEnd={() => {
-                  exportingRef.current = false;
-                  setExporting(false);
-                }}
-                onChange={(timeline) => {
-                  if (
-                    exportingRef.current ||
-                    current.current?.id !== project.id ||
-                    epoch.current !== timelineEpoch
-                  )
-                    return;
-                  editDocument((document) => ({ ...document, timeline }));
-                }}
-                onAddMedia={async (artifact, seconds): Promise<EditorClip> => {
-                  if (exportingRef.current || current.current?.id !== project.id || !writer.current)
-                    throw new Error(t("This project is no longer available."));
-                  let added!: EditorClip;
-                  await edit((previous) => {
-                    const timeline = previous.document.timeline;
-                    const track = insertionTrack(timeline, artifact.kind);
-                    if (!track) throw new Error(t("Unlock a matching track before adding media."));
-                    const rate = fps(timeline);
-                    added = createEditorClip({
-                      trackId: track.id,
-                      name: artifact.prompt?.slice(0, 60) || artifact.fileName,
-                      artifactId: artifact.id,
-                      duration: Math.max(1, Math.floor(seconds * rate)),
-                      sourceDuration: Math.floor(
-                        (artifact.kind === "image" ? 86400 : seconds) * rate,
-                      ),
-                      start: Math.max(
-                        0,
-                        ...timeline.clips
-                          .filter((clip) => clip.trackId === track.id)
-                          .map((clip) => clip.start + clip.duration),
-                      ),
-                    });
-                    return {
-                      ...previous,
-                      document: {
-                        ...previous.document,
-                        timeline: { ...timeline, clips: [...timeline.clips, added] },
-                      },
-                    };
-                  });
-                  return added;
-                }}
-                artifacts={montageArtifacts(project, media)}
-                onExportArtifact={async (artifact) => {
-                  if (productionBusy.current)
-                    throw new Error(t("Wait for production to finish before editing media."));
-                  const version = epoch.current;
-                  const ownerWriter = writer.current;
-                  if (current.current?.id === project.id) await ownerWriter?.flush();
-                  if (productionBusy.current)
-                    throw new Error(t("Wait for production to finish before editing media."));
-                  const metadata = (await listArtifactMetadata()).find(
-                    (item) => item.id === artifact.id,
-                  );
-                  if (productionBusy.current)
-                    throw new Error(t("Wait for production to finish before editing media."));
-                  const memberships = [
-                    ...new Set([...(metadata?.projectIds ?? []), ...(artifact.projectIds ?? [])]),
-                  ];
-                  await organizeArtifact({
-                    id: artifact.id,
-                    title: metadata?.title ?? "",
-                    expectedProjectIds: memberships,
-                    expectedTitle: metadata?.title ?? "",
-                    projectIds: [...new Set([...memberships, project.id])],
-                  });
-                  if (
-                    current.current?.id === project.id &&
-                    epoch.current === version &&
-                    writer.current === ownerWriter
-                  ) {
-                    const updated = await getProject(project.id);
-                    if (
-                      updated &&
-                      current.current?.id === project.id &&
-                      epoch.current === version &&
-                      writer.current === ownerWriter
-                    ) {
-                      current.current = updated;
-                      writer.current = new ProjectWriter(updated);
-                      setProject(updated);
-                      setSaved(true);
-                    }
-                  }
-                  await refreshArtifacts();
-                }}
-              />
-            </>
-          ) : null}
         </>
       )}
       {notePicker ? (

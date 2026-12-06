@@ -1021,7 +1021,7 @@ handoff frame — how a sequence outruns a single model's clip length. Never
 stored as a list: each clip records only its parent, and the chain is derived.
 Distinct from a **shot list**, which is planned up front and compiles into
 a graph: a chain is what the renders turned out to be.
-_Avoid_: sequence, timeline (that is Assemble's cut list), storyboard.
+_Avoid_: sequence, timeline (that is where a project's montage is cut), storyboard.
 
 **Anchor frame**:
 A frame from a chain's *first* clip, sent as a reference on later shots so the
@@ -1090,6 +1090,15 @@ library in the middle, where what is made there lands (ADR-0170). Its other
 space is the Timeline. An untitled project is made by the first render that
 needs it, never by opening the space.
 _Avoid_: desk (that is one kind of media's screen on its own), creation tab.
+
+**Timeline (Studio)**:
+A Studio project's second space, where its **montage** is cut: the project's
+media library on the left, the monitor in the middle, the inspector on the
+right (the montage's format and frame rate, then the selected clip), the tools
+and tracks below (ADR-0170). The only editor of a project's montage: the
+film's Montage section and Assemble, its predecessor, lead here. An untitled
+project's timeline is made into a project by its first edit.
+_Avoid_: Assemble (removed), montage tab, editor (alone), sequence.
 
 **Stage**:
 The dark surface a Studio result is shown on, in both themes: the picture

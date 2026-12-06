@@ -310,10 +310,12 @@ describe("a project's creation space", () => {
     await screen.findByRole("heading", { name: "My film" });
     const space = screen.getByRole("group", { name: "Project space" });
     await userEvent.click(within(space).getByRole("button", { name: "Timeline" }));
+    // One click: the project's own timeline, not the film's sections.
     expect(onPlace).toHaveBeenLastCalledWith({
-      place: "projects",
-      section: "films",
-      open: { projectId: "p-film", section: "montage" },
+      place: "project",
+      projectId: "p-film",
+      mode: "image",
+      space: "timeline",
     } satisfies StudioPlace);
     await userEvent.click(screen.getByRole("button", { name: "Film sections" }));
     const menu = await screen.findByRole("menu", { name: "Film sections" });

@@ -1,6 +1,7 @@
 import { t } from "../../i18n";
 import { messageFromError } from "../../errors";
 import { EditorAudio } from "./audio";
+import { montageLevel } from "./level";
 import { artifactSrc } from "../artifacts";
 import { pickRecorderMime } from "../assemble";
 import type { StudioArtifact } from "../types";
@@ -281,6 +282,16 @@ export class EditorCompositor {
   async resumeAudio(): Promise<void> {
     await this.audio?.resume();
   }
+  /** Measure the montage and set its export's output to the film's level.
+   * Undefined when there is no sound to measure. */
+  async levelAudio(
+    doc: EditorDocument,
+  ): Promise<{ measuredLufs: number; gain: number } | undefined> {
+    if (!this.audio) return undefined;
+    const level = await montageLevel(doc, this.artifacts, await this.audio.decodedBuffers());
+    if (level) this.audio.setOutputGain(level.gain);
+    return level;
+  }
   get audioWarnings(): string[] {
     return this.audio?.warnings ?? [];
   }
@@ -546,6 +557,8 @@ export async function recordEditor(
     await renderer.seek(doc, 0);
     await renderer.prepareRecordCuts(doc);
     const audio = await renderer.enableAudio(doc, true);
+    // A steady programme loudness, whatever the clips were made at (ADR-0033).
+    await renderer.levelAudio(doc);
     stream = canvas.captureStream(fps(doc));
     audio?.getAudioTracks().forEach((track) => {
       stream?.addTrack(track);

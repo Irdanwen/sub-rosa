@@ -7,8 +7,8 @@
 // Apps and Gallery, under a thin bar with the breadcrumb and the balance. The
 // Image, Video and Audio desks (ADR-0111) are reached from the home until the
 // project's creation panel takes them over; Retouch, Compose, Upscale and
-// Cutout are tools of Image; the films, the Bible and the montage are
-// Projects. "Projects" shows only under the Studio's own breadcrumb, because
+// Cutout are tools of Image; the films and the Bible are Projects, and a
+// project's montage is its timeline. "Projects" shows only under the Studio's own breadcrumb, because
 // the sidebar's projects are the chat's (ADR-0085).
 
 import { t } from "../../lib/i18n";
@@ -26,7 +26,9 @@ import {
   studioPlaceFor,
 } from "./studio-place";
 import { StudioHome } from "./home/StudioHome";
+import { readLastProject } from "./home/home-request";
 import { CreationSpace } from "./create/CreationSpace";
+import { TimelineSpace } from "./timeline/TimelineSpace";
 import { PortalHost } from "../ui/PortalHost";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRendersInFlight } from "../../lib/studio/media-jobs-live";
@@ -36,7 +38,6 @@ import { supportsBackgroundRemoval } from "../../lib/studio/catalog";
 import { EmptyState } from "../ui/EmptyState";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Spinner } from "../ui/Spinner";
-import { AssembleStudio } from "./AssembleStudio";
 import { BibleStudio } from "./BibleStudio";
 import { ProjectStudio } from "./ProjectStudio";
 import { AudioStudio } from "./AudioStudio";
@@ -80,7 +81,7 @@ const TAB_STORAGE_KEY = STUDIO_TAB_STORAGE_KEY;
 
 function initialPlace(): StudioPlace {
   try {
-    return studioPlaceFor(window.localStorage.getItem(TAB_STORAGE_KEY));
+    return studioPlaceFor(window.localStorage.getItem(TAB_STORAGE_KEY), readLastProject());
   } catch {
     return STUDIO_HOME;
   }
@@ -111,10 +112,18 @@ export function StudioView() {
   const [section, setSection] = useState<ProjectSection>(
     initial.place === "projects" ? initial.section : "films",
   );
-  /** A project's creation space, when Projects shows one rather than the
-   * list (ADR-0170). */
-  const [space, setSpace] = useState<{ projectId?: string; mode: CreateMode } | undefined>(
-    initial.place === "project" ? { projectId: initial.projectId, mode: initial.mode } : undefined,
+  /** A project's creation space or timeline, when Projects shows one rather
+   * than the list (ADR-0170). */
+  const [space, setSpace] = useState<
+    { projectId?: string; mode: CreateMode; timeline?: boolean } | undefined
+  >(
+    initial.place === "project"
+      ? {
+          projectId: initial.projectId,
+          mode: initial.mode,
+          timeline: initial.space === "timeline",
+        }
+      : undefined,
   );
   /** A project the film sections open by id, consumed once. */
   const [filmRequest, setFilmRequest] = useState<
@@ -135,7 +144,11 @@ export function StudioView() {
       setSpace(undefined);
       if (place.open) setFilmRequest(place.open);
     } else if (place.place === "project") {
-      setSpace({ projectId: place.projectId, mode: place.mode });
+      setSpace({
+        projectId: place.projectId,
+        mode: place.mode,
+        timeline: place.space === "timeline",
+      });
     }
   }, []);
   const place: StudioPlace =
@@ -145,7 +158,12 @@ export function StudioView() {
         : STUDIO_HOME
       : location === "projects"
         ? space
-          ? { place: "project", projectId: space.projectId, mode: space.mode }
+          ? {
+              place: "project",
+              projectId: space.projectId,
+              mode: space.mode,
+              ...(space.timeline ? { space: "timeline" as const } : {}),
+            }
           : { place: "projects", section }
         : { place: location };
   const { catalog, error, loading, retry } = useMediaCatalog();
@@ -153,26 +171,29 @@ export function StudioView() {
   const running = useStudioRunningCount(useRendersInFlight());
   const openGallery = useCallback(() => go({ place: "gallery" }), [go]);
 
-  // A shot chain on its way to the montage: the video studio hands over the
-  // cut list, the section switches, and Assemble loads it once.
+  // A shot chain on its way to the montage: the video hands over the cut
+  // list and the timeline appends it once, in the project it was made in.
+  // From a desk, outside any project, it is a film of its own: an untitled
+  // project its arrival makes, never the last project opened.
   const [pendingCuts, setPendingCuts] = useState<ChainShot[] | undefined>(undefined);
   const assembleChain = useCallback(
-    (cuts: ChainShot[]) => {
+    (cuts: ChainShot[], projectId?: string) => {
       setPendingCuts(cuts);
-      go({ place: "projects", section: "assemble" });
+      go({
+        place: "project",
+        projectId,
+        mode: "video",
+        space: "timeline",
+      });
     },
     [go],
   );
   const clearPendingCuts = useCallback(() => setPendingCuts(undefined), []);
 
-  /** A finished film handed to the montage, which is where a cut gets
-   * finished. Same shape as the chain hand-over: a request consumed once. */
-  const [pendingProduction, setPendingProduction] = useState<string | undefined>(undefined);
-  const clearPendingProduction = useCallback(() => setPendingProduction(undefined), []);
-
   // The shell's "New image", "New video" and "New app" open the matching tab.
   useEffect(() => {
-    const onOpen = (event: Event) => go(studioPlaceFor((event as CustomEvent<string>).detail));
+    const onOpen = (event: Event) =>
+      go(studioPlaceFor((event as CustomEvent<string>).detail, readLastProject()));
     window.addEventListener(OPEN_STUDIO_TAB_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_STUDIO_TAB_EVENT, onOpen);
   }, [go]);
@@ -377,8 +398,23 @@ export function StudioView() {
       <VideoStudio catalog={catalog} onAssembleChain={assembleChain} onOpenGallery={openGallery} />
     ) : tab === "audio" ? (
       <AudioStudio catalog={catalog} onOpenGallery={openGallery} />
+    ) : tab === "space" && space?.timeline ? (
+      <TimelineSpace
+        projectId={space.projectId}
+        mode={space.mode}
+        catalog={catalog}
+        onPlace={go}
+        pendingCuts={pendingCuts}
+        onPendingCutsApplied={clearPendingCuts}
+      />
     ) : tab === "space" && space ? (
-      <CreationSpace projectId={space.projectId} mode={space.mode} catalog={catalog} onPlace={go} />
+      <CreationSpace
+        projectId={space.projectId}
+        mode={space.mode}
+        catalog={catalog}
+        onPlace={go}
+        onAssembleChain={assembleChain}
+      />
     ) : tab === "apps" ? (
       // The apps take the whole room, like the Image tools: a library of
       // cards, then a canvas.
@@ -400,7 +436,6 @@ export function StudioView() {
           options={[
             { value: "films", label: t("Film projects") },
             { value: "bible", label: t("Bible") },
-            { value: "assemble", label: t("Assemble") },
           ]}
         />
         {section === "films" ? (
@@ -409,19 +444,14 @@ export function StudioView() {
             openRequest={filmRequest}
             onOpenRequestApplied={clearFilmRequest}
             onCreate={(projectId) => go({ place: "project", projectId, mode: "image" })}
+            onOpenTimeline={(projectId) =>
+              go({ place: "project", projectId, mode: "video", space: "timeline" })
+            }
           />
-        ) : section === "bible" ? (
+        ) : (
           <BibleStudio
             catalog={catalog}
             onMakeAFilm={() => go({ place: "projects", section: "films" })}
-          />
-        ) : (
-          <AssembleStudio
-            pendingCuts={pendingCuts}
-            onPendingCutsApplied={clearPendingCuts}
-            catalog={catalog}
-            pendingProductionRunId={pendingProduction}
-            onPendingProductionApplied={clearPendingProduction}
           />
         )}
       </div>

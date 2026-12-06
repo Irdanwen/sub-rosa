@@ -51,6 +51,7 @@ import {
 import { STUDIO_IMAGE_RECOVERED_EVENT } from "../../lib/studio/image-job-recovery";
 import { assetKindOf, importAssetFile } from "../../lib/studio/import-asset";
 import { STUDIO_MEDIA_CHANGED_EVENT } from "../../lib/studio/creation-place";
+import { MONTAGE_ARTIFACT_MIME } from "../../lib/studio/editor/montage";
 import {
   canMark,
   deleteCollection,
@@ -81,6 +82,7 @@ export function StudioGalleryDesktop({
   projectId,
   live,
   onImported,
+  onAddToTimeline,
 }: {
   /** A project's media rather than the whole gallery. `null` is a project
    * its first render has not made yet: it holds nothing. */
@@ -89,6 +91,9 @@ export function StudioGalleryDesktop({
   live?: ReactNode;
   /** Files a file brought in where it belongs (the project). */
   onImported?: (artifact: StudioArtifact) => Promise<void>;
+  /** Beside a project's timeline: a file is added to the cut, by its button
+   * or by dragging it onto a track. */
+  onAddToTimeline?: (artifact: StudioArtifact) => void;
 } = {}) {
   const scoped = projectId !== undefined;
   const [items, setItems] = useState<StudioArtifact[] | null>(null);
@@ -541,9 +546,13 @@ export function StudioGalleryDesktop({
               }
               description={
                 scoped && scope.length === 0
-                  ? t(
-                      "What you make on the left lands here. Drop pictures, clips or sounds to bring them in.",
-                    )
+                  ? onAddToTimeline
+                    ? t(
+                        "What you make in Create lands here. Drop pictures, clips or sounds to bring them in.",
+                      )
+                    : t(
+                        "What you make on the left lands here. Drop pictures, clips or sounds to bring them in.",
+                      )
                   : items.length === 0
                     ? t("Images, videos and audio you make in Studio collect here, on this device.")
                     : undefined
@@ -575,6 +584,7 @@ export function StudioGalleryDesktop({
                       onFile={() => setFiling(artifact)}
                       onExport={() => void exportArtifact(artifact)}
                       onDelete={() => setRemoving(artifact)}
+                      onAdd={onAddToTimeline ? () => onAddToTimeline(artifact) : undefined}
                     />
                   ))}
                 </div>
@@ -750,6 +760,7 @@ function GalleryCard({
   onFile,
   onExport,
   onDelete,
+  onAdd,
   selected,
 }: {
   artifact: StudioArtifact;
@@ -762,13 +773,26 @@ function GalleryCard({
   onFile: () => void;
   onExport: () => void;
   onDelete: () => void;
+  /** Beside a timeline: the card can be dragged onto a track, or added. */
+  onAdd?: () => void;
 }) {
   const label = artifact.title || artifact.prompt?.trim() || artifact.fileName;
+  const dragsToTimeline = Boolean(onAdd) && selected === undefined;
   return (
     <figure
       className="studio-gallery-card"
       data-kind={artifact.kind}
       data-selected={selected ? "true" : undefined}
+      draggable={dragsToTimeline || undefined}
+      onDragStart={
+        dragsToTimeline
+          ? (event) => {
+              event.dataTransfer.setData(MONTAGE_ARTIFACT_MIME, artifact.id);
+              event.dataTransfer.setData("text/plain", label);
+              event.dataTransfer.effectAllowed = "copy";
+            }
+          : undefined
+      }
     >
       <button
         type="button"
@@ -793,7 +817,20 @@ function GalleryCard({
           {label}
         </span>
         <span className="studio-card-actions">
-          {markable ? (
+          {onAdd ? (
+            <button
+              type="button"
+              className="studio-icon-button"
+              aria-label={t("Add {name} to the timeline", { name: label })}
+              title={t("Add to the timeline")}
+              onClick={onAdd}
+            >
+              <IconPlusMedium size={14} />
+            </button>
+          ) : null}
+          {/* Beside a timeline the column is narrow: a card offers the one
+           * thing done there, and everything else stays in the viewer. */}
+          {markable && !onAdd ? (
             <button
               type="button"
               className="studio-icon-button"
@@ -805,7 +842,7 @@ function GalleryCard({
               {favorite ? <IconHeartFilled size={14} /> : <IconHeart size={14} />}
             </button>
           ) : null}
-          {markable ? (
+          {markable && !onAdd ? (
             <button
               type="button"
               className="studio-icon-button"
@@ -816,24 +853,28 @@ function GalleryCard({
               <IconFolderAddRight size={14} />
             </button>
           ) : null}
-          <button
-            type="button"
-            className="studio-icon-button"
-            aria-label={t("Save a copy")}
-            title={t("Save a copy")}
-            onClick={onExport}
-          >
-            <IconArrowDownCircle size={14} />
-          </button>
-          <button
-            type="button"
-            className="studio-icon-button"
-            aria-label={t("Delete")}
-            title={t("Delete")}
-            onClick={onDelete}
-          >
-            <IconTrashCanSimple size={14} />
-          </button>
+          {onAdd ? null : (
+            <>
+              <button
+                type="button"
+                className="studio-icon-button"
+                aria-label={t("Save a copy")}
+                title={t("Save a copy")}
+                onClick={onExport}
+              >
+                <IconArrowDownCircle size={14} />
+              </button>
+              <button
+                type="button"
+                className="studio-icon-button"
+                aria-label={t("Delete")}
+                title={t("Delete")}
+                onClick={onDelete}
+              >
+                <IconTrashCanSimple size={14} />
+              </button>
+            </>
+          )}
         </span>
       </figcaption>
     </figure>
