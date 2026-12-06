@@ -95,7 +95,9 @@ async fn a_tree_is_served_by_the_process_granted_its_folder() {
         Some(&b.data),
     )
     .unwrap();
-    assert_eq!(granted.path, b.root);
+    // The same place: the working folder's check keeps the standard library's
+    // spelling (verbatim under Windows), the loop the app's plain one.
+    assert_eq!(crate::code::repo_git::plain_path(&granted.path), b.root);
     assert!(inner.path.starts_with(&granted.path) && inner.path != granted.path);
     assert!(layout::served_by(&b.root, &tree.path()));
     assert!(

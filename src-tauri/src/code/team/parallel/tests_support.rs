@@ -143,6 +143,25 @@ pub async fn try_bench(
     })
 }
 
+/// Where the system records no folder identity for a tree (Windows until
+/// `confined::Root` reads one from the file's handle: the windows-identity
+/// lot), the cleanup refuses rather than erase by a path it cannot prove,
+/// and erases nothing. True when that is the case, having checked it; never
+/// on Unix, where a tree always records its identity.
+pub async fn cleanup_refused_without_identity(b: &Bench, row: &super::rows::TreeRow) -> bool {
+    if row.identity() != Some((0, 0)) {
+        return false;
+    }
+    assert!(cfg!(windows), "a tree records no identity: {row:?}");
+    let refused = super::clean::clear(&b.pool, &b.data, row)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "code_team_clean_unsupported", "{refused:?}");
+    assert!(row.path().is_dir(), "the refused cleanup erased the tree");
+    eprintln!("the cleanup refuses here: no folder identity on this system yet");
+    true
+}
+
 pub async fn card_ids(pool: &SqlitePool, mandate: &str) -> Vec<String> {
     use sqlx::row::Row as _;
     query("SELECT id FROM code_team_tasks WHERE mandate_id = ? ORDER BY position")

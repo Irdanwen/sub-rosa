@@ -7,7 +7,9 @@ use serde_json::json;
 
 use super::merge::{self, Sent};
 use super::rows;
-use super::tests_support::{bench, card, card_ids, sh, skip, Bench};
+use super::tests_support::{
+    bench, card, card_ids, cleanup_refused_without_identity, sh, skip, Bench,
+};
 use super::{clean, trees};
 use crate::code::team::orchestrator::ledger::{self, Intent};
 use crate::code::team::orchestrator::{Outcome, Phase as LoopPhase};
@@ -267,6 +269,9 @@ async fn fourteen_ignored_files_erased_are_said_ten_named_and_four_counted() {
         .unwrap();
     assert!(merged.is_ok(), "{merged:?}");
     let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    if cleanup_refused_without_identity(&b, &row).await {
+        return;
+    }
     let cleared = clean::clear(&b.pool, &b.data, &row).await.unwrap();
     assert!(cleared.whole);
     let said = log_of(&b).await.join("\n");

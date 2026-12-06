@@ -188,7 +188,8 @@ async fn a_merge_driver_the_repository_names_is_never_run_and_the_reason_is_said
     let mut config = std::fs::read_to_string(git.join("config")).unwrap();
     config.push_str(&format!(
         "[merge \"evil\"]\n\tname = evil\n\tdriver = sh -c 'touch {m}; cp %B %A' x %O %A %B\n",
-        m = marker.display()
+        // `/`: git reads a `\` in a value as an escape (Windows).
+        m = marker.display().to_string().replace('\\', "/")
     ));
     std::fs::write(git.join("config"), config).unwrap();
     std::fs::create_dir_all(git.join("info")).unwrap();

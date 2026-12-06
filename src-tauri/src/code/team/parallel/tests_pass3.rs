@@ -8,7 +8,9 @@ use serde_json::json;
 
 use super::merge::{self, Sent};
 use super::rows;
-use super::tests_support::{bench, card, card_ids, sh, skip, Bench};
+use super::tests_support::{
+    bench, card, card_ids, cleanup_refused_without_identity, sh, skip, Bench,
+};
 use super::{clean, trees, watch};
 use crate::code::team::orchestrator::ledger::{self, Intent};
 use crate::code::team::orchestrator::{Outcome, Phase as LoopPhase};
@@ -86,7 +88,8 @@ async fn a_merge_driver_under_any_name_is_refused_as_a_driver() {
         let mut config = std::fs::read_to_string(git.join("config")).unwrap();
         config.push_str(&format!(
             "[merge \"{section}\"]\n\t{key} = sh -c 'touch {m}' x\n",
-            m = marker.display()
+            // `/`: git reads a `\` in a value as an escape (Windows).
+            m = marker.display().to_string().replace('\\', "/")
         ));
         std::fs::write(git.join("config"), config).unwrap();
         let t = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
@@ -345,6 +348,9 @@ async fn an_ignored_file_a_task_made_is_said_before_the_cleanup_erases_it() {
         .unwrap();
     assert!(merged.is_ok(), "{merged:?}");
     let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    if cleanup_refused_without_identity(&b, &row).await {
+        return;
+    }
     let cleared = clean::clear(&b.pool, &b.data, &row).await.unwrap();
     assert!(cleared.whole);
     assert!(!b.root.join(".env.local").exists());

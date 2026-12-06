@@ -1085,3 +1085,48 @@ proof, and the audit showed three ways round it.
   - What adding them would buy is only the right to pin them and the family rule with them.
     It needs the family of the WEIGHTS (a model filed under the wrong family weakens the
     separation rule), which is why it is left to the file's owner.
+
+## Addendum 2026-12-06: builders in parallel under Windows (lot C7.7, the Windows skip lifted)
+
+Until now a launch with builders in parallel was refused under Windows at once
+(`code_team_windows_path`), and the tests of C7.7 skipped there. The reason
+given was that the git layer kept a verbatim git folder (`\\?\C:\...`). It did
+not: since `repo_git::canonical` (ADR-0124, L362) every `Location` the layer
+finds is plain wherever the place has a plain name, `Repo::open` included. The
+60 reds of the trial without the skip all came from the launch, which refused
+the folder the bench had spelled with `std::fs::canonicalize`; the product's
+command did the same (`code_team_loop_start`).
+
+- **The loop records a plain path.** The command takes its folder through
+  `repo_git::canonical` (`trees::loop_folder`), and `drive::start` writes any
+  verbatim spelling plainly where Windows has a plain name for it
+  (`trees::plain_tree`, lexical, unchanged on other systems), so a caller that
+  hands it `\\?\C:\work` still gets a loop whose paths git takes: the folder,
+  every tree's own (`git worktree add -- <path>`) and the git folders found
+  from them. The identity of a folder is still proven by its handle, never by
+  its spelling (ADR-0124): a plain path only serves to talk to git.
+- **What stays refused, by name, at the launch and before anything starts:**
+  - a path still verbatim once made plain (`code_team_windows_path`, new
+    sentence): Windows keeps that form only past 260 characters or for a
+    volume with no drive letter, and git does not take it;
+  - a folder on a network share, in any spelling (`\\server\share`,
+    `\\?\UNC\...`; `code_team_windows_share`): the identity of a folder there
+    is the server's to give, so the app cannot prove a tree is the one it
+    made, and the app's git reads no global configuration where a
+    `safe.directory` could admit a share's foreign owner;
+  - a task's tree whose deepest file would pass 259 characters (or the tree
+    folder itself past 247) where the repository does not set
+    `core.longpaths` (`code_team_windows_long_path`, the length and the limit
+    in the sentence). The launch reads the repository's longest name at `HEAD`
+    for the longest card id; the first tree reads it again at the loop's base
+    commit, before its row and before git touches the disk, since git would
+    otherwise make half a tree and stop at "Filename too long". Once the
+    repository sets `core.longpaths`, git makes the tree whole.
+  One builder at a time is never refused for any of these.
+- **Tests.** The skip of `parallel::tests_support::skip` under Windows is gone
+  and the bench spells its folders as the app does; the D5 test now demands
+  that the launch starts and the first tree is made on every system. The path
+  shapes and the length limit at its edges are pure tables every system runs;
+  the launch's plain record, its refusals of a share and of a long verbatim
+  path, the loop folder's spelling and the long tree (refused, then made once
+  `core.longpaths` is set) run under Windows.
