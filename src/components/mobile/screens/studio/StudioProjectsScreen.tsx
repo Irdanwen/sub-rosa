@@ -18,7 +18,6 @@ import { StackHeader } from "../../StackHeader";
 import { formatNoteTime } from "../NoteRow";
 import { useStudioArtifacts } from "./useStudioArtifacts";
 import "../../../studio/stage/stage.css";
-import "./studio-places.css";
 
 export function StudioProjectsScreen({ nav }: { nav: StudioNav }) {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);

@@ -27,7 +27,6 @@ import { StackHeader } from "../StackHeader";
 import { phoneHomeEntries, routeOfEntry, routeOfPlace } from "./studio/places";
 import "../../studio/home/home.css";
 import "../../studio/stage/stage.css";
-import "./studio/studio-places.css";
 
 type Mode = "image" | "video" | "audio";
 

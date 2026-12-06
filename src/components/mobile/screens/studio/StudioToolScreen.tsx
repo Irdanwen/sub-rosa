@@ -14,7 +14,6 @@ import { StackHeader } from "../../StackHeader";
 import { RetouchLauncher } from "./RetouchLauncher";
 import { useStudioArtifacts } from "./useStudioArtifacts";
 import "../../../studio/stage/stage.css";
-import "./studio-places.css";
 
 export function StudioToolScreen({
   tool,

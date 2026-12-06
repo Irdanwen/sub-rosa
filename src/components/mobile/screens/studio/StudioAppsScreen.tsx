@@ -10,7 +10,6 @@ import { Spinner } from "../../../ui/Spinner";
 import { StackHeader } from "../../StackHeader";
 import { StudioApps } from "./StudioApps";
 import "../../../studio/stage/stage.css";
-import "./studio-places.css";
 
 export function StudioAppsScreen({ templateId, nav }: { templateId?: string; nav: StudioNav }) {
   const { catalog, error, loading, retry } = useMediaCatalog();

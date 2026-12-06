@@ -483,7 +483,7 @@ export function StudioGallery({
   const importButton = onImported ? (
     <button
       type="button"
-      className="mobile-gallery-round mobile-gallery-import"
+      className="mobile-gallery-round"
       aria-label={t("Import")}
       title={t("Import")}
       disabled={importing > 0}
@@ -494,10 +494,7 @@ export function StudioGallery({
   ) : null;
   const importStatus =
     importing > 0 || importError ? (
-      <p
-        className="mobile-gallery-notice mobile-gallery-import-status"
-        role={importError ? "alert" : "status"}
-      >
+      <p className="mobile-gallery-notice" role={importError ? "alert" : "status"}>
         {importing > 0
           ? importing === 1
             ? t("Bringing in 1 file")
@@ -514,27 +511,29 @@ export function StudioGallery({
         description={t("Images, videos and audio you make in Studio collect here, on this device.")}
       />
     ) : (
-      <div className="mobile-gallery-empty-project">
+      <>
         <EmptyState
           icon={<IconCameraSparkle size={28} />}
           title={t("Nothing in this project yet")}
           description={t(
             "What you make in this project lands here. You can also bring in photos, clips and sounds.",
           )}
+          action={
+            onImported ? (
+              <button
+                type="button"
+                className="mobile-chip-button"
+                disabled={importing > 0}
+                onClick={() => importInput.current?.click()}
+              >
+                {t("Import")}
+              </button>
+            ) : undefined
+          }
         />
-        {onImported ? (
-          <button
-            type="button"
-            className="mobile-chip-button"
-            disabled={importing > 0}
-            onClick={() => importInput.current?.click()}
-          >
-            {t("Import")}
-          </button>
-        ) : null}
         {importInputElement}
         {importStatus}
-      </div>
+      </>
     );
   }
 

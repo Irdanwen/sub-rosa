@@ -20,7 +20,6 @@ import { StudioGallery } from "./StudioGallery";
 import { useStudioArtifacts } from "./useStudioArtifacts";
 import { useStudioViewer } from "./useStudioViewer";
 import "../../../studio/stage/stage.css";
-import "./studio-places.css";
 
 export function StudioMediaScreen({
   projectId,
@@ -107,7 +106,7 @@ export function StudioMediaScreen({
         onBack={nav.back}
         backLabel={projectId ? (name ?? t("Back")) : t("Studio")}
       />
-      <div className="mobile-settings-scroll mobile-studio-media">
+      <div className="mobile-settings-scroll">
         {artifacts === null ? (
           <div className="mobile-studio-loading">
             <Spinner />

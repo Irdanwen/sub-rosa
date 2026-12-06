@@ -28,7 +28,6 @@ import { type VideoHandoff, VideoPanel } from "./StudioVideoPanel";
 import { useStudioArtifacts } from "./useStudioArtifacts";
 import { takeVideoHandoff, useStudioViewer } from "./useStudioViewer";
 import "../../../studio/stage/stage.css";
-import "./studio-places.css";
 
 type Mode = "image" | "video" | "audio";
 
