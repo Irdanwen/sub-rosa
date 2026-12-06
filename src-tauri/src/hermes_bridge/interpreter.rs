@@ -426,40 +426,51 @@ mod tests {
             .expect("the bundle's interpreter");
         let mcp = bundle.temp.path().join("data/hermes-mcp");
         let coordinates = mcp.join("june_web_proxy.json");
-        let config = super::super::render_mcp_servers_config(
-            Some(&super::super::JuneContextMcpConfig {
-                command: python.clone(),
-                script_path: mcp.join("june_context_mcp.py"),
-                database_path: mcp.join("notes.sqlite3"),
-                memory_enabled: true,
-                coordinates_path: coordinates.clone(),
-            }),
-            Some(&super::super::JuneWebMcpConfig {
-                command: python.clone(),
-                script_path: mcp.join("june_web_mcp.py"),
-                coordinates_path: coordinates.clone(),
-            }),
-            Some(&super::super::JuneMediaMcpConfig {
-                command: python.clone(),
-                script_path: mcp.join("june_media_mcp.py"),
-                coordinates_path: coordinates.clone(),
-            }),
-            Some(&super::super::JuneStudioMcpConfig {
-                command: python.clone(),
-                script_path: mcp.join("june_studio_mcp.py"),
-                coordinates_path: coordinates,
-            }),
-        );
-        let commands: Vec<&str> = config
-            .lines()
-            .filter_map(|line| line.trim_start().strip_prefix("command: "))
-            .collect();
-        // context, personal data, web, media, studio, browser, connectors.
-        assert_eq!(commands.len(), 7, "{config}");
-        for command in commands {
-            let command: String = serde_json::from_str(command).expect("a quoted yaml string");
-            assert!(!is_bare_or_system_python(&command), "{command}");
-            assert_eq!(Path::new(&command), bundle.python);
+        // The context server runs as the runtime's child, or (in the jail,
+        // lot C4.1b) through the app's relay: the relay's script runs on
+        // the same interpreter.
+        let relayed = super::super::context_relay::Entry {
+            port: 1,
+            token: "token".into(),
+            script: mcp.join("june_context_relay.py"),
+        };
+        for relay in [None, Some(relayed)] {
+            let config = super::super::render_mcp_servers_config(
+                Some(&super::super::JuneContextMcpConfig {
+                    command: python.clone(),
+                    script_path: mcp.join("june_context_mcp.py"),
+                    database_path: mcp.join("notes.sqlite3"),
+                    memory_enabled: true,
+                    coordinates_path: coordinates.clone(),
+                    relay,
+                }),
+                Some(&super::super::JuneWebMcpConfig {
+                    command: python.clone(),
+                    script_path: mcp.join("june_web_mcp.py"),
+                    coordinates_path: coordinates.clone(),
+                }),
+                Some(&super::super::JuneMediaMcpConfig {
+                    command: python.clone(),
+                    script_path: mcp.join("june_media_mcp.py"),
+                    coordinates_path: coordinates.clone(),
+                }),
+                Some(&super::super::JuneStudioMcpConfig {
+                    command: python.clone(),
+                    script_path: mcp.join("june_studio_mcp.py"),
+                    coordinates_path: coordinates.clone(),
+                }),
+            );
+            let commands: Vec<&str> = config
+                .lines()
+                .filter_map(|line| line.trim_start().strip_prefix("command: "))
+                .collect();
+            // context, personal data, web, media, studio, browser, connectors.
+            assert_eq!(commands.len(), 7, "{config}");
+            for command in commands {
+                let command: String = serde_json::from_str(command).expect("a quoted yaml string");
+                assert!(!is_bare_or_system_python(&command), "{command}");
+                assert_eq!(Path::new(&command), bundle.python);
+            }
         }
     }
 
