@@ -451,7 +451,7 @@
   outline-offset: 2px;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .studio-home-tile:hover,
   .studio-home-card:hover {
     border-color: var(--studio-line-strong);

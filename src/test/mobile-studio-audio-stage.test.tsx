@@ -8,7 +8,14 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { StudioScreen } from "../components/mobile/screens/StudioScreen";
+import { StudioProjectScreen } from "../components/mobile/screens/studio/StudioProjectScreen";
+
+/** A project's creation screen, untitled, as a tile of the home opens it. */
+function StudioScreen() {
+  return (
+    <StudioProjectScreen mode="image" nav={{ push: () => {}, replace: () => {}, back: () => {} }} />
+  );
+}
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 const studio = vi.hoisted(() => ({

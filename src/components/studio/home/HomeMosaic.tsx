@@ -21,8 +21,16 @@ export function openHomeEntry(entry: HomeEntry): void {
   else requestComposeRecipe(entry.id);
 }
 
-export function HomeMosaic() {
-  const entries = useMemo(() => homeEntries(), []);
+export function HomeMosaic({
+  entries: offered,
+  onOpenEntry = openHomeEntry,
+}: {
+  /** What to offer, when not every entry can be started here (the phone). */
+  entries?: HomeEntry[];
+  onOpenEntry?: (entry: HomeEntry) => void;
+} = {}) {
+  const all = useMemo(() => homeEntries(), []);
+  const entries = offered ?? all;
   const [filter, setFilter] = useState<HomeFilter>("all");
   const shown = filterHomeEntries(entries, filter);
   const headingId = useId();
@@ -56,7 +64,7 @@ export function HomeMosaic() {
               className="studio-home-card"
               aria-label={entry.name}
               aria-describedby={`${describedBy}-${index}`}
-              onClick={() => openHomeEntry(entry)}
+              onClick={() => onOpenEntry(entry)}
             >
               <span className="studio-home-card-cover">
                 {entry.cover ? (

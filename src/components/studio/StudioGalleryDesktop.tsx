@@ -52,10 +52,7 @@ import { STUDIO_IMAGE_RECOVERED_EVENT } from "../../lib/studio/image-job-recover
 import { assetKindOf, importAssetFile } from "../../lib/studio/import-asset";
 import { STUDIO_MEDIA_CHANGED_EVENT } from "../../lib/studio/creation-place";
 import { MONTAGE_ARTIFACT_MIME } from "../../lib/studio/editor/montage";
-import { announceArrival, arrivals, reducedMotion } from "../../lib/studio/arrival";
-
-/** How long a landed card keeps its mark: its fade, with room to start. */
-const ARRIVAL_MARK_MS = 1000;
+import { useArrivalMarks } from "../../lib/studio/arrival";
 import {
   canMark,
   deleteCollection,
@@ -126,8 +123,7 @@ export function StudioGalleryDesktop({
 
   // What the media read last, so a render that lands is told from what was
   // there: it fades in once and the chime says so (lib/studio/arrival.ts).
-  const seen = useRef<Set<string> | undefined>(undefined);
-  const [arrived, setArrived] = useState<ReadonlySet<string>>(() => new Set());
+  const { arrived, observe, settle } = useArrivalMarks();
   const scopeRef = useRef(projectId);
   scopeRef.current = projectId;
   const reading = useRef(0);
@@ -145,28 +141,10 @@ export function StudioGalleryDesktop({
     const held = entries.filter(
       (entry) => scopeId === undefined || (scopeId !== null && inProject(entry, scopeId)),
     );
-    const landed = arrivals(seen.current, held);
-    seen.current = new Set(held.map((entry) => entry.id));
     setItems(entries);
     setLibrary(marks);
-    if (landed.length) {
-      announceArrival();
-      if (!reducedMotion()) {
-        setArrived((current) => new Set([...current, ...landed]));
-        // The mark lasts the fade: a card not on screen now does not fade in
-        // later, out of context.
-        window.setTimeout(
-          () =>
-            setArrived((current) => {
-              const next = new Set(current);
-              for (const id of landed) next.delete(id);
-              return next;
-            }),
-          ARRIVAL_MARK_MS,
-        );
-      }
-    }
-  }, []);
+    observe(held);
+  }, [observe]);
   useEffect(() => {
     void reload().catch((cause) => {
       setItems([]);
@@ -625,13 +603,7 @@ export function StudioGalleryDesktop({
                       onDelete={() => setRemoving(artifact)}
                       onAdd={onAddToTimeline ? () => onAddToTimeline(artifact) : undefined}
                       arrived={arrived.has(artifact.id)}
-                      onArrived={() =>
-                        setArrived((current) => {
-                          const next = new Set(current);
-                          next.delete(artifact.id);
-                          return next;
-                        })
-                      }
+                      onArrived={() => settle(artifact.id)}
                     />
                   ))}
                 </div>

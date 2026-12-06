@@ -14,7 +14,14 @@ import {
 import { mediaGet } from "../../../../lib/studio/client";
 import { removeBackground, upscaleImage } from "../../../../lib/studio/edit-image";
 import { enhanceImagePrompt } from "../../../../lib/studio/enhance-prompt";
-import { compareBodies, generateImages } from "../../../../lib/studio/generate-image";
+import {
+  compareBodies,
+  generateImages,
+  isHeavyImageModel,
+  queueIntoProject,
+} from "../../../../lib/studio/generate-image";
+import { useCreationPlace } from "../../../../lib/studio/creation-place";
+import { beginRenders } from "../../../../lib/studio/media-jobs-live";
 import { takeImagePrompt } from "../../../../lib/studio/prompt-handoff";
 import {
   estimateRenderMs,
@@ -37,22 +44,20 @@ import {
   StudioSetting,
   StudioToggle,
 } from "./StudioControls";
-import { TryOnPanel } from "../../../studio/TryOnPanel";
-import { RetouchLauncher } from "./RetouchLauncher";
 import { Dock, DockComposer } from "../../../studio/stage/Dock";
 import { DockChip, DockSelectChip } from "../../../studio/stage/DockChip";
 import { ReferencePicker } from "./StudioLightbox";
 import { type StageResult, StageScene as StudioStage } from "../../../studio/stage/Scene";
 
-/** Which of the four image sub-modes the form is in. */
-export type ImageMode = "generate" | "edit" | "compose" | "tryon" | "upscale" | "cutout";
+/** Which of the image tools the panel is on: the desktop's three (ADR-0170). */
+export type ImageMode = "generate" | "upscale" | "cutout";
 
 /**
- * Making a picture: generate, retouch, upscale, cut out.
+ * Making a picture: generate, upscale, cut out.
  *
- * "edit" is the retouch: on a phone it starts from the photo library or the
- * camera and opens the retouch screen, which does everything the old one-shot
- * edit did (combining up to three images included) and keeps every version.
+ * Retouch, compose and try-on start from a picture rather than from a
+ * prompt: they left this panel for the home's "Go straight to" and the
+ * viewer, as on the desktop.
  */
 // --- Image ------------------------------------------------------------------
 
@@ -62,16 +67,12 @@ export function ImagePanel({
   onModeChange,
   galleryImages,
   onGenerated,
-  onWorking,
 }: {
   catalog: MediaCatalog;
   mode: ImageMode;
   onModeChange: (mode: ImageMode) => void;
   galleryImages: StudioArtifact[];
   onGenerated: () => void;
-  /** Told when a render starts and ends here, so the tab can show it in
-   * Recent: the image path is synchronous and writes no job row to watch. */
-  onWorking?: (working: boolean) => void;
 }) {
   const generateModels = useMemo(() => imageGenerationModels(catalog), [catalog]);
   const cutoutAvailable = supportsBackgroundRemoval(catalog);
@@ -103,9 +104,22 @@ export function ImagePanel({
   /** What was last made here, and whether its wipe has played. */
   const [lastResult, setLastResult] = useState<StageResult | undefined>(undefined);
   const [reveal, setReveal] = useState(false);
-  useEffect(() => {
-    onWorking?.(Boolean(wait));
-  }, [wait, onWorking]);
+  // Drawn in a project's screen, what is made here is filed there; a picture
+  // that goes through the queue names the project to its row (ADR-0170).
+  const creation = useCreationPlace();
+  const queue = useMemo(
+    () => (creation ? queueIntoProject(creation.project) : undefined),
+    [creation],
+  );
+  /** Saves a picture made here and files it into the project. */
+  const keep = useCallback(
+    async (base64: string, extension: string, meta: { model: string; prompt: string }) => {
+      const saved = await saveArtifactFromBase64(base64, extension, { kind: "image", ...meta });
+      await creation?.file(saved.id);
+      return saved;
+    },
+    [creation],
+  );
   /** Start the clock: the veil shows it, and the estimate is this machine's
    * median for this kind of render. */
   const beginWait = useCallback((key: string, seed: string, label?: string) => {
@@ -197,6 +211,13 @@ export function ImagePanel({
     if (!model || !prompt.trim() || busy) return;
     setBusy(true);
     setError(null);
+    // A synchronous picture writes no job row: the project's media counts it
+    // from here, for as long as the request lives, even once the screen is
+    // left. A heavy model goes through the queue, whose row says it already.
+    const counted = (comparing ? [model, ...compareModels] : [model]).filter(
+      (entry) => !isHeavyImageModel(entry.id),
+    ).length;
+    const release = beginRenders(comparing ? counted : counted * variants, creation?.key);
     const timer = beginWait(renderEtaKey("image", model.id), `${model.id}${prompt}`);
     try {
       // Optional AI pass that expands the prompt before generation. Best
@@ -215,14 +236,10 @@ export function ImagePanel({
         });
         const settled = await Promise.allSettled(
           runs.map(async ({ model: target, body }) => {
-            const images = await generateImages(target.id, body);
+            const images = await generateImages(target.id, body, undefined, queue);
             if (images.length === 0) throw new Error("The backend returned no image.");
             for (const base64 of images) {
-              await saveArtifactFromBase64(base64, "png", {
-                kind: "image",
-                model: target.id,
-                prompt: usedPrompt,
-              });
+              await keep(base64, "png", { model: target.id, prompt: usedPrompt });
             }
             return images[0];
           }),
@@ -258,14 +275,10 @@ export function ImagePanel({
         if (effectiveResolution) body.resolution = effectiveResolution;
         if (maxSteps > 0 && steps > 0) body.steps = steps;
         if (seed.trim() && Number.isFinite(Number(seed))) body.seed = Number(seed);
-        const images = await generateImages(model.id, body);
+        const images = await generateImages(model.id, body, undefined, queue);
         if (images.length === 0) throw new Error("The backend returned no image.");
         for (const base64 of images) {
-          await saveArtifactFromBase64(base64, format, {
-            kind: "image",
-            model: model.id,
-            prompt: usedPrompt,
-          });
+          await keep(base64, format, { model: model.id, prompt: usedPrompt });
         }
         landResult(timer, `data:image/${format};base64,${images[0]}`);
       }
@@ -275,12 +288,16 @@ export function ImagePanel({
       hapticNotify("error");
       setError(err instanceof Error ? t(err.message) : t("The generation failed."));
     } finally {
+      release();
       setWait(undefined);
       setBusy(false);
     }
   }, [
     beginWait,
     landResult,
+    creation,
+    queue,
+    keep,
     model,
     prompt,
     busy,
@@ -307,6 +324,7 @@ export function ImagePanel({
     if (upscaleRefs.length === 0 || busy) return;
     setBusy(true);
     setError(null);
+    const release = beginRenders(1, creation?.key);
     const timer = beginWait(
       renderEtaKey("upscale", `x${scale}`),
       upscaleRefs[0].slice(-64),
@@ -314,11 +332,7 @@ export function ImagePanel({
     );
     try {
       const result = await upscaleImage(rawBase64(upscaleRefs[0]), scale);
-      await saveArtifactFromBase64(result, "png", {
-        kind: "image",
-        model: "upscale",
-        prompt: `Upscaled image (x${scale})`,
-      });
+      await keep(result, "png", { model: "upscale", prompt: `Upscaled image (x${scale})` });
       landResult(timer, `data:image/png;base64,${result}`);
       hapticNotify("success");
       setUpscaleRefs([]);
@@ -327,15 +341,17 @@ export function ImagePanel({
       hapticNotify("error");
       setError(err instanceof Error ? t(err.message) : t("The upscale failed."));
     } finally {
+      release();
       setWait(undefined);
       setBusy(false);
     }
-  }, [upscaleRefs, scale, busy, onGenerated, beginWait, landResult]);
+  }, [upscaleRefs, scale, busy, onGenerated, beginWait, landResult, creation, keep]);
 
   const cutout = useCallback(async () => {
     if (upscaleRefs.length === 0 || busy) return;
     setBusy(true);
     setError(null);
+    const release = beginRenders(1, creation?.key);
     const timer = beginWait(
       renderEtaKey("cutout", "background-remover"),
       upscaleRefs[0].slice(-64),
@@ -343,11 +359,7 @@ export function ImagePanel({
     );
     try {
       const result = await removeBackground(upscaleRefs[0]);
-      await saveArtifactFromBase64(result, "png", {
-        kind: "image",
-        model: "background-remover",
-        prompt: t("Background removed"),
-      });
+      await keep(result, "png", { model: "background-remover", prompt: t("Background removed") });
       landResult(timer, `data:image/png;base64,${result}`);
       hapticNotify("success");
       setUpscaleRefs([]);
@@ -356,14 +368,15 @@ export function ImagePanel({
       hapticNotify("error");
       setError(err instanceof Error ? t(err.message) : t("The cutout failed."));
     } finally {
+      release();
       setWait(undefined);
       setBusy(false);
     }
-  }, [upscaleRefs, busy, onGenerated, beginWait, landResult]);
+  }, [upscaleRefs, busy, onGenerated, beginWait, landResult, creation, keep]);
 
   const modes: ImageMode[] = cutoutAvailable
-    ? ["generate", "edit", "compose", "tryon", "upscale", "cutout"]
-    : ["generate", "edit", "compose", "tryon", "upscale"];
+    ? ["generate", "upscale", "cutout"]
+    : ["generate", "upscale"];
 
   /** On the scene: the last render, or - while upscaling or cutting out - the
    * picked source, which the result then wipes over. Nothing made in this
@@ -404,17 +417,15 @@ export function ImagePanel({
 
   return (
     <div className="mobile-studio-form">
-      {mode === "edit" || mode === "compose" || mode === "tryon" ? null : (
-        <StudioStage
-          aspect={mode === "generate" ? effectiveAspect || "1:1" : "1:1"}
-          result={sceneResult}
-          wait={wait}
-          waitLabel={t("Rendering")}
-          reveal={reveal}
-          onRevealEnd={() => setReveal(false)}
-          idle={idle}
-        />
-      )}
+      <StudioStage
+        aspect={mode === "generate" ? effectiveAspect || "1:1" : "1:1"}
+        result={sceneResult}
+        wait={wait}
+        waitLabel={t("Rendering")}
+        reveal={reveal}
+        onRevealEnd={() => setReveal(false)}
+        idle={idle}
+      />
       <div className="mobile-segmented" role="tablist" aria-label={t("Image mode")}>
         {modes.map((entry) => (
           <button
@@ -428,15 +439,9 @@ export function ImagePanel({
           >
             {entry === "generate"
               ? t("Generate")
-              : entry === "edit"
-                ? t("Touch up")
-                : entry === "compose"
-                  ? t("Compose")
-                  : entry === "tryon"
-                    ? t("Try it on")
-                    : entry === "upscale"
-                      ? t("Upscale")
-                      : t("Cutout")}
+              : entry === "upscale"
+                ? t("Upscale")
+                : t("Cutout")}
           </button>
         ))}
       </div>
@@ -496,12 +501,6 @@ export function ImagePanel({
             {t("Upscale x{scale}", { scale })}
           </button>
         </>
-      ) : mode === "edit" ? (
-        <RetouchLauncher galleryImages={galleryImages} />
-      ) : mode === "compose" ? (
-        <RetouchLauncher galleryImages={galleryImages} purpose="compose" />
-      ) : mode === "tryon" ? (
-        <TryOnPanel onDone={() => onGenerated()} />
       ) : (
         <>
           {mode === "generate" ? (

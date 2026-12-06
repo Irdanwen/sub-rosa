@@ -41,7 +41,9 @@ export type MobileRoute =
   | { view: "settings-section"; section: SettingsSection }
   /** A retouch session, opened on the image that was picked. */
   | { view: "studio-retouch"; artifactId: string; rootId?: string }
-  | { view: "studio-compose"; artifactId: string }
+  /** The composer on a picked image, on a recipe from the home's mosaic. */
+  | { view: "studio-compose"; artifactId: string; recipeId?: string }
+  | StudioRoute
   /** A conversation with an assistant: a new one with `assistantId`, or the
    * one `taskId` names (kept current as the screen moves between them). */
   | { view: "assistant-chat"; assistantId?: string; taskId?: string }
@@ -59,6 +61,49 @@ export type MobileRoute =
   /** The daily brief, results to review, assignments and scheduled tasks
    * (ADR-0091). */
   | { view: "today" };
+
+/** The Studio's places on the phone (ADR-0170), pushed over its home: the
+ * home is the tab's root, the other three places and a project's screens
+ * stack on it, so Back and the edge swipe walk them back. */
+export type StudioRoute =
+  | { view: "studio-projects" }
+  /** A project's creation screen; without an id, an untitled project its
+   * first render makes. */
+  | { view: "studio-project"; projectId?: string; mode: "image" | "video" | "audio" }
+  /** A project's media, as a grid. */
+  | { view: "studio-media"; projectId: string }
+  | { view: "studio-gallery" }
+  /** The apps; `templateId` opens that shipped app's form on arrival. */
+  | { view: "studio-apps"; templateId?: string }
+  /** Where a picture is picked for a tool that starts from one. */
+  | { view: "studio-pick"; tool: "retouch" | "compose"; recipeId?: string }
+  | { view: "studio-tryon" };
+
+const STUDIO_VIEWS: ReadonlySet<string> = new Set([
+  "studio-projects",
+  "studio-project",
+  "studio-media",
+  "studio-gallery",
+  "studio-apps",
+  "studio-pick",
+  "studio-tryon",
+]);
+
+/** Whether a route is one of the Studio's places. */
+export function isStudioRoute(route: { view: string }): route is StudioRoute {
+  return STUDIO_VIEWS.has(route.view);
+}
+
+/** How a Studio screen moves: onto the stack, in place of itself, or back. */
+export interface StudioNav {
+  push: (
+    route: StudioRoute | { view: "studio-compose"; artifactId: string; recipeId?: string },
+  ) => void;
+  replace: (
+    route: StudioRoute | { view: "studio-compose"; artifactId: string; recipeId?: string },
+  ) => void;
+  back: () => void;
+}
 
 export type MobileNav = {
   tab: MobileTab;
@@ -126,12 +171,29 @@ export function useMobileNav(initialTab: MobileTab = "agent") {
     });
   }, []);
 
+  /** Opens a Studio screen from another tab: onto the Studio's stack, or in
+   * place of its top when that is already the same kind of screen, so a
+   * hand-off repeated from the chat does not pile up copies. */
+  const showInStudio = useCallback((route: StudioRoute) => {
+    setNav((current) => {
+      const stack = current.stacks.studio;
+      const same = stack.at(-1)?.view === route.view;
+      return {
+        tab: "studio",
+        stacks: {
+          ...current.stacks,
+          studio: same ? [...stack.slice(0, -1), route] : [...stack, route],
+        },
+      };
+    });
+  }, []);
+
   const top = nav.stacks[nav.tab].at(-1);
   const depth = nav.stacks[nav.tab].length;
 
   return useMemo(
-    () => ({ tab: nav.tab, top, depth, switchTab, push, pop, replaceTop }),
-    [nav.tab, top, depth, switchTab, push, pop, replaceTop],
+    () => ({ tab: nav.tab, top, depth, switchTab, push, pop, replaceTop, showInStudio }),
+    [nav.tab, top, depth, switchTab, push, pop, replaceTop, showInStudio],
   );
 }
 

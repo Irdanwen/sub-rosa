@@ -3,7 +3,7 @@
 // phone left unfinished (the app closed, the phone slept past its grace) is
 // offered again here, and only here: resuming spends, so a person asks for it.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useArtifactThumbnail } from "../../../../lib/artifact-media";
 import { t } from "../../../../lib/i18n";
 import { listArtifacts } from "../../../../lib/studio/artifacts";
@@ -50,10 +50,13 @@ import { AppRunScreen, phoneRunSessions } from "./AppRunScreen";
 export function StudioApps({
   catalog,
   onGalleryChanged,
+  initialTemplateId,
 }: {
   catalog: MediaCatalog;
   /** A device file joined the gallery from an app's field. */
   onGalleryChanged?: () => void;
+  /** A shipped app the home's mosaic asked for: its form opens on arrival. */
+  initialTemplateId?: string;
 }) {
   const [apps, setApps] = useState<Workflow[] | null>(null);
   const [open, setOpen] = useState<Workflow>();
@@ -116,6 +119,17 @@ export function StudioApps({
     setApps(listWorkflows().filter(isApp));
     setOpen(made);
   };
+
+  // Once, when the library has been read (so an existing copy is found
+  // rather than a second one made).
+  const asked = useRef(initialTemplateId);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once the library is read
+  useEffect(() => {
+    if (!asked.current || apps === null) return;
+    const template = shipped.find((entry) => entry.id === asked.current);
+    asked.current = undefined;
+    if (template) startFrom(template);
+  }, [apps, shipped]);
 
   const resume = async (entry: WorkflowRunSummary) => {
     setResuming(entry.id);
