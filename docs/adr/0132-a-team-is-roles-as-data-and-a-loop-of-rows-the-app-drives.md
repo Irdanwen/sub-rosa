@@ -1103,30 +1103,69 @@ command did the same (`code_team_loop_start`).
   (`trees::plain_tree`, lexical, unchanged on other systems), so a caller that
   hands it `\\?\C:\work` still gets a loop whose paths git takes: the folder,
   every tree's own (`git worktree add -- <path>`) and the git folders found
-  from them. The identity of a folder is still proven by its handle, never by
-  its spelling (ADR-0124): a plain path only serves to talk to git.
+  from them. A plain path only serves to talk to git; it proves nothing of
+  a folder's identity (ADR-0124). Under Unix that identity is the tree's
+  device and inode, read by descriptor. Under Windows, on this branch, a
+  tree records none (`confined::Root::identity` answers nothing there until
+  the `fix/windows-identity` lot is merged): `still_there` then falls back
+  to the folder being there, and the cleanup refuses
+  (`code_team_clean_unsupported`) rather than erase by a path it cannot
+  prove. The identity under Windows arrives with that lot, not with this
+  one.
 - **What stays refused, by name, at the launch and before anything starts:**
-  - a path still verbatim once made plain (`code_team_windows_path`, new
-    sentence): Windows keeps that form only past 260 characters or for a
-    volume with no drive letter, and git does not take it;
+  - a path still verbatim once made plain, or a device path (`\\.\C:\...`,
+    `//?/`, `\??\`, anything else that starts with two separators and is
+    not a share; `code_team_windows_path`, new sentence): Windows keeps the
+    verbatim form only past 260 characters, for a volume with no drive
+    letter, or for a name Win32 would read as another place, and git takes
+    none of them. The app's command never gives such a path (it goes through
+    `repo_git::canonical`); a direct caller of `drive::start` is refused at
+    the launch rather than at the first tree;
   - a folder on a network share, in any spelling (`\\server\share`,
     `\\?\UNC\...`; `code_team_windows_share`): the identity of a folder there
     is the server's to give, so the app cannot prove a tree is the one it
     made, and the app's git reads no global configuration where a
     `safe.directory` could admit a share's foreign owner;
-  - a task's tree whose deepest file would pass 259 characters (or the tree
-    folder itself past 247) where the repository does not set
-    `core.longpaths` (`code_team_windows_long_path`, the length and the limit
-    in the sentence). The launch reads the repository's longest name at `HEAD`
-    for the longest card id; the first tree reads it again at the loop's base
-    commit, before its row and before git touches the disk, since git would
-    otherwise make half a tree and stop at "Filename too long". Once the
-    repository sets `core.longpaths`, git makes the tree whole.
+  - a task's tree whose deepest file would pass 259 characters, or any
+    folder git makes past 247 (the tree's own, and every folder inside it
+    that holds a file: git for Windows makes each one under the limit of
+    `CreateDirectoryW`), where the repository does not set `core.longpaths`
+    to a value git reads as true (`code_team_windows_long_path`, the length
+    and the limit in the sentence; `core.longpaths=false` is a refusal).
+    Lengths are UTF-16 units, as Windows counts them. The launch reads the
+    repository's longest names at `HEAD` for the longest card id; the first
+    tree reads them again at the loop's base commit, before its row and
+    before git touches the disk, since git would otherwise make half a tree
+    and stop at "Filename too long". Once the repository sets
+    `core.longpaths`, git makes the tree whole.
   One builder at a time is never refused for any of these.
+- **A tree git could not make is given up, by name.** Where a row is
+  already `creating` (written by a build that did not measure the folders)
+  and git still answers "Filename too long", the row goes `discarded` with
+  the named refusal as its reason, and whoever asks for that card's tree
+  again gets the same refusal without git being asked: a durable row is
+  never left `creating` for a replay to meet the same failure. Any other
+  failure of `git worktree add` (a lock another tree holds, say) keeps the
+  row `creating`, re-driven as ADR-0018 wants.
+- **A path made too long during the turn.** No launch check can see what a
+  builder writes: Rust writes a file of 270 characters without trouble, and
+  git then cannot stage it. `commit_work` fails whole, with the refusal by
+  name (`code_team_windows_long_path`) and its remedy (`core.longpaths`, or
+  a shorter path) in place of git's words; nothing is committed or merged,
+  the file stays where it was written and the tree is kept for the pilot.
 - **Tests.** The skip of `parallel::tests_support::skip` under Windows is gone
   and the bench spells its folders as the app does; the D5 test now demands
   that the launch starts and the first tree is made on every system. The path
   shapes and the length limit at its edges are pure tables every system runs;
-  the launch's plain record, its refusals of a share and of a long verbatim
-  path, the loop folder's spelling and the long tree (refused, then made once
-  `core.longpaths` is set) run under Windows.
+  the launch's plain record, its refusals of a share, of a long verbatim
+  path and of a device path, the loop folder's spelling, the long tree
+  (refused, then made once `core.longpaths` is set), an inner folder at 252
+  refused and at 247 taken, a `creating` row given up by name, and a path
+  made too long in the turn run under Windows. Pure tests hold what the
+  audit's mutants showed untested: a verbatim name Win32 would change stays
+  verbatim, `core.longpaths=false` refuses, and names are counted in UTF-16
+  units. A guard makes the two cleanup tests fail if Windows records a
+  folder identity while a tree still has none (they would then check only
+  the refusal), and a tripwire fails once Windows records one at all, so the
+  merge of `fix/windows-identity` reads both again against the real
+  cleanup.
