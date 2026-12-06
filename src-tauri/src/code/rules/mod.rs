@@ -575,11 +575,12 @@ thread_local! {
 /// The runtime's home as this test's thread alone sees it, until dropped.
 /// Its limit: a read made from another thread (a `spawn_blocking`, a
 /// worker of a multi-threaded runtime) does not see it and reads the
-/// process's home; a test that uses it reads on its own thread.
-#[cfg(test)]
+/// process's home; a test that uses it reads on its own thread. Unix only,
+/// as its one user (`secrets_moves_tests`).
+#[cfg(all(test, unix))]
 pub(crate) struct TestRuntimeHome;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl TestRuntimeHome {
     pub(crate) fn new(home: &Path) -> Self {
         TEST_RUNTIME_HOME.with(|own| *own.borrow_mut() = Some(home.to_path_buf()));
@@ -587,7 +588,7 @@ impl TestRuntimeHome {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Drop for TestRuntimeHome {
     fn drop(&mut self) {
         TEST_RUNTIME_HOME.with(|own| *own.borrow_mut() = None);
