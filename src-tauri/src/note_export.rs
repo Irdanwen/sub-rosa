@@ -1,28 +1,11 @@
-//! A note as a Markdown file on disk.
+//! A note as Markdown, and the file names its exports take.
 //!
 //! The note body already round-trips through Markdown (ADR-0037), so the
-//! export is the stored text with the title on top, written where the
-//! person points the native save dialog. The dialog is opened here, in
-//! Rust, and the path never crosses IPC (spec `no-write-paths-over-ipc`).
-//! Desktop only: the phone shares the same text through the share sheet.
-
-use serde::{Deserialize, Serialize};
+//! Markdown export is the stored text with the title on top. The command
+//! that writes it, with the PDF and the Word file, is
+//! `crate::note_document::export`.
 
 use crate::domain::types::NoteDto;
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportNoteMarkdownRequest {
-    pub note_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportNoteMarkdownResult {
-    /// Where the file went, or nothing when the dialog was dismissed.
-    pub path: Option<String>,
-    pub bytes: u64,
-}
 
 /// The Markdown a note exports as: the title as a heading, then the edited
 /// body when there is one, the generated one otherwise.
@@ -71,43 +54,6 @@ pub fn safe_file_stem(title: &str, fallback: &str) -> String {
     } else {
         cleaned.chars().take(80).collect::<String>()
     }
-}
-
-#[cfg(desktop)]
-#[tauri::command]
-pub async fn export_note_markdown(
-    app: tauri::AppHandle,
-    request: ExportNoteMarkdownRequest,
-) -> Result<ExportNoteMarkdownResult, crate::domain::types::AppError> {
-    use crate::domain::types::AppError;
-    use tauri_plugin_dialog::DialogExt;
-
-    let repos = crate::commands::repositories(&app).await?;
-    let note = repos.get_note(&request.note_id).await?;
-    let markdown = note_markdown(&note);
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_file_name(suggested_file_name(&note.title))
-        .add_filter("Markdown", &["md"])
-        .save_file(move |path| {
-            let _ = tx.send(path);
-        });
-    let picked = rx
-        .await
-        .map_err(|error| AppError::new("note_export_failed", error.to_string()))?;
-    let Some(target) = picked.and_then(|path| path.into_path().ok()) else {
-        return Ok(ExportNoteMarkdownResult {
-            path: None,
-            bytes: 0,
-        });
-    };
-    std::fs::write(&target, markdown.as_bytes())
-        .map_err(|error| AppError::new("note_export_failed", error.to_string()))?;
-    Ok(ExportNoteMarkdownResult {
-        path: Some(target.display().to_string()),
-        bytes: markdown.len() as u64,
-    })
 }
 
 #[cfg(test)]

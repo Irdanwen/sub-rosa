@@ -17,6 +17,17 @@
   color: var(--screen-foreground);
 }
 
+/* A stage lent to another surface (a note's picture window, ADR-0177) wears
+ * the app's theme instead of the screening room: everything on the stage is
+ * drawn from these four tokens, so pointing them at the app's surface is the
+ * whole change. Its popovers carry the same attribute (`Popover`). */
+.stage[data-stage-room="app"] {
+  --screen: var(--popover);
+  --screen-foreground: var(--popover-foreground);
+  --screen-muted: var(--muted-foreground);
+  --screen-scrim: var(--scrim);
+}
+
 .stage :focus-visible {
   outline: 2px solid var(--screen-foreground);
   outline-offset: 2px;
