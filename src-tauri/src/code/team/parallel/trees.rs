@@ -64,13 +64,14 @@ pub fn plain_tree(tree: &str) -> String {
         .into_owned()
 }
 
-/// The refusal where Windows can spell the folder only as a verbatim path
-/// (`\\?\C:\...` past 260 characters, or a volume with no drive letter):
-/// git does not take such a path as a working tree or a git folder.
+/// The refusal where the folder's path is in a form git does not take as a
+/// working tree or a git folder: verbatim (`\\?\C:\...` past 260
+/// characters, or a volume with no drive letter), or a device path
+/// (`\\.\C:\...`).
 fn windows_path() -> AppError {
     AppError::new(
         "code_team_windows_path",
-        crate::tr!("Builders in parallel cannot work in this folder: Windows writes its path only in the long form git does not take (over 260 characters, or a volume with no drive letter). Start the team with one builder at a time, or move the folder to a shorter path."),
+        crate::tr!("Builders in parallel cannot work in this folder: its path is in a form git does not take (a device path, a path over 260 characters, or a volume with no drive letter). Start the team with one builder at a time, or move the folder to a shorter path."),
     )
 }
 
@@ -86,11 +87,53 @@ fn windows_share() -> AppError {
 /// where the repository does not let git write longer paths.
 fn windows_long_path(length: usize, limit: usize) -> AppError {
     AppError::new(
-        "code_team_windows_long_path",
+        LONG_PATH,
         crate::tr!(
             "Builders in parallel cannot work in this folder: a task's tree would hold a path of {length} characters, past the {limit} Windows allows where the repository does not set core.longpaths. Set it (git config core.longpaths true), move the folder to a shorter path, or start the team with one builder at a time.",
             length = length,
             limit = limit
+        ),
+    )
+}
+
+/// The code of every refusal of a path past what Windows allows where the
+/// repository does not set `core.longpaths`: at the launch, at the first
+/// tree, and in the turn.
+pub const LONG_PATH: &str = "code_team_windows_long_path";
+
+/// What git for Windows says of a path past that limit (`ENAMETOOLONG`; the
+/// app's git speaks the C locale).
+const GIT_TOO_LONG: &str = "Filename too long";
+
+/// A tree git could not make for a path too long: the row is given up, and
+/// the refusal is the one said again (never git asked again for the same
+/// failure). `None` elsewhere: what is not a path too long is git's to say.
+#[must_use]
+pub fn too_long_to_make(why: &str, windows: bool) -> Option<AppError> {
+    (windows && why.contains(GIT_TOO_LONG)).then(|| {
+        AppError::new(
+            LONG_PATH,
+            crate::tr!(
+                "Git could not make this task's tree: one of its paths is longer than Windows allows where the repository does not set core.longpaths ({why}). The tree is given up and will not be tried again: set it (git config core.longpaths true) or shorten the path, then replace the card.",
+                why = why
+            ),
+        )
+    })
+}
+
+/// A commit of the turn's work that git refused for a path the builder made
+/// too long: the refusal by name, with its remedy, in place of git's words.
+/// Any other error is returned as it is.
+#[must_use]
+pub fn too_long_in_turn(error: AppError, windows: bool) -> AppError {
+    if !windows || !error.message.contains(GIT_TOO_LONG) {
+        return error;
+    }
+    AppError::new(
+        LONG_PATH,
+        crate::tr!(
+            "Git could not commit this task's work: it wrote a path longer than Windows allows where the repository does not set core.longpaths ({why}). Nothing was committed and the tree is kept: set it (git config core.longpaths true) or shorten the path in the tree, then let the task go on.",
+            why = error.message
         ),
     )
 }
@@ -115,6 +158,15 @@ fn is_share(tree: &str) -> bool {
     unix.starts_with("//") && !unix.starts_with("//./") && unix.len() > 2
 }
 
+/// A path Windows reads in a namespace of its own rather than as a folder on
+/// a drive: verbatim (`\\?\`), a device (`\\.\`), either written with
+/// forward slashes, or the NT form (`\??\`). What starts with two
+/// separators and is not a share ([`is_share`], asked first) is one of them.
+fn is_device(tree: &str) -> bool {
+    let unix = tree.replace('\\', "/");
+    unix.starts_with("//") || unix.starts_with("/??/")
+}
+
 /// Builders in parallel are refused at the launch, not at the first tree,
 /// where Windows cannot give git the folder's path (audit of C7.7, pass 3,
 /// B6). `tree` is the folder as the launch records it, plain wherever it can
@@ -129,18 +181,28 @@ pub fn path_refusal(parallel: i64, tree: &str, windows: bool) -> Option<AppError
     if is_share(tree) {
         return Some(windows_share());
     }
-    tree.starts_with(r"\\?\").then(windows_path)
+    is_device(tree).then(windows_path)
+}
+
+/// The longest names of a commit, relative to the repository, in the
+/// characters Windows counts: its deepest file, and the deepest folder git
+/// makes to hold one (0 when every file is at the top).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Longest {
+    pub file: usize,
+    pub folder: usize,
 }
 
 /// Whether a task's tree at a path of `tree_len` characters holds the
-/// repository's longest file (`longest` characters, relative) within what
-/// Windows allows where `core.longpaths` is not set: git would otherwise
-/// make half a tree and stop at "Filename too long". Pure, so every system
-/// runs it.
+/// repository's longest names ([`Longest`]) within what Windows allows
+/// where `core.longpaths` is not set: every folder git makes (the tree's own
+/// and each one inside it) within 247, every file within 259. Git would
+/// otherwise make half a tree and stop at "Filename too long". Pure, so
+/// every system runs it.
 #[must_use]
 pub fn long_path_refusal(
     tree_len: usize,
-    longest: usize,
+    longest: Longest,
     longpaths: bool,
     windows: bool,
 ) -> Option<AppError> {
@@ -150,7 +212,13 @@ pub fn long_path_refusal(
     if tree_len > WINDOWS_MAX_FOLDER {
         return Some(windows_long_path(tree_len, WINDOWS_MAX_FOLDER));
     }
-    let deepest = tree_len + 1 + longest;
+    if longest.folder > 0 {
+        let folder = tree_len + 1 + longest.folder;
+        if folder > WINDOWS_MAX_FOLDER {
+            return Some(windows_long_path(folder, WINDOWS_MAX_FOLDER));
+        }
+    }
+    let deepest = tree_len + 1 + longest.file;
     (deepest > WINDOWS_MAX_PATH).then(|| windows_long_path(deepest, WINDOWS_MAX_PATH))
 }
 
@@ -159,24 +227,36 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// Whether the repository lets git write paths past 260 characters.
-fn sets_longpaths(repo: &Repo) -> bool {
+/// Whether the repository lets git write paths past 260 characters: only a
+/// value git reads as true (`core.longpaths=false` is a refusal, not a
+/// setting).
+pub(super) fn sets_longpaths(repo: &Repo) -> bool {
     repo.read(&["config", "--type=bool", "--get", "core.longpaths"])
         .is_ok_and(|out| String::from_utf8_lossy(&out).trim() == "true")
 }
 
-/// The longest file name of `commit`, relative to the repository, or `None`
-/// when git cannot list it (then nothing is refused here: git says why).
-fn longest_name(repo: &Repo, commit: &str) -> Option<usize> {
+/// The [`Longest`] of the names `ls-tree -z --name-only` lists (`/`
+/// separated, relative): each file, and the folder that holds it. Pure.
+#[must_use]
+pub fn longest_of<'a>(names: impl IntoIterator<Item = &'a [u8]>) -> Longest {
+    names
+        .into_iter()
+        .map(|name| String::from_utf8_lossy(name))
+        .fold(Longest::default(), |most, name| Longest {
+            file: most.file.max(units(&name)),
+            folder: most
+                .folder
+                .max(name.rsplit_once('/').map_or(0, |(folder, _)| units(folder))),
+        })
+}
+
+/// The [`Longest`] of `commit`, or `None` when git cannot list it (then
+/// nothing is refused here: git says why).
+fn longest_name(repo: &Repo, commit: &str) -> Option<Longest> {
     let out = repo
         .read(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit])
         .ok()?;
-    Some(
-        out.split(|byte| *byte == 0)
-            .map(|name| units(&String::from_utf8_lossy(name)))
-            .max()
-            .unwrap_or(0),
-    )
+    Some(longest_of(out.split(|byte| *byte == 0)))
 }
 
 /// [`long_path_refusal`] for the tree at `tree`, read from the repository
@@ -414,7 +494,17 @@ async fn adopt(pool: &SqlitePool, data: &Path, row: TreeRow) -> Result<TreeRow, 
         Phase::Creating => {
             let exists = path.is_dir();
             if !exists {
-                add_worktree(data, &row)?;
+                if let Err(error) = add_worktree(data, &row) {
+                    // A path too long fails the same way every time: the row
+                    // is given up, never left `creating` for a replay to
+                    // meet the same failure (audit of the Windows pass, M1).
+                    if error.code == LONG_PATH {
+                        let reason = format!("{LONG_PATH}: {}", error.message);
+                        rows::advance(pool, &row.id, Phase::Creating, Phase::Discarded, &reason)
+                            .await?;
+                    }
+                    return Err(error);
+                }
             }
             super::merge::kill_here("tree_after_add", &row.root);
             let identity = identity_of(Path::new(&row.root), &row.rel);
@@ -423,6 +513,7 @@ async fn adopt(pool: &SqlitePool, data: &Path, row: TreeRow) -> Result<TreeRow, 
                 .await?
                 .ok_or_else(|| AppError::new("code_team_trees_failed", "The tree vanished."))
         }
+        Phase::Discarded => given_up_at_creation(&row).map_or(Ok(row), Err),
         Phase::Ready | Phase::Paused | Phase::Merging => {
             if !still_there(&row) {
                 return Err(AppError::new(
@@ -434,6 +525,13 @@ async fn adopt(pool: &SqlitePool, data: &Path, row: TreeRow) -> Result<TreeRow, 
         }
         _ => Ok(row),
     }
+}
+
+/// The refusal a tree given up at its creation keeps ([`too_long_to_make`]),
+/// said again to whoever asks for the tree: git is not asked again.
+fn given_up_at_creation(row: &TreeRow) -> Option<AppError> {
+    let said = row.reason.strip_prefix(LONG_PATH)?.strip_prefix(": ")?;
+    (row.dev.is_empty() && row.ino.is_empty()).then(|| AppError::new(LONG_PATH, said))
 }
 
 /// Whether the folder at the row's place is the one recorded.
@@ -486,10 +584,11 @@ fn add_worktree(data: &Path, row: &TreeRow) -> Result<(), AppError> {
             &TEAM_IDENT,
         )?;
         if !again.status.success() {
-            return Err(AppError::new(
-                "code_team_tree_failed",
-                String::from_utf8_lossy(&output.stderr).trim().to_string(),
-            ));
+            let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let again_said = String::from_utf8_lossy(&again.stderr).trim().to_string();
+            return Err(too_long_to_make(&said, cfg!(windows))
+                .or_else(|| too_long_to_make(&again_said, cfg!(windows)))
+                .unwrap_or_else(|| AppError::new("code_team_tree_failed", said)));
         }
     }
     Ok(())
@@ -503,7 +602,11 @@ fn add_worktree(data: &Path, row: &TreeRow) -> Result<(), AppError> {
 pub fn commit_work(data: &Path, row: &TreeRow, message: &str) -> Result<Option<String>, AppError> {
     let repo = open(&row.path(), data)?;
     repo.index_is_plain()?;
-    let status = git::status(&repo)?;
+    // A path the builder made past what Windows allows is refused by name,
+    // with its remedy, not in git's words (nothing is committed, the tree is
+    // kept).
+    let named = |error| too_long_in_turn(error, cfg!(windows));
+    let status = git::status(&repo).map_err(named)?;
     // The status stops at its cap and says so: staging what it listed would
     // commit part of the work, and the cleanup would then drop the rest. A
     // tree that changed more than the app can list whole is not merged, and
@@ -528,7 +631,7 @@ pub fn commit_work(data: &Path, row: &TreeRow, message: &str) -> Result<Option<S
         .iter()
         .map(|entry| entry.path.clone())
         .collect();
-    git::stage(&repo, &paths, true)?;
+    git::stage(&repo, &paths, true).map_err(named)?;
     let tree = repo.run_raw(&["write-tree"], None, false, &[])?;
     if !tree.status.success() {
         return Err(AppError::new(
