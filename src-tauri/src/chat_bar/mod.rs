@@ -148,6 +148,7 @@ fn listen_to_helper(app: &AppHandle) {
 
 /// The `type` of a helper line forwarded as an event (a JSON string holding
 /// the line's JSON).
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn helper_event_type(payload: &str) -> Option<String> {
     let line = serde_json::from_str::<String>(payload).ok()?;
     let event = serde_json::from_str::<serde_json::Value>(&line).ok()?;

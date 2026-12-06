@@ -323,6 +323,7 @@ impl DictationShortcutSetting {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
     fn same_trigger_as(&self, other: &Self) -> bool {
         self.key_code == other.key_code
             && self.code == other.code
@@ -512,6 +513,7 @@ impl DictationCommand {
 }
 
 impl DictationShortcutInput {
+    #[cfg(any(target_os = "macos", test))]
     fn into_setting(self) -> Result<DictationShortcutSetting, AppError> {
         if self.code.trim().is_empty() || self.label.trim().is_empty() {
             return Err(AppError::new(
@@ -823,6 +825,7 @@ pub fn dictation_helper_command(
     send_helper_command(&state, command)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn helper_command_resets_shortcut_activation(command: &serde_json::Value) -> bool {
     matches!(
         command.get("type").and_then(serde_json::Value::as_str),
@@ -1382,6 +1385,7 @@ pub fn stop_helper(app: &AppHandle) {
     let _ = process.child.wait();
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn dictation_helper_pid(app: &AppHandle) -> Option<u32> {
     app.try_state::<HelperState>().and_then(|state| {
         state
@@ -1520,6 +1524,7 @@ fn apply_shortcut_settings(
     )
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn validate_shortcut_update(
     settings: &DictationSettings,
     kind: DictationShortcutKind,
@@ -3972,6 +3977,7 @@ static HUD_WOKEN_FADED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// frame — bare frost, then a clipped pill — until the webview's resize
 /// lands. Show it fully transparent instead; the webview sizes the window
 /// and fades it in via dictation_hud_show.
+#[cfg(target_os = "macos")]
 pub(crate) fn wake_hud_window(app: &AppHandle) {
     if let Some(hud) = app.get_webview_window("hud") {
         if hud.is_visible().unwrap_or(false) {
@@ -4068,6 +4074,7 @@ fn current_or_next_hud_position(
 /// Meeting prompts always enter at the default top-center spot. They're
 /// transient notifications, not the user's parked dictation pill, so the
 /// saved drag position doesn't apply to them.
+#[cfg(target_os = "macos")]
 fn position_hud_window_top_center(hud: &WebviewWindow) {
     let Ok(window_size) = hud.outer_size() else {
         return;
@@ -4201,6 +4208,7 @@ fn make_hud_nonactivating(hud: &WebviewWindow) {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn hotkey_ready_event(settings: &DictationSettings) -> serde_json::Value {
     let shortcuts = format!(
         "Push to talk: {}; Toggle: {}",
@@ -4243,6 +4251,7 @@ fn hotkey_error_event(error: String) -> serde_json::Value {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn set_hotkey_status(state: &HotkeyStatus, event: serde_json::Value) {
     if let Ok(mut status) = state.event.lock() {
         *status = event;

@@ -1,11 +1,23 @@
+// The monitor runs on macOS alone (its probe is Core Audio's); the detector's
+// state and filters are also built for the tests, on every system.
+#[cfg(target_os = "macos")]
 use serde::Serialize;
-use std::{collections::BTreeSet, thread, time::Duration};
+#[cfg(any(target_os = "macos", test))]
+use std::collections::BTreeSet;
+#[cfg(target_os = "macos")]
+use std::{thread, time::Duration};
+#[cfg(target_os = "macos")]
 use tauri::{AppHandle, Emitter};
 
+#[cfg(any(target_os = "macos", test))]
 const CLEAR_AFTER_INACTIVE_POLLS: u8 = 2;
+#[cfg(any(target_os = "macos", test))]
 const HEARTBEAT_EVERY_ACTIVE_POLLS: u8 = 5;
+#[cfg(target_os = "macos")]
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+#[cfg(target_os = "macos")]
 const MEETING_DETECTION_EVENT_NAME: &str = "meeting-detection-event";
+#[cfg(any(target_os = "macos", test))]
 const ALLOWED_MIC_APP_BUNDLE_PREFIXES: &[&str] = &[
     "company.thebrowser.Browser",
     "com.google.Chrome",
@@ -23,6 +35,7 @@ pub fn setup(app: &mut tauri::App) {
     let _ = app;
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MeetingDetectionEvent {
     Detected,
@@ -32,6 +45,7 @@ pub(crate) enum MeetingDetectionEvent {
     Cleared,
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Default)]
 pub(crate) struct MeetingDetectionState {
     active: bool,
@@ -39,6 +53,7 @@ pub(crate) struct MeetingDetectionState {
     active_polls_since_emit: u8,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl MeetingDetectionState {
     pub(crate) fn update(
         &mut self,
@@ -94,6 +109,7 @@ impl MeetingDetectionState {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MicrophoneInputProcess {
     pub(crate) pid: u32,
@@ -101,6 +117,7 @@ pub(crate) struct MicrophoneInputProcess {
     pub(crate) app_label: String,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl MicrophoneInputProcess {
     pub(crate) fn new(pid: u32, bundle_id: String) -> Option<Self> {
         let bundle_id = bundle_id.trim().to_string();
@@ -116,6 +133,7 @@ impl MicrophoneInputProcess {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn active_allowed_external_processes(
     active_input_processes: &[MicrophoneInputProcess],
     owned_pids: &BTreeSet<u32>,
@@ -128,12 +146,14 @@ pub(crate) fn active_allowed_external_processes(
         .collect()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn is_allowed_microphone_app(bundle_id: &str) -> bool {
     ALLOWED_MIC_APP_BUNDLE_PREFIXES
         .iter()
         .any(|prefix| bundle_id_matches_prefix(bundle_id, prefix))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn bundle_id_matches_prefix(bundle_id: &str, prefix: &str) -> bool {
     let bundle_id = bundle_id.trim().to_ascii_lowercase();
     let prefix = prefix.trim().to_ascii_lowercase();
@@ -143,6 +163,7 @@ fn bundle_id_matches_prefix(bundle_id: &str, prefix: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('.'))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn app_label_from_bundle_id(bundle_id: &str) -> String {
     if bundle_id_matches_prefix(bundle_id, "company.thebrowser.Browser") {
         return "Arc".to_string();
@@ -207,6 +228,7 @@ fn spawn_monitor(app: AppHandle) {
     });
 }
 
+#[cfg(target_os = "macos")]
 fn owned_pids(app: &AppHandle) -> BTreeSet<u32> {
     let mut pids = BTreeSet::from([std::process::id()]);
     if let Some(helper_pid) = crate::dictation::dictation_helper_pid(app) {
@@ -215,6 +237,7 @@ fn owned_pids(app: &AppHandle) -> BTreeSet<u32> {
     pids
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MeetingDetectionPayload {
@@ -224,6 +247,7 @@ struct MeetingDetectionPayload {
     app_labels: Vec<String>,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Serialize)]
 struct MeetingDetectionEnvelope {
     #[serde(rename = "type")]
@@ -231,6 +255,7 @@ struct MeetingDetectionEnvelope {
     payload: MeetingDetectionPayload,
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn deduped_app_labels(processes: &[MicrophoneInputProcess]) -> Vec<String> {
     let mut labels: Vec<String> = Vec::new();
     for process in processes {
@@ -241,6 +266,7 @@ pub(crate) fn deduped_app_labels(processes: &[MicrophoneInputProcess]) -> Vec<St
     labels
 }
 
+#[cfg(target_os = "macos")]
 fn emit_detection_event(
     app: &AppHandle,
     event: MeetingDetectionEvent,
@@ -280,23 +306,21 @@ fn emit_detection_event(
 #[cfg(target_os = "macos")]
 pub(crate) use macos::active_input_processes;
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn active_input_processes() -> Result<Vec<MicrophoneInputProcess>, ProbeError> {
-    Ok(Vec::new())
-}
-
+#[cfg(target_os = "macos")]
 #[derive(Debug)]
 pub(crate) struct ProbeError {
     operation: &'static str,
     status: i32,
 }
 
+#[cfg(target_os = "macos")]
 impl ProbeError {
     fn new(operation: &'static str, status: i32) -> Self {
         Self { operation, status }
     }
 }
 
+#[cfg(target_os = "macos")]
 impl std::fmt::Display for ProbeError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -307,6 +331,7 @@ impl std::fmt::Display for ProbeError {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl std::error::Error for ProbeError {}
 
 #[cfg(target_os = "macos")]

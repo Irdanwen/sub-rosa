@@ -170,7 +170,11 @@ const OPEN_SETTINGS_EVENT: &str = "june://open-settings";
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RecordingPresenceBounds {
+    // Sent by the webview on every desktop; read by the macOS first-mouse
+    // hit test alone (`contains`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     x: f64,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     y: f64,
     width: f64,
     height: f64,
@@ -178,6 +182,7 @@ struct RecordingPresenceBounds {
 
 #[cfg(desktop)]
 impl RecordingPresenceBounds {
+    #[cfg(target_os = "macos")]
     fn contains(self, x: f64, y: f64) -> bool {
         x >= self.x && x <= self.x + self.width && y >= self.y && y <= self.y + self.height
     }
@@ -199,6 +204,8 @@ struct SetRecordingPresenceBoundsRequest {
 #[derive(Debug, Clone)]
 struct RegisteredRecordingPresenceBounds {
     owner_id: String,
+    // Kept on every desktop, hit-tested on macOS alone.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     bounds: RecordingPresenceBounds,
 }
 

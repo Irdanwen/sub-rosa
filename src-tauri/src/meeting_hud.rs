@@ -48,6 +48,7 @@ const IDLE_TICK: Duration = Duration::from_millis(220);
 const PILL_SIZE: LogicalSize<f64> = LogicalSize::new(76.0, 32.0);
 /// Upright the pill carries less (4 bars instead of 7), so it runs shorter.
 /// Must agree with `.mhud[data-orient="vertical"]` in meeting-hud.css.
+#[cfg(any(target_os = "macos", test))]
 const VERTICAL_PILL_LENGTH: f64 = 62.0;
 /// The window is a fixed square the length of the pill (tauri.conf.json), so a
 /// quarter turn always fits without resizing the native frame — the transparent
@@ -57,6 +58,7 @@ const WINDOW_SIZE: LogicalSize<f64> = LogicalSize::new(76.0, 76.0);
 /// How long the quarter turn takes. The easing matches the app's `--ease-out`
 /// token (cubic-bezier(0.23, 1, 0.32, 1)) so the HUD moves like the rest of
 /// the UI even though this animation runs in Core Animation, not CSS.
+#[cfg(target_os = "macos")]
 const TURN_SECS: f64 = 0.32;
 
 /// How many supervisor ticks the window must hold still before an orientation

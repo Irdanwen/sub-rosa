@@ -10,6 +10,7 @@ const MAIN_WINDOW_LABEL: &str = "main";
 const AGENT_OPEN_EVENT: &str = "june:agent:open";
 // Fired at the webview when the panel swallows a right- or ctrl-click so the
 // in-DOM menu can open. Mirrored by the listener in src/agent-hud.ts.
+#[cfg(target_os = "macos")]
 const AGENT_HUD_CONTEXT_MENU_EVENT: &str = "june:agent-hud:context-menu";
 // Forwards the main window's focus state to the HUD webview, which pauses the
 // expiry of finished rows while the user is away in another app. Mirrored by
