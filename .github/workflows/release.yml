@@ -181,7 +181,7 @@ jobs:
           echo "bundled Hermes runtime: $(du -sh .tauri-hermes/hermes | cut -f1)"
       # Package checks, before anything is signed. One script for both
       # platforms (scripts/check-release-package.py): the runtime's Python at
-      # the exact path runtime_layout::python_of reads and at the version pinned
+      # the exact path interpreter::find reads and at the version pinned
       # in scripts/hermes-runtime-pins.env, the launcher and the june-api
       # sidecar present, no subrosa-code binary. Its test:
       # scripts/test_check_release_package.py.

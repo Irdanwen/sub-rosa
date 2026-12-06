@@ -8,7 +8,10 @@ one clear line, so the build stops before it is signed (the prepared runtime)
 or before it is published (the built bundle).
 
 Where the app looks: `src-tauri/src/hermes_bridge/runtime_layout.rs`
-(`launcher`, `of_command`, `python_of`). The paths here mirror it by hand;
+(`launcher`, `of_command`) for the runtime, and
+`src-tauri/src/hermes_bridge/interpreter.rs` (`find`, since 1.97.4) for its
+Python, which a release never replaces by the PATH's. The paths here mirror
+them by hand;
 `scripts/test_check_release_package.py` lays a runtime out at those paths and
 runs this script on it (CI: `desktop.yml`), so a path that moves in one place
 only fails a job.
@@ -226,7 +229,7 @@ def check_runtime(runtime: Path, platform: str, pins: dict[str, str], arch: str 
         fail(f"the Hermes source has no pyproject.toml: {source}")
     if not python.is_file():
         fail(
-            f"the runtime's Python is not where runtime_layout::python_of expects it: {python}"
+            f"the runtime's Python is not where interpreter::find expects it: {python}"
         )
         return
     if not windows and sys.platform != "win32" and not (python.stat().st_mode & 0o111):
@@ -234,8 +237,8 @@ def check_runtime(runtime: Path, platform: str, pins: dict[str, str], arch: str 
     if not windows and sys.platform != "win32" and command.is_file() and not (command.stat().st_mode & 0o111):
         fail(f"the Hermes launcher is not executable: {command}")
 
-    # `launcher` is only chosen when no venv script exists, and python_of then
-    # reads the launcher's interpreter. A venv script would win and move the
+    # `launcher` is only chosen when no venv script exists, and
+    # interpreter::find then reads the launcher's interpreter. A venv script would win and move the
     # interpreter: it must not exist.
     venv_script = source / "venv" / ("Scripts/hermes.exe" if windows else "bin/hermes")
     if venv_script.exists():

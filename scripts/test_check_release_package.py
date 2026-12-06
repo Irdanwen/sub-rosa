@@ -115,13 +115,13 @@ class Check(unittest.TestCase):
             code, out = self.check(platform, self.layout(platform), "--sidecar", str(sidecar), "--scan", str(self.tmp / f"hermes-{platform}"))
             self.assertEqual(code, 0, out)
 
-    def test_python_missing_where_python_of_looks(self):
+    def test_python_missing_where_the_interpreter_looks(self):
         for platform, rel in (("macos", "bin/python3.11"), ("windows", "python.exe")):
             root = self.layout(platform)
             (root / "python" / "current" / rel).unlink()
             code, out = self.check(platform, root)
             self.assertEqual(code, 1, out)
-            self.assertIn("python_of", out)
+            self.assertIn("interpreter::find", out)
 
     def test_launcher_missing(self):
         for platform, name in (("macos", "hermes"), ("windows", "hermes.exe")):
