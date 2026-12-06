@@ -237,6 +237,13 @@ pub(super) const TABLES: &[Table] = &[
         kind: "settings",
         columns: &["id", "audio_retention_days", "updated_at"],
     },
+    // The record of an image of a note in the account (ADR-0171); its bytes
+    // travel as a manifest with source kind `note`.
+    Table {
+        name: "note_assets",
+        kind: "artifact",
+        columns: &["id", "file_name", "format", "bytes", "created_at"],
+    },
     Table {
         name: "account_file_manifests",
         kind: "artifact",

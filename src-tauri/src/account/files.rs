@@ -197,6 +197,13 @@ pub(super) async fn step(
     remove_queued_files(app, pool, &paths, &gallery, &references).await?;
     stage_assistant_files(pool, &references).await?;
     let inventory = super::studio::inventory(app, pool, &gallery).await;
+    // Pictures the notes cite (ADR-0171). Best effort, like the gallery's:
+    // the next pass looks again.
+    if let Err(failure) =
+        super::note_assets::inventory(pool, &root.join(crate::note_assets::DIR)).await
+    {
+        tracing::debug!(code=%failure.code, "note pictures not queued");
+    }
     // Chunks move until the lane's budget or the pass's deadline is spent
     // (ADR-0109): a recording is minutes of audio, not one megabyte a pass.
     // The first chunk in each direction always goes, so a slow link still
@@ -439,18 +446,18 @@ pub(super) async fn has_work(pool: &SqlitePool, sending: bool) -> Result<bool, A
 
 /// Bytes still to move in either direction, for the status line.
 pub(super) async fn pending_bytes(pool: &SqlitePool) -> Result<i64, AppError> {
-    Ok(query("SELECT COALESCE((SELECT SUM(MAX(bytes-next_offset,0)) FROM account_file_uploads WHERE completed=0),0)+COALESCE((SELECT SUM(MAX(m.bytes-MIN(COALESCE(d.next_chunk,0)*1048576,m.bytes),0)) FROM account_file_manifests m LEFT JOIN account_file_downloads d ON d.manifest_id=m.id LEFT JOIN audio_artifacts a ON a.id=m.artifact_id WHERE COALESCE(d.completed,0)=0 AND ((m.source_kind='audio' AND a.path='') OR (m.source_kind IN ('studio','assistant') AND NOT EXISTS(SELECT 1 FROM account_file_uploads u WHERE u.artifact_id=m.artifact_id)))),0) AS n")
+    Ok(query("SELECT COALESCE((SELECT SUM(MAX(bytes-next_offset,0)) FROM account_file_uploads WHERE completed=0),0)+COALESCE((SELECT SUM(MAX(m.bytes-MIN(COALESCE(d.next_chunk,0)*1048576,m.bytes),0)) FROM account_file_manifests m LEFT JOIN account_file_downloads d ON d.manifest_id=m.id LEFT JOIN audio_artifacts a ON a.id=m.artifact_id WHERE COALESCE(d.completed,0)=0 AND ((m.source_kind='audio' AND a.path='') OR (m.source_kind IN ('studio','assistant','note') AND NOT EXISTS(SELECT 1 FROM account_file_uploads u WHERE u.artifact_id=m.artifact_id)))),0) AS n")
         .fetch_one(pool)
         .await?
         .get::<i64, _>("n"))
 }
 
 async fn next_upload(pool: &SqlitePool) -> Result<Option<sqlx_sqlite::SqliteRow>, AppError> {
-    Ok(query(&format!("{ASSISTANT_OWNERS} SELECT u.*,COALESCE(a.path,u.source_path) AS path,COALESCE(a.format,u.source_format) AS format FROM account_file_uploads u LEFT JOIN audio_artifacts a ON a.id=u.artifact_id WHERE u.completed=0 AND (a.id IS NOT NULL OR u.source_kind IN ('studio','assistant')) AND {ASSISTANT_UPLOAD_ELIGIBLE} AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='upload' AND i.item_id=u.artifact_id) ORDER BY u.rowid LIMIT 1"))
+    Ok(query(&format!("{ASSISTANT_OWNERS} SELECT u.*,COALESCE(a.path,u.source_path) AS path,COALESCE(a.format,u.source_format) AS format FROM account_file_uploads u LEFT JOIN audio_artifacts a ON a.id=u.artifact_id WHERE u.completed=0 AND (a.id IS NOT NULL OR u.source_kind IN ('studio','assistant','note')) AND {ASSISTANT_UPLOAD_ELIGIBLE} AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='upload' AND i.item_id=u.artifact_id) ORDER BY u.rowid LIMIT 1"))
         .fetch_optional(pool).await?)
 }
 async fn next_download(pool: &SqlitePool) -> Result<Option<sqlx_sqlite::SqliteRow>, AppError> {
-    Ok(query(&format!("{ASSISTANT_OWNERS} SELECT m.*,COALESCE(d.next_chunk,0) AS next_chunk FROM account_file_manifests m LEFT JOIN audio_artifacts a ON a.id=m.artifact_id LEFT JOIN account_file_downloads d ON d.manifest_id=m.id WHERE ((m.source_kind='audio' AND a.path='') OR (m.source_kind IN ('studio','assistant') AND NOT EXISTS(SELECT 1 FROM account_file_uploads u WHERE u.artifact_id=m.artifact_id))) AND COALESCE(d.completed,0)=0 AND {ASSISTANT_DOWNLOAD_ELIGIBLE} AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='download' AND i.item_id=m.id) ORDER BY (m.source_kind='audio') DESC,m.created_at DESC,m.rowid DESC LIMIT 1"))
+    Ok(query(&format!("{ASSISTANT_OWNERS} SELECT m.*,COALESCE(d.next_chunk,0) AS next_chunk FROM account_file_manifests m LEFT JOIN audio_artifacts a ON a.id=m.artifact_id LEFT JOIN account_file_downloads d ON d.manifest_id=m.id WHERE ((m.source_kind='audio' AND a.path='') OR (m.source_kind IN ('studio','assistant','note') AND NOT EXISTS(SELECT 1 FROM account_file_uploads u WHERE u.artifact_id=m.artifact_id))) AND COALESCE(d.completed,0)=0 AND {ASSISTANT_DOWNLOAD_ELIGIBLE} AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='download' AND i.item_id=m.id) ORDER BY (m.source_kind='audio') DESC,m.created_at DESC,m.rowid DESC LIMIT 1"))
         .fetch_optional(pool).await?)
 }
 
@@ -482,6 +489,12 @@ pub(super) async fn upload_one(
             return Err(file_error());
         }
         path
+    } else if source_kind == "note" {
+        // An image of a note: a name the app wrote, in its one folder.
+        if !crate::note_assets::is_valid_id(&raw) {
+            return Err(file_error());
+        }
+        paths.data_dir.join(crate::note_assets::DIR).join(&raw)
     } else {
         paths
             .contained_recording_file(raw)
@@ -661,6 +674,24 @@ pub(super) async fn download_one(
             }
         }
     }
+    // An image of a note this device already holds: imported here too, or
+    // put back in the account under a new record. Its name is its bytes.
+    if current == 0 && row.get::<String, _>("source_kind") == "note" {
+        let artifact: String = row.get("artifact_id");
+        if let Some(held) = super::note_assets::file_of(pool, root, &artifact).await? {
+            if tokio::fs::metadata(&held)
+                .await
+                .is_ok_and(|m| m.len() == row.get::<i64, _>("bytes") as u64)
+            {
+                query("INSERT INTO account_file_downloads(manifest_id,next_chunk,completed) VALUES(?,?,1) ON CONFLICT(manifest_id) DO UPDATE SET next_chunk=excluded.next_chunk,completed=1")
+                    .bind(&id)
+                    .bind(chunks.len() as i64)
+                    .execute(pool)
+                    .await?;
+                return Ok(());
+            }
+        }
+    }
     // Two chunks in flight (ADR-0109): the second is fetched while the first
     // travels, and written only when the first was good, so progress stays
     // contiguous. Not more: the service holds a request slot for the whole
@@ -687,11 +718,17 @@ pub(super) async fn download_one(
     };
     let studio = row.get::<String, _>("source_kind") == "studio";
     let assistant = row.get::<String, _>("source_kind") == "assistant";
+    let note = row.get::<String, _>("source_kind") == "note";
     if assistant && row.get::<i64, _>("bytes") > 20 * 1024 * 1024 {
+        return Err(file_error());
+    }
+    if note && row.get::<i64, _>("bytes") as u64 > crate::note_assets::MAX_BYTES {
         return Err(file_error());
     }
     let dir = if assistant {
         root.join("assistant-references")
+    } else if note {
+        root.join(crate::note_assets::DIR)
     } else if studio {
         // An Office file goes back in the documents folder (ADR-0090).
         super::studio::folder(gallery, &row.get::<String, _>("format"))
@@ -707,6 +744,9 @@ pub(super) async fn download_one(
     uuid::Uuid::parse_str(&artifact).map_err(|_| file_error())?;
     let extension = if assistant {
         crate::assistants::reference_extension(&row.get::<String, _>("format"))?.to_owned()
+    } else if note {
+        // The name below carries its own extension.
+        String::new()
     } else if studio {
         super::studio::extension(&row.get::<String, _>("format"))?
     } else {
@@ -724,6 +764,10 @@ pub(super) async fn download_one(
             .get::<Option<String>, _>("file_name")
             .ok_or_else(file_error)?;
         crate::assistants::reference_file(&dir, &file_name)?
+    } else if note {
+        super::note_assets::file_of(pool, root, &artifact)
+            .await?
+            .ok_or_else(file_error)?
     } else {
         dir.join(format!(
             "{}.{extension}",

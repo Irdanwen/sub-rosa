@@ -20,6 +20,12 @@ function emit(eventName: string, payload: unknown) {
 }
 
 (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+  // The images of a note are served by the app's own scheme; here, from a
+  // folder next to this file (`note-lab-assets/note-asset/<id>`). An id with
+  // no file there shows what a picture still on its way looks like.
+  convertFileSrc() {
+    return "/src/dev/note-lab-assets/";
+  },
   transformCallback(cb: (payload: unknown) => void) {
     const id = nextCallbackId++;
     callbacks.set(id, cb);
@@ -81,6 +87,46 @@ const SEED = [
   "```sh",
   "curl -s https://example.com | jq .",
   "```",
+  "",
+  "<!-- pagebreak -->",
+  "",
+  "## Repérage",
+  "",
+  "[[toc]]",
+  "",
+  "![Le carrefour Vernier au coucher du soleil](note-asset:3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.jpg){width=80%}",
+  "",
+  "> [!TIP]",
+  "> Passer par l'entrée nord : le portail est ouvert jusqu'à 18 h.",
+  "",
+  "> [!WARNING]",
+  "> L'armoire n'est pas à nous. Rien ne se déplace sans l'accord des TPG.",
+  "",
+  ":::columns",
+  ":::column",
+  "### Ce qui est prêt",
+  "",
+  "- Plans d'exécution",
+  "- Devis de l'électricien",
+  ":::",
+  ":::column",
+  "### Ce qui manque",
+  "",
+  "- [ ] Date d'intervention",
+  "- [ ] Accord de Swisscom",
+  ":::",
+  ":::",
+  "",
+  "<details>",
+  "<summary>Compte rendu complet</summary>",
+  "",
+  "La séance a duré une heure. Les points ci-dessus en sont le résumé.",
+  "",
+  "</details>",
+  "",
+  "<https://www.tpg.ch/fr/travaux>",
+  "",
+  "![Photo prise depuis le téléphone](note-asset:a1b2c3d4-e5f6-5789-8abc-def012345678.jpg){width=50%}",
 ].join("\n");
 
 function Lab() {

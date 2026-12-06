@@ -20,6 +20,10 @@
  * cell is exactly the kind of state the file would silently flatten. Merging
  * cells and header columns are not offered for the same reason.
  *
+ * The blocks past CommonMark (`blocks.ts`) hold only what their markdown
+ * spelling holds: an image is an id, a caption and a width; a collapsible's
+ * open state is the reader's, not the note's.
+ *
  * The code block is StarterKit's node with a colouring plugin
  * (`codeHighlight.ts`): decorations only, so the schema and the file are
  * exactly what they were.
@@ -31,6 +35,7 @@ import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table
 import StarterKit from "@tiptap/starter-kit";
 import { MAX_HEADING_LEVEL } from "../../lib/note-markdown";
 import { BlockPalette } from "./blockPalette";
+import { noteBlockExtensions } from "./blocks";
 import { NoteCodeBlock } from "./codeHighlight";
 
 /** Heading levels the note styles define, and the only ones markdown carries
@@ -78,6 +83,10 @@ export function noteSchemaExtensions() {
     TableRow,
     TableHeader.extend({ content: "paragraph" }),
     TableCell.extend({ content: "paragraph" }),
+    // Image, callout, collapsible, columns, page break, table of contents and
+    // link card: the blocks past CommonMark, each with its row in
+    // `note-markdown.ts` (ADR-0171 for where the images live).
+    ...noteBlockExtensions(),
   ];
 }
 
