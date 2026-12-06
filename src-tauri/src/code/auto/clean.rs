@@ -1497,13 +1497,11 @@ pub(super) fn carries_a_type_directive_for_tests(text: &str) -> bool {
     carries_a_type_directive(text)
 }
 
-// Read by the macOS-only passes' tests.
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn admitted_text_for_tests(bytes: &[u8], name: &str) -> Option<String> {
     admitted_text(bytes, name)
 }
 
-// Read by the macOS-only passes' tests.
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn not_verified_reason_for_tests(
     was: Option<&[u8]>,
@@ -1529,13 +1527,11 @@ pub(super) fn base_tests_missing_for_tests(
     base_tests_missing(ecosystem, base, now).map(|(missing, _)| missing)
 }
 
-// Read by the macOS-only passes' tests.
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn covered_by_a_glob_for_tests(name: &str, configs: &str) -> bool {
     covered_by_a_glob(name, configs)
 }
 
-// Read by the macOS-only passes' tests.
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn type_errors_of_for_tests(output: &str) -> Vec<String> {
     type_errors_of(output)
@@ -1543,7 +1539,6 @@ pub(super) fn type_errors_of_for_tests(output: &str) -> Vec<String> {
 
 /// The type errors of `now` that the base's (`base`) do not hold, counted
 /// (pass 10, the audit's H3).
-// Read by the macOS-only passes' tests.
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn new_type_errors_for_tests(base: &str, now: &str) -> Vec<String> {
     let report = |output: &str| Report {
@@ -1555,7 +1550,6 @@ pub(super) fn new_type_errors_for_tests(base: &str, now: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-// Read by the macOS-only passes' tests.
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn base_red_for_tests(
     ecosystem: &Ecosystem,
@@ -1565,7 +1559,6 @@ pub(super) fn base_red_for_tests(
     base_tests_missing(ecosystem, base, now)
 }
 
-// Read by the macOS-only passes' tests.
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn base_collects_nothing_for_tests(
     exit: Option<i32>,
@@ -1587,13 +1580,11 @@ pub(super) fn base_collects_nothing_for_tests(
     base_collects_nothing(&ran, tree, opening)
 }
 
-// Read by the macOS-only passes' tests.
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn print_of_for_tests(path: &Path) -> Option<String> {
     print_of(path)
 }
 
-// Read by the macOS-only passes' tests.
 #[cfg(all(test, target_os = "macos"))]
 pub(super) fn read_by_a_type_checker_for_tests(name: &str) -> bool {
     read_by_a_type_checker(name)
