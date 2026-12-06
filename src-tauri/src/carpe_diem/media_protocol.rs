@@ -9,7 +9,9 @@
 //! file, so this answers byte ranges from the file.
 //!
 //! The URL names a gallery file by its name, never by a path: `/<file name>`,
-//! or `/poster/<file name>` for the still kept for a clip.
+//! or `/poster/<file name>` for the still kept for a clip. An image of a note
+//! is `/note-asset/<id>` (ADR-0171), read from `$APPDATA/note-assets/` and only
+//! under an id `crate::note_assets` could have written.
 //! Anything that is not a bare file name of the gallery is refused, so the
 //! scheme cannot reach outside `$APPDATA/studio-media/` whatever the webview
 //! asks. That is also why it does not reuse the asset protocol, whose scope is
@@ -93,7 +95,11 @@ fn respond<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Respon
     let Some(target) = target_of(request.uri().path()) else {
         return status(StatusCode::FORBIDDEN);
     };
-    let Ok(dir) = gallery_dir(app) else {
+    let dir = match target {
+        Target::NoteAsset(_) => crate::note_assets::dir(app).map_err(|_| ()),
+        _ => gallery_dir(app),
+    };
+    let Ok(dir) = dir else {
         return status(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let range = request
@@ -101,7 +107,7 @@ fn respond<R: Runtime>(app: &AppHandle<R>, request: &Request<Vec<u8>>) -> Respon
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok());
     let path = match target {
-        Target::File(name) => dir.join(name),
+        Target::File(name) | Target::NoteAsset(name) => dir.join(name),
         Target::Poster(name) => dir
             .join(super::media::POSTERS_DIR)
             .join(format!("{name}.jpg")),
@@ -156,15 +162,23 @@ fn app_origin_for(origin: &str, dev: bool) -> bool {
             .is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())))
 }
 
-/// What a request asks for: a gallery file, or the poster kept for one.
+/// What a request asks for: a gallery file, the poster kept for one, or an
+/// image of a note.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     File(String),
     Poster(String),
+    NoteAsset(String),
 }
 
-/// `/<file name>` or `/poster/<file name>`, and nothing else.
+/// `/<file name>`, `/poster/<file name>` or `/note-asset/<id>`, and nothing
+/// else.
 pub(crate) fn target_of(path: &str) -> Option<Target> {
+    if let Some(rest) = path.strip_prefix("/note-asset/") {
+        return file_name_of(rest)
+            .filter(|id| crate::note_assets::is_valid_id(id))
+            .map(Target::NoteAsset);
+    }
     match path.strip_prefix("/poster/") {
         Some(rest) => file_name_of(rest).map(Target::Poster),
         None => file_name_of(path).map(Target::File),
@@ -396,6 +410,25 @@ mod tests {
         assert_eq!(target_of("/poster/%2e%2e%2fsecret"), None);
         assert_eq!(target_of("/poster/"), None);
         assert_eq!(target_of("/posters/clip.mp4"), None);
+    }
+
+    #[test]
+    fn an_image_of_a_note_is_served_only_under_an_id_the_app_writes() {
+        let id = "3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.png";
+        assert_eq!(
+            target_of(&format!("/note-asset/{id}")),
+            Some(Target::NoteAsset(id.into()))
+        );
+        for refused in [
+            "/note-asset/",
+            "/note-asset/../secret.png",
+            "/note-asset/%2e%2e%2fsecret.png",
+            "/note-asset/clip.mp4",
+            "/note-asset/3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.svg",
+            "/note-asset/3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.png/x",
+        ] {
+            assert_eq!(target_of(refused), None, "{refused}");
+        }
     }
 
     #[test]

@@ -202,6 +202,9 @@ fn not_a_destination(host: &str) -> bool {
         // The Office Open XML namespaces written into every DOCX, XLSX and
         // PPTX the app produces (ADR-0089, ADR-0090).
         "schemas.openxmlformats.org",
+        // The URI naming Word's compatibility setting in a note's DOCX, so
+        // the file opens without a compatibility banner (ADR-0176).
+        "schemas.microsoft.com",
         "ns.adobe.com",
         "www.apple.com",
         "itunes.apple.com",
