@@ -6112,7 +6112,7 @@ async fn resolve_hermes_command(
     // The override, the bundled runtime or the managed one at the pin: the
     // same resolution the learned rules ask (lot C8.5, fifth pass, E1).
     if let Some(found) = headless::installed_hermes_runtime(app) {
-        return resolution_of(found, cfg!(debug_assertions));
+        return managed_install::resolution_of(found, cfg!(debug_assertions));
     }
     let managed_command = managed_hermes_command(app)?;
     // One install at a time; a caller that waited for another's install
@@ -6125,97 +6125,18 @@ async fn resolve_hermes_command(
     .await
     {
         managed_install::InstallTurn::Installed(found) => {
-            return resolution_of(found, cfg!(debug_assertions))
+            return managed_install::resolution_of(found, cfg!(debug_assertions))
         }
         managed_install::InstallTurn::Ran(installed) => installed,
     };
     match managed_install::after_install(installed, &managed_command, managed_command.exists()) {
         Ok(managed) => Ok(managed),
-        Err(install_error) => fallback_without_an_installed_runtime(
+        Err(install_error) => managed_install::fallback_without_an_installed_runtime(
             install_error,
             cfg!(debug_assertions),
             user_local_hermes_command,
         ),
     }
-}
-
-/// The command of a runtime `runtime_layout::installed_at` found: the
-/// override, the bundle, or the managed runtime at the pin, by the path it
-/// was found at. A release refuses a command that is not a full path, a
-/// name the `PATH` would resolve; only a debug build's override may be one.
-fn resolution_of(
-    found: runtime_layout::Installed,
-    debug: bool,
-) -> Result<HermesCommandResolution, AppError> {
-    let resolution = HermesCommandResolution {
-        command: found.command.to_string_lossy().into_owned(),
-        source: match found.from {
-            runtime_layout::InstalledFrom::Override => HermesCommandSource::EnvOverride,
-            runtime_layout::InstalledFrom::Bundled => HermesCommandSource::BundledRuntime,
-            runtime_layout::InstalledFrom::Managed => HermesCommandSource::ManagedRuntime,
-        },
-    };
-    if debug || Path::new(&resolution.command).is_absolute() {
-        Ok(resolution)
-    } else {
-        Err(no_installed_runtime())
-    }
-}
-
-/// What the app runs when it has no bundled runtime and its managed install
-/// left none (ADR-0006, addendum 2026-12-06, "a runtime the app did not
-/// install"). `install_error` is the install's failure, if it failed.
-///
-/// A debug build keeps the developer's fallbacks: a Hermes of the person's
-/// own (`~/.hermes/hermes-agent/venv`, `~/.local/bin`, read by
-/// `user_local`), else the install's error, else a `hermes` of the `PATH`.
-/// A release runs only a runtime it carries in its bundle or installed
-/// itself, so it refuses here: those folders and the `PATH` are anyone's in
-/// the session to write, and what the app starts there would run under the
-/// permissions macOS granted the app. `user_local` is then never called.
-fn fallback_without_an_installed_runtime(
-    install_error: Option<AppError>,
-    debug: bool,
-    user_local: impl FnOnce() -> Option<PathBuf>,
-) -> Result<HermesCommandResolution, AppError> {
-    if !debug {
-        if let Some(error) = &install_error {
-            eprintln!(
-                "hermes: the managed runtime could not be installed, and a release runs no other: {}",
-                error.message
-            );
-        }
-        return Err(no_installed_runtime());
-    }
-    if let Some(command) = user_local() {
-        if let Some(error) = &install_error {
-            eprintln!(
-                "failed to install June-managed Hermes runtime; using existing user-local Hermes fallback: {}",
-                error.message
-            );
-        }
-        return Ok(HermesCommandResolution {
-            command: command.to_string_lossy().into_owned(),
-            source: HermesCommandSource::UserLocalFallback,
-        });
-    }
-    if let Some(error) = install_error {
-        return Err(error);
-    }
-    Ok(HermesCommandResolution {
-        command: "hermes".to_string(),
-        source: HermesCommandSource::PathFallback,
-    })
-}
-
-/// What a person reads when a release has no runtime it installed or
-/// carries: the sentence of an install that lost a part, which reinstalling
-/// restores (the one `interpreter::missing` shows, already translated).
-fn no_installed_runtime() -> AppError {
-    AppError::new(
-        "hermes_runtime_missing",
-        "Your assistant's tools cannot run because files they need are missing. Reinstall Sub Rosa, then open it again.",
-    )
 }
 
 fn bundled_hermes_command(app: &AppHandle) -> Option<PathBuf> {

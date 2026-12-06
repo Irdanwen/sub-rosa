@@ -10,6 +10,9 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
 };
 
+use super::managed_install::{
+    fallback_without_an_installed_runtime, no_installed_runtime, resolution_of,
+};
 use super::*;
 
 const REFUSED_CODE: &str = "hermes_runtime_missing";
@@ -782,7 +785,7 @@ fn a_release_command_is_always_a_path() {
     };
     let mut expected = vec![
         named(
-            "hermes_bridge.rs",
+            "hermes_bridge/managed_install.rs",
             "found.command.to_string_lossy().into_owned()",
             false,
         ),
@@ -792,11 +795,15 @@ fn a_release_command_is_always_a_path() {
             false,
         ),
         named(
-            "hermes_bridge.rs",
+            "hermes_bridge/managed_install.rs",
             "command.to_string_lossy().into_owned()",
             true,
         ),
-        named("hermes_bridge.rs", r#""hermes".to_string()"#, true),
+        named(
+            "hermes_bridge/managed_install.rs",
+            r#""hermes".to_string()"#,
+            true,
+        ),
     ];
     expected.sort();
     assert_eq!(
@@ -843,32 +850,58 @@ fn every_managed_installer_answers_with_its_exit_status() {
 
 /// The launch hands the build's answer and the install's own result on: one
 /// call of the fallback, with `cfg!(debug_assertions)`, after the managed
-/// runtime was refused with the result the install gave; in the fallback a
-/// release returns before anything is looked for; and nothing else in the
-/// crate reaches the person's own Hermes or the `PATH`.
+/// runtime was refused with the result the install gave, and both calls of
+/// `resolution_of` with the same; in the fallback a release returns before
+/// anything is looked for. Each form is counted in every production file
+/// of the crate: the calls are the launch's (`hermes_bridge.rs`), the
+/// definitions the managed install's, and no other file names the person's
+/// own Hermes or the `PATH` fallback, which the managed install names once
+/// each, in the fallback's debug branch.
 #[test]
 fn the_launch_lets_the_build_decide_the_fallback() {
-    let bridge = squeeze(include_str!("../hermes_bridge.rs"));
-    let production = bridge
-        .split("#[cfg(test)]modtests{")
-        .next()
-        .expect("source");
-    for (expected, count) in [
+    const BRIDGE: &str = "hermes_bridge.rs";
+    const INSTALL: &str = "hermes_bridge/managed_install.rs";
+    let sources: Vec<(String, String)> = production_sources()
+        .into_iter()
+        .map(|(file, text)| (file.to_string_lossy().replace('\\', "/"), squeeze(&text)))
+        .collect();
+    let text_of = |wanted: &str| {
+        sources
+            .iter()
+            .find(|(file, _)| file == wanted)
+            .map(|(_, text)| text.as_str())
+            .expect("a production file")
+    };
+    for (form, expected) in [
         (
-            "managed_install::InstallTurn::Ran(installed)=>installed,};matchmanaged_install::after_install(installed,&managed_command,managed_command.exists()){Ok(managed)=>Ok(managed),Err(install_error)=>fallback_without_an_installed_runtime(install_error,cfg!(debug_assertions),user_local_hermes_command,),}",
-            1,
+            "managed_install::InstallTurn::Ran(installed)=>installed,};matchmanaged_install::after_install(installed,&managed_command,managed_command.exists()){Ok(managed)=>Ok(managed),Err(install_error)=>managed_install::fallback_without_an_installed_runtime(install_error,cfg!(debug_assertions),user_local_hermes_command,),}",
+            vec![(BRIDGE, 1)],
         ),
-        ("fallback_without_an_installed_runtime(", 2),
-        ("managed_install::after_install(", 1),
-        ("resolution_of(", 3),
-        ("returnresolution_of(found,cfg!(debug_assertions))", 2),
-        ("user_local_hermes_command", 2),
-        ("HermesCommandSource::UserLocalFallback", 1),
-        ("HermesCommandSource::PathFallback", 1),
+        (
+            "fallback_without_an_installed_runtime(",
+            vec![(BRIDGE, 1), (INSTALL, 1)],
+        ),
+        ("managed_install::after_install(", vec![(BRIDGE, 1)]),
+        ("resolution_of(", vec![(BRIDGE, 2), (INSTALL, 1)]),
+        (
+            "returnmanaged_install::resolution_of(found,cfg!(debug_assertions))",
+            vec![(BRIDGE, 2)],
+        ),
+        ("user_local_hermes_command", vec![(BRIDGE, 2)]),
+        ("UserLocalFallback", vec![(BRIDGE, 1), (INSTALL, 1)]),
+        ("PathFallback", vec![(BRIDGE, 1), (INSTALL, 1)]),
+        ("HermesCommandSource::UserLocalFallback", vec![(INSTALL, 1)]),
+        ("HermesCommandSource::PathFallback", vec![(INSTALL, 1)]),
     ] {
-        assert_eq!(production.matches(expected).count(), count, "{expected}");
+        let mut found: Vec<(&str, usize)> = sources
+            .iter()
+            .map(|(file, text)| (file.as_str(), text.matches(form).count()))
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        found.sort();
+        assert_eq!(found, expected, "{form}");
     }
-    let body = production
+    let body = text_of(INSTALL)
         .split("fnfallback_without_an_installed_runtime(")
         .nth(1)
         .expect("definition");
@@ -885,17 +918,7 @@ fn the_launch_lets_the_build_decide_the_fallback() {
     assert!(refused < returned && returned < looked, "{body}");
     assert!(!body[refused..returned].contains("user_local"));
     assert!(!body[refused..returned].contains("Ok("));
-
-    for (file, text) in production_sources() {
-        if file == Path::new("hermes_bridge.rs") {
-            continue;
-        }
-        for name in [
-            "user_local_hermes_command",
-            "UserLocalFallback",
-            "PathFallback",
-        ] {
-            assert!(!text.contains(name), "{} names {name}", file.display());
-        }
+    for source in ["UserLocalFallback", "PathFallback"] {
+        assert!(body[returned..].contains(source), "{source}: {body}");
     }
 }

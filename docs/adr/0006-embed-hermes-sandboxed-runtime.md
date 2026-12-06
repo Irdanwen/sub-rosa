@@ -258,7 +258,9 @@ from what a failed one left.
   status. A guard also holds the launch to one call of the fallback with
   `cfg!(debug_assertions)`, and both its calls of `resolution_of` to the
   same, and keeps every other file away from the
-  user-local Hermes and the `PATH` fallback. That no release profile turns
+  user-local Hermes and the `PATH` fallback (the fallback and
+  `resolution_of` live in `hermes_bridge/managed_install.rs`, which names
+  those two sources once each, in the fallback's debug branch). That no release profile turns
   debug assertions back on stays the interpreter's guard.
 
 Rejected: keeping the user-local fallback in a release behind a check of its
