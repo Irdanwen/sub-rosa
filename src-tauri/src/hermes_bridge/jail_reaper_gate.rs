@@ -50,10 +50,10 @@ pub(super) fn killpg(group: u32, signal: libc::c_int) -> bool {
 }
 
 #[cfg(all(test, unix))]
-pub(super) use barrier::{
-    attempts, created_process, created_session, forget_process, forget_session, note_only_here,
-    Target,
-};
+pub(super) use barrier::{created_process, created_session};
+// Read by the reaper's and the jailed runs' tests, which run on macOS alone.
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use barrier::{attempts, forget_process, forget_session, note_only_here, Target};
 
 #[cfg(all(test, unix))]
 mod barrier {

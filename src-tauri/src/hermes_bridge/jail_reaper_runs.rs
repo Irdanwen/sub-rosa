@@ -17,6 +17,8 @@ static RUNS: Mutex<Vec<LiveEntry>> = Mutex::new(Vec::new());
 /// runtime's, by pid and start time), or none for a guarded launch.
 struct LiveEntry {
     mark: String,
+    // Read by `live_runs_but`, macOS's alone.
+    #[cfg(target_os = "macos")]
     leader: Option<(u32, (u64, u64))>,
 }
 
@@ -30,8 +32,11 @@ pub(super) fn run_started(mark: &str, leader: Option<(u32, (u64, u64))>) {
     if runs.len() >= RUNS_KEPT {
         runs.remove(0);
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = leader;
     runs.push(LiveEntry {
         mark: mark.to_string(),
+        #[cfg(target_os = "macos")]
         leader,
     });
 }

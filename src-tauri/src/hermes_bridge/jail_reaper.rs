@@ -148,6 +148,7 @@ pub(super) fn remember(pid: u32, mark: String) {
 }
 
 /// The mark of the runtime whose leader is `pid`.
+#[cfg(target_os = "macos")]
 pub(super) fn mark_of(pid: u32) -> Option<String> {
     let marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
     marks.as_ref().and_then(|marks| marks.get(&pid).cloned())

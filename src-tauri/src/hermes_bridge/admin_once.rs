@@ -385,11 +385,13 @@ mod held_run_tests;
 pub(super) struct AdminResultFile(AdminResult);
 
 impl AdminResultFile {
+    #[cfg(target_os = "macos")]
     pub(super) fn status(&self) -> u16 {
         self.0.status
     }
 
     /// The op's answer (lot C4.1b: a conversation's export).
+    #[cfg(target_os = "macos")]
     pub(super) fn into_body(self) -> Value {
         self.0.body
     }

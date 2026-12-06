@@ -977,6 +977,7 @@ pub(super) fn prepare(
 /// section, `egress_proxy::profile::network_section`). Written to
 /// `file_name` in the app's data folder, which the jail cannot write.
 #[allow(clippy::too_many_arguments)]
+#[cfg(target_os = "macos")]
 pub(super) fn prepare_code(
     app: &tauri::AppHandle,
     hermes_home: &std::path::Path,
@@ -1082,6 +1083,7 @@ pub(super) fn local_mcp_ports(any_home: &std::path::Path) -> Vec<u16> {
 /// under (lot C4.1b, second pass): the jail of that home, no working folder,
 /// its answers in the readers' folder. What takes a conversation into the
 /// home, or out of it, runs there, never outside a jail.
+#[cfg(target_os = "macos")]
 pub(super) fn prepare_code_reader(
     app: &tauri::AppHandle,
     code_home: &std::path::Path,
@@ -1241,6 +1243,9 @@ pub(super) enum JailKind {
     Reader,
     /// A Code mode runtime of its own: nothing beyond its own home (its
     /// scripts live there), never the shared proxy's coordinates.
+    // Built by `prepare_code` (macOS's alone), still compared with by the
+    // portable profile writer: never constructed elsewhere.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     CodeRuntime,
 }
 
@@ -1475,6 +1480,7 @@ pub(super) fn marker_for(exe: &std::path::Path) -> String {
 
 /// A service name the jail's profile never allows (and no service holds): a
 /// profile that allows it allows everything, so it is not the jail's.
+#[cfg(target_os = "macos")]
 pub(super) const JAIL_CANARY_SERVICE: &str = "xyz.carpediem.subrosa.jail-canary";
 
 /// The unix sockets the jail may connect to (ADR-0140, M1): its own temp

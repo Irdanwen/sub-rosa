@@ -4,6 +4,8 @@
 //! spawn; this only says so, once per run of the app.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+// The sweep that raises the notice is macOS's (`jail_reaper`'s kept marks).
+#[cfg(target_os = "macos")]
 use tauri::Emitter;
 
 /// The event the banner listens to.
@@ -12,9 +14,11 @@ pub const JAIL_SURVIVOR_EVENT: &str = "subrosa://jail-survivor";
 /// Whether the notice waits to be read (a window that opens shows it).
 static PENDING: AtomicBool = AtomicBool::new(false);
 /// Whether an open window was told already in this run: said once.
+#[cfg(target_os = "macos")]
 static TOLD: AtomicBool = AtomicBool::new(false);
 
 /// A sweep failed: the notice waits, and an open window is told, once.
+#[cfg(target_os = "macos")]
 pub(crate) fn raise() {
     PENDING.store(true, Ordering::SeqCst);
     if TOLD.swap(true, Ordering::SeqCst) {

@@ -588,6 +588,8 @@ pub(super) fn for_home(
     hermes_home: &Path,
     config: &super::builtin_mcp::JuneContextMcpConfig,
 ) -> super::builtin_mcp::JuneContextMcpConfig {
+    // Changed only where the jail engages (macOS).
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut relayed = config.clone();
     #[cfg(target_os = "macos")]
     if super::sandbox_profile::jail_engages()
