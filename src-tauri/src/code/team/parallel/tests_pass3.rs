@@ -531,6 +531,18 @@ async fn a_launch_with_builders_in_parallel_records_a_plain_path_or_is_refused_a
     assert_eq!(started, Err("code_team_windows_path".to_string()));
     assert!(recorded(&pool).await.is_none());
 
+    // A device path (`\\.\C:\...`) is refused by name at the launch, not
+    // left to fail at the first tree (audit of the Windows pass, B3).
+    for device in [r"\\.\C:\project", "//./C:/project", r"\??\C:\project"] {
+        let (pool, started) = start(device, 2).await;
+        assert_eq!(
+            started,
+            Err("code_team_windows_path".to_string()),
+            "{device}"
+        );
+        assert!(recorded(&pool).await.is_none(), "{device}");
+    }
+
     // One builder at a time still starts there.
     let (_pool, started) = start(&long, 0).await;
     assert_eq!(started, Ok(()));

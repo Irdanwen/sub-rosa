@@ -68,8 +68,9 @@ async fn log_of(b: &Bench) -> Vec<String> {
 // --- B1 (audit): the shapes of a path git cannot take, pure, so Windows runs them too -------
 
 /// A path still verbatim after the launch made it plain (a drive in either
-/// case, a volume) has no plain name; a share, in any spelling, is refused
-/// on its own. Pure, so the PC runs it as well.
+/// case, a volume) has no plain name, and a device path (`\\.\`, `//?/`,
+/// `\??\`) is not one git takes; a share, in any spelling, is refused on
+/// its own. Pure, so the PC runs it as well.
 #[test]
 fn the_path_refusal_reads_every_shape_of_a_path_git_cannot_take() {
     const VERBATIM: Option<&str> = Some("code_team_windows_path");
@@ -86,10 +87,17 @@ fn the_path_refusal_reads_every_shape_of_a_path_git_cannot_take() {
         (r"\\srv\share\p", true, 0, None),
         (r"\\?\C:\p", false, 2, None),
         (r"\\srv\share\p", false, 2, None),
-        (r"\\.\C:\p", true, 2, None),
-        (r"//?/C:/p", true, 2, None),
+        (r"\\.\C:\p", true, 2, VERBATIM),
+        (r"\\.\c:\p", true, 8, VERBATIM),
+        ("//./C:/p", true, 2, VERBATIM),
+        (r"\\.\UNC\srv\share\p", true, 2, VERBATIM),
+        (r"\??\C:\p", true, 2, VERBATIM),
+        (r"\\.\C:\p", true, 0, None),
+        (r"\\.\C:\p", false, 2, None),
+        (r"//?/C:/p", true, 2, VERBATIM),
         (r"\\?\UN", true, 2, VERBATIM),
-        (r"\\", true, 2, None),
+        (r"\\", true, 2, VERBATIM),
+        (r"\p", true, 2, None),
         (r"C:\p", true, 2, None),
         ("", true, 2, None),
         (r"\\?\C:\p", true, -1, None),
@@ -104,33 +112,44 @@ fn the_path_refusal_reads_every_shape_of_a_path_git_cannot_take() {
 }
 
 /// A tree past Windows' path limit is refused only where the repository does
-/// not set `core.longpaths`, and only on Windows: the folder itself (247) and
-/// its deepest file (259), each at its edge.
+/// not set `core.longpaths`, and only on Windows: the folder itself (247),
+/// every folder inside it (247) and its deepest file (259), each at its
+/// edge.
 #[test]
 fn the_long_path_refusal_holds_at_the_edges_of_the_limit() {
     const LONG: Option<&str> = Some("code_team_windows_long_path");
-    for (tree, longest, longpaths, windows, refused) in [
-        (200, 58, false, true, None),
-        (200, 59, false, true, LONG),
-        (247, 11, false, true, None),
-        (247, 12, false, true, LONG),
-        (248, 0, false, true, LONG),
-        (200, 59, true, true, None),
-        (300, 300, true, true, None),
-        (200, 59, false, false, None),
-        (0, 0, false, true, None),
+    for (tree, file, folder, longpaths, windows, refused) in [
+        (200, 58, 0, false, true, None),
+        (200, 59, 0, false, true, LONG),
+        (247, 11, 0, false, true, None),
+        (247, 12, 0, false, true, LONG),
+        (248, 0, 0, false, true, LONG),
+        (200, 59, 0, true, true, None),
+        (300, 300, 0, true, true, None),
+        (200, 59, 0, false, false, None),
+        (0, 0, 0, false, true, None),
+        // A folder inside the tree: 247 at most, whatever its file.
+        (124, 129, 122, false, true, None),
+        (124, 129, 123, false, true, LONG),
+        (124, 129, 127, false, true, LONG),
+        (124, 129, 127, true, true, None),
+        (124, 129, 127, false, false, None),
+        (200, 46, 47, false, true, LONG),
     ] {
+        let longest = trees::Longest { file, folder };
         let got = trees::long_path_refusal(tree, longest, longpaths, windows);
         assert_eq!(
             got.as_ref().map(|error| error.code.as_str()),
             refused,
-            "tree={tree} longest={longest} longpaths={longpaths} windows={windows}"
+            "tree={tree} file={file} folder={folder} longpaths={longpaths} windows={windows}"
         );
         if let Some(error) = got {
             let (length, limit) = if tree > trees::WINDOWS_MAX_FOLDER {
                 (tree, trees::WINDOWS_MAX_FOLDER)
+            } else if folder > 0 && tree + 1 + folder > trees::WINDOWS_MAX_FOLDER {
+                (tree + 1 + folder, trees::WINDOWS_MAX_FOLDER)
             } else {
-                (tree + 1 + longest, trees::WINDOWS_MAX_PATH)
+                (tree + 1 + file, trees::WINDOWS_MAX_PATH)
             };
             let said = &error.message;
             assert!(said.contains("core.longpaths"), "{said}");
