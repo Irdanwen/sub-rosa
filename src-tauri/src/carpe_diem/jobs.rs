@@ -947,6 +947,15 @@ fn notify_now(app: &AppHandle, job: &MediaJobDto, success: bool) {
 }
 
 fn destination_of(job: &MediaJobDto) -> String {
+    // A picture made for a note (ADR-0177) opens the note it lands in.
+    if let Some(note) = job
+        .source
+        .as_deref()
+        .and_then(|source| source.strip_prefix("note:"))
+        .filter(|id| !id.is_empty())
+    {
+        return crate::destinations::note(note);
+    }
     let root = job
         .source
         .as_deref()
@@ -1146,6 +1155,20 @@ mod tests {
         assert_eq!(destination_of(&job), "subrosa://studio");
         job.source = Some("retouch:root.png".into());
         job.artifact_file_name = None;
+        assert_eq!(destination_of(&job), "subrosa://studio");
+    }
+
+    #[test]
+    fn a_picture_made_for_a_note_opens_the_note() {
+        let mut job: MediaJobDto = serde_json::from_value(serde_json::json!({
+            "id": "j", "kind": "image", "model": "m", "prompt": "p", "extension": "webp",
+            "status": "completed", "submissionConfirmed": true,
+            "source": "note:note-abc", "artifactFileName": "x.webp",
+            "createdAt": "", "updatedAt": ""
+        }))
+        .expect("job");
+        assert_eq!(destination_of(&job), "subrosa://note/note-abc");
+        job.source = Some("note:".into());
         assert_eq!(destination_of(&job), "subrosa://studio");
     }
 

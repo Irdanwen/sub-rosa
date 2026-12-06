@@ -12,6 +12,7 @@ import type {
   RecordingStatusDto,
 } from "../../../lib/tauri";
 import { shareText } from "../../../lib/tauri";
+import { exportNote } from "../../../lib/note-export";
 import { shareScanPdf, useScanPdf } from "../../../lib/scan";
 import { messageFromError } from "../../../lib/errors";
 import { ConfirmDialog } from "../../ui/ConfirmDialog";
@@ -108,11 +109,19 @@ export function NoteDetailScreen({
   const hasScan = useScanPdf(note?.id);
   const [scanShareError, setScanShareError] = useState<string | null>(null);
 
-  const exportNote = () => {
+  // Export opens a second sheet: a PDF or a Word file through the share
+  // sheet (Rust writes both, ADR-0176), or the text itself.
+  const [choosingExport, setChoosingExport] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const shareNoteText = () => {
     if (!note) return;
     const title = note.title.trim() || t("New note");
     const body = note.editedContent ?? note.generatedContent ?? "";
     void shareText(`# ${title}\n\n${body}`).catch(() => undefined);
+  };
+  const exportFile = (format: "pdf" | "docx") => {
+    if (!note) return;
+    void exportNote(note.id, format).catch((err: unknown) => setExportError(messageFromError(err)));
   };
 
   return (
@@ -150,7 +159,11 @@ export function NoteDetailScreen({
           title={note.title.trim() || t("New note")}
           subtitle={t("What would you like to do with this note?")}
           actions={[
-            { label: t("Export note"), onAction: exportNote },
+            {
+              label: t("Export note"),
+              // Opens once this sheet has closed and handed focus back.
+              onAction: () => window.setTimeout(() => setChoosingExport(true), 0),
+            },
             ...(hasScan
               ? [
                   {
@@ -170,6 +183,26 @@ export function NoteDetailScreen({
             { label: t("Delete note"), destructive: true, onAction: () => setConfirmDelete(true) },
           ]}
           onClose={() => setMenuOpen(false)}
+        />
+      ) : null}
+      {choosingExport && note ? (
+        <ActionSheet
+          title={t("Export note")}
+          actions={[
+            { label: t("Export as PDF"), onAction: () => exportFile("pdf") },
+            { label: t("Export as Word document"), onAction: () => exportFile("docx") },
+            { label: t("Share as text"), onAction: shareNoteText },
+          ]}
+          onClose={() => setChoosingExport(false)}
+        />
+      ) : null}
+      {exportError ? (
+        <ActionSheet
+          title={t("The note could not be exported")}
+          subtitle={exportError}
+          actions={[]}
+          closeLabel={t("OK")}
+          onClose={() => setExportError(null)}
         />
       ) : null}
       {pickingFolder && note ? (

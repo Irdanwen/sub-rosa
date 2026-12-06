@@ -43,6 +43,31 @@ function item(...content: unknown[]) {
 function cell(type: "tableHeader" | "tableCell", ...content: unknown[]) {
   return { type, content: [paragraph(...content)] };
 }
+/** Ids shaped as the app writes them: a UUID derived from the bytes, then
+ * the extension. */
+const ASSET_A = "3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.png";
+const ASSET_B = "a1b2c3d4-e5f6-5789-8abc-def012345678.jpg";
+function image(asset: string, alt = "", width: number | null = null) {
+  return { type: "noteImage", attrs: { asset, alt, width } };
+}
+function callout(kind: string, ...content: unknown[]) {
+  return { type: "callout", attrs: { kind }, content };
+}
+function details(summary: string, ...content: unknown[]) {
+  return {
+    type: "details",
+    content: [
+      summary ? { type: "detailsSummary", content: [text(summary)] } : { type: "detailsSummary" },
+      ...content,
+    ],
+  };
+}
+function columns(...cols: unknown[][]) {
+  return { type: "columns", content: cols.map((content) => ({ type: "column", content })) };
+}
+function linkCard(href: string) {
+  return { type: "linkCard", attrs: { href } };
+}
 function table(...rows: unknown[][]) {
   return {
     type: "table",
@@ -110,6 +135,124 @@ describe("what the previous converter destroyed", () => {
 
   it("keeps quotes, rules, code blocks and strikes", () => {
     const markdown = "> quoted\n\n---\n\n```ts\nconst a = 1;\n```\n\ndone";
+    expect(docToMarkdown(docFrom(markdownToDoc(markdown)))).toBe(markdown);
+  });
+});
+
+describe("the blocks past CommonMark, as the file spells them", () => {
+  const spelled: [string, string][] = [
+    [
+      "an image with a caption and a width",
+      `![The site, from the north](note-asset:${ASSET_A}){width=60%}`,
+    ],
+    ["an image with neither", `![](note-asset:${ASSET_B})`],
+    [
+      "a picture still being made (ADR-0177)",
+      "![A lighthouse at dusk](note-job:8d0f6c2a-4b1e-4c3d-9e8f-0a1b2c3d4e5f){width=50%}",
+    ],
+    ["a callout", "> [!WARNING]\n> The armoire is not ours to move.\n>\n> - ask first"],
+    [
+      "a collapsible",
+      "<details>\n<summary>Minutes &amp; notes</summary>\n\nWhat was said.\n\n</details>",
+    ],
+    [
+      "columns",
+      ":::columns\n:::column\n### Left\n\nOne side.\n:::\n:::column\n- the other\n- side\n:::\n:::",
+    ],
+    ["a page break", "before\n\n<!-- pagebreak -->\n\nafter"],
+    ["a table of contents", "[[toc]]\n\n# One\n\n## Two"],
+    ["a link card", "<https://example.com/a/b?c=d>"],
+  ];
+  for (const [name, markdown] of spelled) {
+    it(`writes ${name} back exactly as read`, () => {
+      expect(docToMarkdown(docFrom(markdownToDoc(markdown)))).toBe(markdown);
+    });
+  }
+
+  it("reads each spelling as its block, not as text", () => {
+    const types = spelled.map(
+      ([, markdown]) => (markdownToDoc(markdown).content ?? []).map((node) => node.type)[0],
+    );
+    expect(types).toEqual([
+      "noteImage",
+      "noteImage",
+      "noteImage",
+      "callout",
+      "details",
+      "columns",
+      "paragraph",
+      "tableOfContents",
+      "linkCard",
+    ]);
+    expect((markdownToDoc("a\n\n<!-- pagebreak -->").content ?? [])[1].type).toBe("pageBreak");
+  });
+
+  it("leaves an image that is not the note's, and loose HTML, as text", () => {
+    for (const markdown of [
+      "![x](https://example.com/a.png)",
+      "![x](x.png)",
+      "<details><summary>one line</summary></details>",
+      "<details>\nno summary\n</details>",
+      ":::columns\nno column\n:::",
+      "<http://>",
+      "<!-- a comment -->",
+      "[[toc]] and more",
+    ]) {
+      const types = (markdownToDoc(markdown).content ?? []).map((node) => node.type);
+      expect(
+        types.every((type) => type === "paragraph"),
+        markdown,
+      ).toBe(true);
+    }
+  });
+
+  it("keeps a paragraph spelled like one of them a paragraph", () => {
+    for (const literal of [
+      "<!-- pagebreak -->",
+      "[[toc]]",
+      "<https://example.com>",
+      ":::columns",
+      ":::",
+      "<details>",
+      "</details>",
+      `![x](note-asset:${ASSET_A})`,
+    ]) {
+      const json = doc(paragraph(text(literal)));
+      expect(roundTripJson(json).json, literal).toEqual(json);
+    }
+    const quoted = doc({ type: "blockquote", content: [paragraph(text("[!NOTE]"))] });
+    expect(roundTripJson(quoted).json).toEqual(quoted);
+  });
+
+  it("nests containers in containers", () => {
+    const markdown = [
+      ":::columns",
+      ":::column",
+      "> [!TIP]",
+      "> :::columns",
+      "> :::column",
+      "> inner left",
+      "> :::",
+      "> :::column",
+      "> <details>",
+      "> <summary>deep</summary>",
+      ">",
+      "> ```",
+      "> :::",
+      "> </details>",
+      "> ```",
+      ">",
+      "> </details>",
+      "> :::",
+      "> :::",
+      ":::",
+      ":::column",
+      "- item",
+      "",
+      `  ![in a list](note-asset:${ASSET_A}){width=40%}`,
+      ":::",
+      ":::",
+    ].join("\n");
     expect(docToMarkdown(docFrom(markdownToDoc(markdown)))).toBe(markdown);
   });
 });
@@ -413,6 +556,85 @@ const DOC_CORPUS: { name: string; json: ReturnType<typeof doc> }[] = [
     name: "two tables in a row",
     json: doc(table([cell("tableHeader", text("one"))]), table([cell("tableHeader", text("two"))])),
   },
+  {
+    name: "image with a caption full of brackets and backslashes",
+    json: doc(image(ASSET_A, "a ] b [ c \\ d *e* `f`", 55), paragraph(text("after"))),
+  },
+  { name: "image with no caption and no width", json: doc(image(ASSET_B)) },
+  {
+    name: "image in a list item and in a quote",
+    json: doc(
+      { type: "bulletList", content: [item(paragraph(text("see")), image(ASSET_A, "x", 30))] },
+      { type: "blockquote", content: [image(ASSET_B, "quoted")] },
+    ),
+  },
+  {
+    name: "every callout kind",
+    json: doc(
+      ...["note", "tip", "important", "warning", "caution"].map((kind) =>
+        callout(kind, paragraph(text(`${kind} body`))),
+      ),
+    ),
+  },
+  {
+    name: "callout holding a list, code and a heading",
+    json: doc(
+      callout(
+        "important",
+        { type: "heading", attrs: { level: 2 }, content: [text("Heads up")] },
+        { type: "bulletList", content: [item(paragraph(text("one")))] },
+        { type: "codeBlock", attrs: { language: "sh" }, content: [text("> not a quote\n:::")] },
+      ),
+    ),
+  },
+  { name: "empty callout", json: doc(callout("tip", paragraph())) },
+  {
+    name: "a quote whose first line reads like a callout marker",
+    json: doc({ type: "blockquote", content: [paragraph(text("[!TIP]")), paragraph(text("b"))] }),
+  },
+  {
+    name: "collapsible with a summary full of markup",
+    json: doc(details("a <b> & c </details> d", paragraph(text("body")))),
+  },
+  { name: "collapsible with an empty summary and body", json: doc(details("", paragraph())) },
+  {
+    name: "two columns",
+    json: doc(
+      columns(
+        [paragraph(text("left")), { type: "bulletList", content: [item(paragraph(text("l")))] }],
+        [image(ASSET_A, "right", 100)],
+      ),
+    ),
+  },
+  {
+    name: "three columns, one empty",
+    json: doc(columns([paragraph(text("a"))], [paragraph()], [paragraph(text("c"))])),
+  },
+  {
+    name: "columns in a collapsible in a callout",
+    json: doc(
+      callout("note", details("more", columns([paragraph(text("x"))], [paragraph(text("y"))]))),
+    ),
+  },
+  {
+    name: "page breaks and a table of contents",
+    json: doc(
+      { type: "tableOfContents" },
+      { type: "heading", attrs: { level: 1 }, content: [text("One")] },
+      { type: "pageBreak" },
+      { type: "pageBreak" },
+      paragraph(text("two")),
+    ),
+  },
+  {
+    name: "link cards",
+    json: doc(
+      linkCard("https://example.com/"),
+      linkCard("http://example.com/a?b=c&d=e#f"),
+      paragraph(text("between")),
+      linkCard("https://example.com/(paren)"),
+    ),
+  },
 ];
 
 describe("a document survives being written and read back", () => {
@@ -462,6 +684,20 @@ const MARKDOWN_CORPUS = [
   "| a |\n| --- |\n| 1 | 2 | 3 |",
   "| `a|b` | c \\| d |\n| - | - |",
   "Paragraph text\n| x |\n| - |\n| 1 |",
+  "![a](note-asset:abc.png){width=5%}\n![b](note-asset:abc.png){width=250%}",
+  "![cap](note-asset:abc.png) and text after",
+  "> [!note]\n> lower-case kind",
+  "> [!NOTE]",
+  "> [!UNKNOWN]\n> not a kind",
+  "<details>\n<summary>unclosed</summary>\nbody runs to the end",
+  "<DETAILS>\n<SUMMARY>upper</SUMMARY>\n\nx\n\n</DETAILS>",
+  ":::columns\n:::column\nunclosed column",
+  ":::columns\n:::column\na\n:::\nstray\n:::",
+  "text\n:::\nmore",
+  "a\n<!--  PAGEBREAK  -->\nb",
+  "[[TOC]]",
+  "<https://example.com>  \n<ftp://example.com>",
+  "Paragraph\n<details>\n<summary>s</summary>\nb\n</details>",
 ];
 
 describe("markdown normalizes once and then holds still", () => {
@@ -480,8 +716,18 @@ describe("markdown keeps the user's characters", () => {
       const normalized = docToMarkdown(docFrom(markdownToDoc(source)));
       // Strip syntax, keep prose. The checkbox goes first and whole: its state
       // is a marker, and `[X]` normalizing to `[x]` is not a lost character.
+      // So are the markers of the blocks past CommonMark: their case, a
+      // closer written for an unclosed container and a clamped width are
+      // syntax, not text.
       const visible = (value: string) =>
-        value.replace(/\[[ xX]\]/g, "").replace(/[\s\\`*~=[\]_>#|(){}.+-]/g, "");
+        value
+          .replace(/\[[ xX]\]/g, "")
+          .replace(/\[!(?:note|tip|important|warning|caution)\]/gi, "")
+          .replace(
+            /<\/?(?:details|summary)>|:::(?:columns?)?|<!--\s*pagebreak\s*-->|\[\[toc\]\]|\{width=\d+%\}/gi,
+            "",
+          )
+          .replace(/[\s\\`*~=[\]_>#|(){}.+-]/g, "");
       expect(visible(normalized)).toBe(visible(source));
     });
   }
@@ -492,8 +738,8 @@ describe("markdown keeps the user's characters", () => {
  * ------------------------------------------------------------------ */
 
 /**
- * The four normalizations the module documents, reimplemented here from its
- * prose rather than shared with it.
+ * The normalizations the module documents, reimplemented here from its prose
+ * rather than shared with it.
  *
  * The point of writing them twice is that the property below then asserts
  * something real: that these rules are the *only* difference a round trip can
@@ -627,23 +873,98 @@ function mergeAdjacentLists(blocks: J[]): J[] {
   return merged;
 }
 
+const CALLOUT_KINDS = ["note", "tip", "important", "warning", "caution"];
+
+function normalizeChildren(content: J[]): J[] {
+  return mergeAdjacentLists(
+    content.map(normalizeBlock).filter((child): child is J => child !== null),
+  );
+}
+
+/** A container keeps its shape when emptied: one empty paragraph. */
+function containerChildren(content: J[]): J[] {
+  const children = normalizeChildren(content);
+  return children.length ? children : [{ type: "paragraph" }];
+}
+
+/** A caption and a summary are one line. */
+function singleLine(value: unknown) {
+  return String(value ?? "").replace(/\r\n?|\n/g, " ");
+}
+
+/** The image rules: a clean id or no image, a whole width from 10 to 100. */
+function normalizeImage(node: J): J | null {
+  const clean = (value: unknown) => String(value ?? "").replace(/[^A-Za-z0-9._-]/g, "");
+  // A file wins over a job; a node with neither is not written at all.
+  const asset = clean(node.attrs?.asset);
+  const job = asset ? "" : clean(node.attrs?.job);
+  if (!asset && !job) return null;
+  const raw = node.attrs?.width;
+  const width =
+    typeof raw === "number" && Number.isFinite(raw)
+      ? Math.min(100, Math.max(10, Math.round(raw)))
+      : null;
+  return {
+    ...node,
+    attrs: { ...node.attrs, asset, job, alt: singleLine(node.attrs?.alt), width },
+  };
+}
+
+/** A card's address, percent-encoded where it would end early; anything that
+ * is not an http(s) address is a paragraph of its characters. */
+function normalizeLinkCard(node: J): J | null {
+  const href = String(node.attrs?.href ?? "");
+  if (/^https?:\/\/\S/i.test(href)) {
+    return {
+      ...node,
+      attrs: { href: href.replace(/[\s<>]/g, (char) => encodeURIComponent(char)) },
+    };
+  }
+  return normalizeTextblock({
+    type: "paragraph",
+    content: href ? [{ type: "text", text: href }] : [],
+  });
+}
+
 function normalizeBlock(node: J): J | null {
   if (node.type === "codeBlock") return node;
   if (node.type === "table") return normalizeTable(node);
   if (CELL.has(node.type)) return node;
   if (TEXTBLOCK.has(node.type)) return normalizeTextblock(node);
+  if (node.type === "noteImage") return normalizeImage(node);
+  if (node.type === "linkCard") return normalizeLinkCard(node);
+  if (node.type === "callout") {
+    const kind = String(node.attrs?.kind ?? "").toLowerCase();
+    return {
+      ...node,
+      attrs: { kind: CALLOUT_KINDS.includes(kind) ? kind : "note" },
+      content: containerChildren(node.content ?? []),
+    };
+  }
+  if (node.type === "column") return { ...node, content: containerChildren(node.content ?? []) };
+  if (node.type === "columns") {
+    return { ...node, content: (node.content ?? []).map((column) => normalizeBlock(column) as J) };
+  }
+  if (node.type === "details") {
+    const [summary, ...body] = node.content ?? [];
+    const words = singleLine((summary?.content ?? []).map((kid) => kid.text ?? "").join(""));
+    return {
+      ...node,
+      content: [
+        words
+          ? { type: "detailsSummary", content: [{ type: "text", text: words }] }
+          : { type: "detailsSummary" },
+        ...containerChildren(body),
+      ],
+    };
+  }
   if (!node.content) return node;
-  const content = mergeAdjacentLists(
-    node.content.map(normalizeBlock).filter((child): child is J => child !== null),
-  );
+  const content = normalizeChildren(node.content);
   return content.length ? { ...node, content } : null;
 }
 
 function normalizeDoc(json: J): J {
-  const content = mergeAdjacentLists(
-    (json.content ?? []).map(normalizeBlock).filter((child): child is J => child !== null),
-  );
-  return { type: "doc", content: content.length ? content : [{ type: "paragraph" }] };
+  return { type: "doc", content: containerChildren(json.content ?? []) };
 }
 
 describe("the states markdown cannot hold, one by one", () => {
@@ -744,6 +1065,70 @@ describe("the states markdown cannot hold, one by one", () => {
         type: "bulletList",
         content: [item(paragraph(text("a"))), item(paragraph(text("b")))],
       }),
+    );
+  });
+
+  it("keeps an emptied callout, column and collapsible, each with one empty paragraph", () => {
+    const json = doc(
+      callout("warning", paragraph()),
+      details("s", paragraph()),
+      columns([paragraph()], [paragraph(text("b"))]),
+    );
+    expect(roundTripJson(json).json).toEqual(docFrom(json).toJSON());
+  });
+
+  it("reads a callout of an unknown kind as a note", () => {
+    const { markdown, json } = roundTripJson(doc(callout("shout", paragraph(text("a")))));
+    expect(markdown).toBe("> [!NOTE]\n> a");
+    expect(json).toEqual(docFrom(doc(callout("note", paragraph(text("a"))))).toJSON());
+  });
+
+  it("puts a caption and a summary on one line", () => {
+    const { json } = roundTripJson(
+      doc(image(ASSET_A, "one\ntwo"), details("three\nfour", paragraph(text("x")))),
+    );
+    expect(json).toEqual(
+      docFrom(doc(image(ASSET_A, "one two"), details("three four", paragraph(text("x"))))).toJSON(),
+    );
+  });
+
+  it("keeps the file and drops the job when a picture has both", () => {
+    const both = {
+      type: "noteImage",
+      attrs: { asset: ASSET_A, job: "8d0f6c2a-4b1e-4c3d-9e8f-0a1b2c3d4e5f", alt: "", width: null },
+    };
+    const { markdown } = roundTripJson(doc(both as ReturnType<typeof image>));
+    expect(markdown).toBe(`![](note-asset:${ASSET_A})`);
+  });
+
+  it("rounds and clamps an image's width", () => {
+    const { markdown } = roundTripJson(
+      doc(image(ASSET_A, "", 4.4), image(ASSET_A, "", 62.5), image(ASSET_A, "", 300)),
+    );
+    expect(markdown).toBe(
+      [10, 63, 100].map((width) => `![](note-asset:${ASSET_A}){width=${width}%}`).join("\n\n"),
+    );
+  });
+
+  it("keeps only safe characters in an image id, and drops an image left with none", () => {
+    const { markdown, json } = roundTripJson(
+      doc(image("../../etc/pass wd.png"), image(" / "), paragraph(text("kept"))),
+    );
+    expect(markdown).toBe("![](note-asset:....etcpasswd.png)\n\nkept");
+    expect(json).toEqual(
+      docFrom(doc(image("....etcpasswd.png"), paragraph(text("kept")))).toJSON(),
+    );
+  });
+
+  it("encodes what would end a card's address, and turns a card that is not http(s) into text", () => {
+    const { markdown, json } = roundTripJson(
+      doc(linkCard("https://example.com/a b<c>"), linkCard("javascript:alert(1)"), linkCard("")),
+    );
+    expect(markdown).toBe("<https://example.com/a%20b%3Cc%3E>\n\njavascript:alert(1)");
+    expect(json).toEqual(
+      docFrom(
+        doc(linkCard("https://example.com/a%20b%3Cc%3E"), paragraph(text("javascript:alert(1)"))),
+      ).toJSON(),
     );
   });
 
@@ -908,7 +1293,92 @@ function randomInline(random: () => number, depth: number): unknown[] {
   return nodes;
 }
 
+const CAPTIONS = [
+  "",
+  "The site",
+  "a ] b [ c",
+  "back\\slash \\]",
+  "*not* `marks`",
+  "line\nbreak",
+  "  spaced  ",
+];
+const ASSETS = [ASSET_A, ASSET_B, "../bad id/x.png", " / ", ""];
+/** Pending generations (ADR-0177): an id, nothing, or one that cleans away. */
+const JOBS = ["", "", "8d0f6c2a-4b1e-4c3d-9e8f-0a1b2c3d4e5f", "../job id"];
+const WIDTHS = [null, 10, 33, 60, 100, 4.6, 250];
+const SUMMARIES = ["", "More", "a <b> & c", "</details>", "&lt; already", "line\nbreak", "  pad  "];
+const CARD_HREFS = [
+  "https://example.com/",
+  "http://example.com/a b<c>",
+  "https://例え.jp/パス?q=1",
+  "mailto:someone@example.com",
+  "ftp://example.com/file",
+  "",
+];
+const KINDS = ["note", "tip", "important", "warning", "caution", "NOTE", "shout"];
+
+function pick<T>(random: () => number, values: readonly T[]): T {
+  return values[Math.floor(random() * values.length)];
+}
+
+/** A container's blocks, sometimes with an empty paragraph among them, so the
+ * rule that a container keeps its shape when emptied is exercised. */
+function randomChildren(random: () => number, depth: number): unknown[] {
+  const count = Math.floor(random() * 3);
+  const children = Array.from({ length: count }, () => randomBlock(random, depth + 1));
+  if (!children.length || random() < 0.2) children.push({ type: "paragraph" });
+  return children;
+}
+
+/** One of the blocks past CommonMark. Containers only above depth 2, like the
+ * lists, so a document stays a size a failure can be read from. */
+function randomExtendedBlock(random: () => number, depth: number): unknown {
+  const roll = Math.floor(random() * 7);
+  if (depth < 2 && roll === 1) {
+    return {
+      type: "callout",
+      attrs: { kind: pick(random, KINDS) },
+      content: randomChildren(random, depth),
+    };
+  }
+  if (depth < 2 && roll === 2) {
+    const summary = pick(random, SUMMARIES);
+    return {
+      type: "details",
+      content: [
+        summary
+          ? { type: "detailsSummary", content: [{ type: "text", text: summary }] }
+          : { type: "detailsSummary" },
+        ...randomChildren(random, depth),
+      ],
+    };
+  }
+  if (depth < 2 && roll === 3) {
+    const count = 1 + Math.floor(random() * 3);
+    return {
+      type: "columns",
+      content: Array.from({ length: count }, () => ({
+        type: "column",
+        content: randomChildren(random, depth),
+      })),
+    };
+  }
+  if (roll === 4) return { type: "pageBreak" };
+  if (roll === 5) return { type: "tableOfContents" };
+  if (roll === 6) return { type: "linkCard", attrs: { href: pick(random, CARD_HREFS) } };
+  return {
+    type: "noteImage",
+    attrs: {
+      asset: pick(random, ASSETS),
+      job: pick(random, JOBS),
+      alt: pick(random, CAPTIONS),
+      width: pick(random, WIDTHS),
+    },
+  };
+}
+
 function randomBlock(random: () => number, depth: number): unknown {
+  if (random() < 0.22) return randomExtendedBlock(random, depth);
   const roll = random();
   if (depth < 2 && roll < 0.18) {
     const kind = random();
@@ -978,6 +1448,34 @@ function randomBlock(random: () => number, depth: number): unknown {
   }
   return { type: "paragraph", content: randomInline(random, depth + 1) };
 }
+
+describe("a long document with every block survives", () => {
+  it("thirty pages of notes come back as they went", () => {
+    // Every corpus document, end to end, until the note is the size of a
+    // thirty-page report: images, callouts, columns, tables and the rest.
+    const blocks: unknown[] = [];
+    let round = 0;
+    while (blocks.length < 2000) {
+      for (const entry of DOC_CORPUS) {
+        blocks.push({
+          type: "heading",
+          attrs: { level: 1 + (round % 3) },
+          content: [text(`Part ${round} ${entry.name}`)],
+        });
+        blocks.push(...(entry.json.content as unknown[]));
+      }
+      round += 1;
+    }
+    const original = docFrom({ type: "doc", content: blocks });
+    const markdown = docToMarkdown(original);
+    // About two thousand characters a page.
+    expect(markdown.length).toBeGreaterThan(60_000);
+    const expected = docFrom(normalizeDoc(original.toJSON())).toJSON();
+    expect(docFrom(markdownToDoc(markdown)).toJSON()).toEqual(expected);
+    // And the file is a fixed point: written again, it does not move.
+    expect(docToMarkdown(docFrom(markdownToDoc(markdown)))).toBe(markdown);
+  });
+});
 
 describe("generated documents survive being written and read back", () => {
   for (let seed = 1; seed <= 1000; seed += 1) {

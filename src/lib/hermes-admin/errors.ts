@@ -121,6 +121,12 @@ function isAbortError(error: unknown): boolean {
  * itself, so a 5xx means the change was not made, not that the assistant is
  * broken. */
 function defaultSafeMessage(kind: HermesAdminErrorKind, status?: number, code?: string): string {
+  // The app cannot run the change: its runtime's own Python is missing.
+  if (code === "hermes_python_missing") {
+    return t(
+      "Your assistant's tools cannot run because files they need are missing. Reinstall Sub Rosa, then open it again.",
+    );
+  }
   // The app refused a key its settings do not know (ADR-0140).
   if (code === "setting_key_not_declared") {
     return t(

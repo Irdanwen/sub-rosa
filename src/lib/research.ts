@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatUsd } from "./carpe-diem-billing";
+import { exportNote, type NoteExportResult } from "./note-export";
 import {
   estimateCostUsd,
   priceFor,
@@ -132,11 +133,12 @@ export function deleteResearch(id: string): Promise<void> {
   return invoke<void>("research_delete", { request: { id } });
 }
 
+/** The report is a note: it exports as one (`note-export.ts`). */
 export function exportNoteDocument(
   noteId: string,
   format: DocumentFormat,
-): Promise<{ path?: string | null; bytes: number; shared: boolean }> {
-  return invoke("note_export_document", { request: { noteId, format } });
+): Promise<NoteExportResult> {
+  return exportNote(noteId, format);
 }
 
 /** Calls `onChange` with the run's id whenever a run changes. */

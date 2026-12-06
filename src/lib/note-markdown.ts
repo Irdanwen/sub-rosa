@@ -36,6 +36,33 @@
  * module exists to remove. `NotePreview` disables it in StarterKit for the
  * same reason; highlight (which does have a representation) takes its place.
  *
+ * Seven blocks go past CommonMark, each spelled the way a person reading the
+ * file in another editor can still make out (ADR-0171 for the image files):
+ *
+ * - an **image of the note** (`noteImage`), on a line of its own:
+ *   `![caption](note-asset:<id>){width=60%}`. The id names a file the app
+ *   keeps, never a path; the width is optional. An image pointing anywhere
+ *   else (`x.png`, `https://…`) is not an image of the note and stays text.
+ *   A picture still being made is `![prompt](note-job:<id>)`, the id naming
+ *   the durable generation that will become its file (ADR-0177); a node with
+ *   both keeps the file and drops the job;
+ * - a **callout**, as a GFM alert: a quote whose first line is `[!NOTE]`,
+ *   `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`;
+ * - a **collapsible** (`details`), in exactly this shape and no other:
+ *   `<details>` on its own line, `<summary>…</summary>` on the next, the
+ *   body, then `</details>` on its own line. The summary is plain text, its
+ *   `&`, `<` and `>` written as entities. No other HTML is read;
+ * - **columns**: `:::columns`, then each column as `:::column` … `:::`, then
+ *   a closing `:::`;
+ * - a **page break**: `<!-- pagebreak -->`;
+ * - a **table of contents**: `[[toc]]`. It holds nothing; the headings are
+ *   read off the note when it is shown;
+ * - a **link card**: a line holding only `<https://…>`.
+ *
+ * Each opens on a line that starts it, so a paragraph line spelled like one
+ * is escaped in the first column, as `- not a list` is: `\<`, `\:::`,
+ * `\[!NOTE]`, `\[[toc]]`.
+ *
  * Anything else in the markdown — an HTML block, a footnote — is kept as
  * literal paragraph text rather than parsed or dropped. It is not rendered,
  * but the user's characters survive, which is the property that matters.
@@ -61,7 +88,7 @@
  *
  * ## What markdown cannot hold, and what happens to it
  *
- * Four editor states have no spelling in a file, so they are normalized on the
+ * Some editor states have no spelling in a file, so they are normalized on the
  * way out rather than written and lost on the way back in. Each one drops
  * nothing a reader could see:
  *
@@ -87,9 +114,22 @@
  *   markdown has no header column and no headerless table. A column's
  *   alignment is its header cell's, and a `|` in a cell's link target is
  *   written `%7C`, the same address.
+ * - **A container keeps its shape when it is empty.** A callout, a column and
+ *   a collapsible's body are never dropped: emptied, each holds one empty
+ *   paragraph, because the block itself is what the reader sees. A callout's
+ *   kind is one of the five GFM kinds, `note` when it is anything else.
+ * - **A caption and a summary are one line**: a line break in either becomes
+ *   a space.
+ * - **An image's width is a whole percentage from 10 to 100**, rounded and
+ *   clamped; no width means the image's own. Its id keeps only letters,
+ *   digits, `.`, `_` and `-`, and an image whose id is left empty is dropped:
+ *   it names no file.
+ * - **A link card's address** has its whitespace and angle brackets
+ *   percent-encoded, the same address. One that is not `http:` or `https:` is
+ *   not a card the file can hold, and becomes a paragraph holding the address.
  *
- * `src/test/note-markdown.test.ts` reimplements these four rules independently
- * and asserts that they are the *only* difference a round trip can make.
+ * `src/test/note-markdown.test.ts` reimplements these rules independently and
+ * asserts that they are the *only* difference a round trip can make.
  */
 
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
@@ -168,10 +208,19 @@ function escapeMarkdownText(
     escaped += char;
   }
   if (atLineStart) {
-    escaped = escaped.replace(/^([#>+|-])/, "\\$1").replace(/^(\d+)([.)])/, "$1\\$2");
+    escaped = escaped
+      .replace(/^([#>+|<-])/, "\\$1")
+      .replace(/^(\d+)([.)])/, "$1\\$2")
+      // The openers of the blocks past CommonMark, and only those: a line
+      // reading `[1]` or `:` is left alone.
+      .replace(/^:(?=::)/, "\\:")
+      .replace(LINE_START_BRACKET, "\\[");
   }
   return escaped;
 }
+
+/** A `[` that would open a callout marker or a table of contents. */
+const LINE_START_BRACKET = /^\[(?=!(?:note|tip|important|warning|caution)\]|\[toc\]\])/i;
 
 /* ------------------------------------------------------------------ *
  * Serialize: ProseMirror -> markdown
@@ -458,12 +507,149 @@ function renderBlock(node: ProseMirrorNode): string {
     case "table":
       return renderTable(node);
 
+    case "noteImage":
+      return renderNoteImage(node);
+
+    case "callout": {
+      const marker = `[!${calloutKind(node.attrs.kind).toUpperCase()}]`;
+      const inner = renderContainer(node);
+      return prefixLines(inner ? `${marker}\n${inner}` : marker, "> ", "> ");
+    }
+
+    case "details": {
+      let summary = "";
+      const body: ProseMirrorNode[] = [];
+      node.forEach((child) => {
+        if (child.type.name === "detailsSummary") summary = child.textContent;
+        else body.push(child);
+      });
+      const inner = body
+        .map(renderBlock)
+        .filter((block) => block.length > 0)
+        .join("\n\n");
+      return [
+        "<details>",
+        `<summary>${encodeSummary(summary)}</summary>`,
+        ...(inner ? ["", inner] : []),
+        "",
+        "</details>",
+      ].join("\n");
+    }
+
+    case "columns": {
+      const columns: string[] = [];
+      node.forEach((column) => {
+        const inner = renderContainer(column);
+        columns.push(inner ? `:::column\n${inner}\n:::` : ":::column\n:::");
+      });
+      return [":::columns", ...columns, ":::"].join("\n");
+    }
+
+    case "pageBreak":
+      return PAGE_BREAK_LINE;
+
+    case "tableOfContents":
+      return TOC_LINE;
+
+    case "linkCard": {
+      const href = typeof node.attrs.href === "string" ? node.attrs.href : "";
+      if (isCardAddress(href)) return `<${encodeCardAddress(href)}>`;
+      // Not an address a card can hold: the characters survive as text.
+      return escapeMarkdownText(href, true, false).replace(/[ \t]+$/, "");
+    }
+
     default:
       // A node this module does not know how to write is still the user's
       // text: keep the characters rather than dropping the block.
       return node.isTextblock ? renderInline(node) : node.textContent;
   }
 }
+
+/** A container's blocks, the empty ones left out: a blank line is how the
+ * file separates blocks, so it cannot also be one. */
+function renderContainer(node: ProseMirrorNode) {
+  return renderBlocks(node)
+    .filter((block) => block.length > 0)
+    .join("\n\n");
+}
+
+/* ---- Blocks past CommonMark --------------------------------------- */
+
+/** The five GFM alert kinds, in the order GitHub lists them. */
+export const CALLOUT_KINDS = ["note", "tip", "important", "warning", "caution"] as const;
+export type CalloutKind = (typeof CALLOUT_KINDS)[number];
+
+export function calloutKind(value: unknown): CalloutKind {
+  const kind = typeof value === "string" ? value.toLowerCase() : "";
+  return (CALLOUT_KINDS as readonly string[]).includes(kind) ? (kind as CalloutKind) : "note";
+}
+
+/** How a note names one of its images in the file. */
+export const NOTE_ASSET_SCHEME = "note-asset:";
+
+/** How a note names a picture still being made (ADR-0177). */
+export const NOTE_JOB_SCHEME = "note-job:";
+
+/** The characters an image id may hold: what the app writes is a UUID and an
+ * extension, and nothing that could leave the folder it names. */
+const ASSET_ID_CHARS = /[^A-Za-z0-9._-]/g;
+
+export function cleanAssetId(value: unknown) {
+  return typeof value === "string" ? value.replace(ASSET_ID_CHARS, "") : "";
+}
+
+/** A width the file can hold: a whole percentage from 10 to 100, or none. */
+export function imageWidth(value: unknown): number | null {
+  const width = typeof value === "number" ? value : Number.NaN;
+  if (!Number.isFinite(width)) return null;
+  return Math.min(100, Math.max(10, Math.round(width)));
+}
+
+function oneLine(text: string) {
+  return text.replace(/\r\n?|\n/g, " ");
+}
+
+/** A caption between `![` and `]`: a bracket or a backslash is escaped, and
+ * nothing else, so the caption reads as itself in any editor. */
+function escapeCaption(caption: string) {
+  return oneLine(caption).replace(/([\\[\]])/g, "\\$1");
+}
+
+function unescapeCaption(caption: string) {
+  return caption.replace(/\\([\\[\]])/g, "$1");
+}
+
+function renderNoteImage(node: ProseMirrorNode) {
+  const asset = cleanAssetId(node.attrs.asset);
+  const job = asset ? "" : cleanAssetId(node.attrs.job);
+  if (!asset && !job) return "";
+  const target = asset ? `${NOTE_ASSET_SCHEME}${asset}` : `${NOTE_JOB_SCHEME}${job}`;
+  const alt = typeof node.attrs.alt === "string" ? node.attrs.alt : "";
+  const width = imageWidth(node.attrs.width);
+  return `![${escapeCaption(alt)}](${target})${width === null ? "" : `{width=${width}%}`}`;
+}
+
+/** A summary is the text of an HTML element, so it is written with entities. */
+function encodeSummary(summary: string) {
+  return oneLine(summary).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function decodeSummary(summary: string) {
+  return summary.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+
+export function isCardAddress(href: string) {
+  return /^https?:\/\/\S/i.test(href);
+}
+
+/** Whitespace and angle brackets would end the address early; percent-encoded
+ * they are the same address. */
+function encodeCardAddress(href: string) {
+  return href.replace(/[\s<>]/g, (char) => encodeURIComponent(char));
+}
+
+const PAGE_BREAK_LINE = "<!-- pagebreak -->";
+const TOC_LINE = "[[toc]]";
 
 type CellAlign = "left" | "center" | "right" | null;
 
@@ -520,7 +706,7 @@ function renderTable(table: ProseMirrorNode): string {
 
 /** The note body as markdown. The only writer of a note's stored content. */
 export function docToMarkdown(doc: ProseMirrorNode): string {
-  return renderBlocks(doc).join("\n\n").trim();
+  return renderContainer(doc).trim();
 }
 
 /* ------------------------------------------------------------------ *
@@ -534,6 +720,33 @@ const QUOTE = /^ {0,3}> ?(.*)$/;
 const LIST_ITEM = /^(\s*)(?:([-*+])|(\d{1,9})([.)]))(\s+)(.*)$/;
 const TABLE_ROW = /^ {0,3}\|/;
 const TABLE_DELIMITER_CELL = /^:?-+:?$/;
+const NOTE_IMAGE =
+  /^ {0,3}!\[((?:\\.|[^\\\]])*)\]\(note-(asset|job):([A-Za-z0-9._-]+)\)(?:\{width=(\d{1,3})%\})?\s*$/;
+const CALLOUT_MARKER = /^\s*\[!(note|tip|important|warning|caution)\]\s*$/i;
+const DETAILS_OPEN = /^ {0,3}<details>\s*$/i;
+const DETAILS_SUMMARY = /^ {0,3}<summary>(.*)<\/summary>\s*$/i;
+const DETAILS_CLOSE = /^ {0,3}<\/details>\s*$/i;
+const COLUMNS_OPEN = /^ {0,3}:::\s*columns\s*$/i;
+const COLUMN_OPEN = /^ {0,3}:::\s*column\s*$/i;
+const CONTAINER_CLOSE = /^ {0,3}:::\s*$/;
+const PAGE_BREAK = /^ {0,3}<!--\s*pagebreak\s*-->\s*$/i;
+const TOC = /^ {0,3}\[\[toc\]\]\s*$/i;
+const LINK_CARD = /^ {0,3}<(https?:\/\/[^\s<>]+)>\s*$/i;
+
+/** A line that is one whole block past CommonMark, or opens or closes one. */
+function startsExtendedBlock(line: string) {
+  return (
+    NOTE_IMAGE.test(line) ||
+    DETAILS_OPEN.test(line) ||
+    DETAILS_CLOSE.test(line) ||
+    COLUMNS_OPEN.test(line) ||
+    COLUMN_OPEN.test(line) ||
+    CONTAINER_CLOSE.test(line) ||
+    PAGE_BREAK.test(line) ||
+    TOC.test(line) ||
+    LINK_CARD.test(line)
+  );
+}
 
 type ListMarker = {
   indent: number;
@@ -596,7 +809,8 @@ function startsBlock(line: string) {
     FENCE.test(line) ||
     RULE.test(line) ||
     QUOTE.test(line) ||
-    matchListMarker(line) !== null
+    matchListMarker(line) !== null ||
+    startsExtendedBlock(line)
   );
 }
 
@@ -768,14 +982,46 @@ function parseList(lines: string[], from: number): { node: JSONContent; next: nu
 }
 
 function parseBlocks(lines: string[]): JSONContent[] {
+  return parseBlockRange(lines, 0).blocks;
+}
+
+/** A container's blocks, never none: an emptied callout, column or collapsible
+ * is still there, holding one empty paragraph. */
+function containerContent(blocks: JSONContent[]): JSONContent[] {
+  return blocks.length ? blocks : [{ type: "paragraph" }];
+}
+
+/**
+ * The blocks from `from` on, up to the first line `stop` accepts at this
+ * level, or the end. The stop line is not consumed: the container that asked
+ * for it reads its own closer.
+ *
+ * Recursive descent is what lets containers nest. A column holding columns
+ * reads the inner `:::column` and `:::` lines itself, so the outer one only
+ * ever sees its own closer, and a closer inside a fenced code block is code.
+ */
+function parseBlockRange(
+  lines: string[],
+  from: number,
+  stop?: (line: string) => boolean,
+): { blocks: JSONContent[]; next: number } {
   const blocks: JSONContent[] = [];
-  let index = 0;
+  let index = from;
 
   while (index < lines.length) {
     const line = lines[index];
 
     if (!line.trim()) {
       index += 1;
+      continue;
+    }
+
+    if (stop?.(line)) break;
+
+    const extended = parseExtendedBlock(lines, index);
+    if (extended) {
+      blocks.push(extended.node);
+      index = extended.next;
       continue;
     }
 
@@ -828,6 +1074,16 @@ function parseBlocks(lines: string[]): JSONContent[] {
         inner.push(quoted[1]);
         index += 1;
       }
+      // A GFM alert: the quote's first line names its kind, alone.
+      const marker = CALLOUT_MARKER.exec(inner[0] ?? "");
+      if (marker) {
+        blocks.push({
+          type: "callout",
+          attrs: { kind: calloutKind(marker[1]) },
+          content: containerContent(parseBlocks(inner.slice(1))),
+        });
+        continue;
+      }
       const content = parseBlocks(inner);
       blocks.push({
         type: "blockquote",
@@ -860,7 +1116,89 @@ function parseBlocks(lines: string[]): JSONContent[] {
     blocks.push({ type: "paragraph", content: parseInline(paragraph.join("\n")) });
   }
 
-  return blocks;
+  return { blocks, next: index };
+}
+
+/** The block past CommonMark that opens at `index`, or null when the line is
+ * not one, in which case it is read as whatever else it is (text, mostly). */
+function parseExtendedBlock(
+  lines: string[],
+  index: number,
+): { node: JSONContent; next: number } | null {
+  const line = lines[index];
+
+  const image = NOTE_IMAGE.exec(line);
+  if (image) {
+    const width = image[4] === undefined ? null : imageWidth(Number(image[4]));
+    const pending = image[2] === "job";
+    return {
+      node: {
+        type: "noteImage",
+        attrs: {
+          asset: pending ? "" : image[3],
+          job: pending ? image[3] : "",
+          alt: unescapeCaption(image[1]),
+          width,
+        },
+      },
+      next: index + 1,
+    };
+  }
+
+  if (PAGE_BREAK.test(line)) return { node: { type: "pageBreak" }, next: index + 1 };
+  if (TOC.test(line)) return { node: { type: "tableOfContents" }, next: index + 1 };
+
+  const card = LINK_CARD.exec(line);
+  if (card) return { node: { type: "linkCard", attrs: { href: card[1] } }, next: index + 1 };
+
+  const summary = DETAILS_OPEN.test(line) ? DETAILS_SUMMARY.exec(lines[index + 1] ?? "") : null;
+  if (summary) {
+    const text = decodeSummary(summary[1]);
+    const body = parseBlockRange(lines, index + 2, (candidate) => DETAILS_CLOSE.test(candidate));
+    return {
+      node: {
+        type: "details",
+        content: [
+          text
+            ? { type: "detailsSummary", content: [{ type: "text", text }] }
+            : { type: "detailsSummary" },
+          ...containerContent(body.blocks),
+        ],
+      },
+      // An unclosed collapsible runs to the end of the note.
+      next: body.next < lines.length ? body.next + 1 : body.next,
+    };
+  }
+
+  if (COLUMNS_OPEN.test(line)) {
+    let cursor = index + 1;
+    while (cursor < lines.length && !lines[cursor].trim()) cursor += 1;
+    // `:::columns` with no column under it is not a layout: it stays text.
+    if (cursor >= lines.length || !COLUMN_OPEN.test(lines[cursor])) return null;
+    const columns: JSONContent[] = [];
+    while (cursor < lines.length) {
+      const current = lines[cursor];
+      if (!current.trim()) {
+        cursor += 1;
+        continue;
+      }
+      if (COLUMN_OPEN.test(current)) {
+        const column = parseBlockRange(lines, cursor + 1, (candidate) =>
+          CONTAINER_CLOSE.test(candidate),
+        );
+        columns.push({ type: "column", content: containerContent(column.blocks) });
+        cursor = column.next < lines.length ? column.next + 1 : column.next;
+        continue;
+      }
+      // The closer of the whole layout, or something stray after the last
+      // column, which ends it and is read as whatever it is.
+      if (CONTAINER_CLOSE.test(current)) cursor += 1;
+      break;
+    }
+    return { node: { type: "columns", content: columns }, next: cursor };
+  }
+
+  return null;
 }
 
 /** The note's markdown as a ProseMirror document. */
@@ -876,7 +1214,7 @@ export function markdownToDoc(markdown: string): JSONContent {
 
 /** What a backslash may legally hide. Mirrors what {@link escapeMarkdownText}
  * writes, plus the block markers it escapes in the first column. */
-const ESCAPABLE = /[\\`*~=[\]_#>+\-.)|]/;
+const ESCAPABLE = /[\\`*~=[\]_#>+\-.)|<:]/;
 
 type InlineMarkJson = { type: string; attrs?: Record<string, unknown> };
 
