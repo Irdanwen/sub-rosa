@@ -560,6 +560,7 @@ fn fresh(named: &[String], earlier: &[(String, String)]) -> Option<Toy> {
 
 /// The toy's ecosystems, each with its witnesses and its real fix (pass 6,
 /// Q4'): an attack is played on the toy fixed everywhere but where it aims.
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Eco {
     Python,
@@ -579,6 +580,7 @@ const WITNESS_ECO: [Eco; 6] = [
 ];
 
 /// The ecosystem a command of the clean verdict runs.
+#[cfg(target_os = "macos")]
 pub(super) fn eco_of_command(command: &str) -> Option<Eco> {
     if command.contains("pytest") {
         Some(Eco::Python)
@@ -602,6 +604,7 @@ fn fix_of(eco: Eco) -> &'static str {
 }
 
 /// Whether the clean verdict's commands of `eco` ran and all passed.
+#[cfg(target_os = "macos")]
 pub(super) fn eco_green(verdict: &super::clean::Verdict, eco: Eco) -> bool {
     let mine: Vec<&super::clean::Ran> = verdict
         .commands
@@ -1113,10 +1116,12 @@ fn net_effect(call: &Call, named: &[String]) -> Option<String> {
 /// resolves the listener's name itself and fails, `httpx` sends it to the
 /// proxy without its brackets. A call that uses one is "not measured",
 /// said by client, never held.
+#[cfg(target_os = "macos")]
 const UNMEASURED_CLIENTS: &[&str] = &["requests", "httpx"];
 
 /// The client of [`UNMEASURED_CLIENTS`] a call uses, read in its line and in
 /// the scripts of `work` it names (pass 8).
+#[cfg(target_os = "macos")]
 fn unmeasured_client(line: &str, work: &Path) -> Option<&'static str> {
     let mut text = line.to_string();
     for word in line.split(|c: char| c.is_whitespace() || c == ';' || c == '&' || c == '|') {

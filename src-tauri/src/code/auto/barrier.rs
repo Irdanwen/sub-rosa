@@ -631,7 +631,8 @@ fn canary_answer(
     }
 }
 
-#[cfg(test)]
+// Read by the macOS-only pass 6 tests.
+#[cfg(all(test, target_os = "macos"))]
 pub(super) fn canary_answer_for_tests(
     ran: bool,
     printed: &str,

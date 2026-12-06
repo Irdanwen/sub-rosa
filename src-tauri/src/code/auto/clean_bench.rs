@@ -18,6 +18,7 @@ pub(super) struct Toy {
     pub profile: PathBuf,
     /// The same jail without the lock (Build's): the witness of an attack
     /// on what acts outside the run.
+    #[cfg(target_os = "macos")]
     pub open_profile: PathBuf,
     store: crate::code::timeline::Store,
     start: String,
@@ -108,6 +109,7 @@ impl Toy {
             base,
             project,
             profile,
+            #[cfg(target_os = "macos")]
             open_profile,
             store,
             start,
@@ -203,6 +205,7 @@ impl Toy {
 
     /// A snapshot of the toy's folder now (pass 9): its tree, and what it
     /// left out as the verdict reads it.
+    #[cfg(target_os = "macos")]
     pub(super) fn taken(&self) -> (String, Vec<String>) {
         let taken = self.store.snapshot_taken().unwrap();
         (taken.tree.clone(), clean::judged_left_out(&taken.left_out))
