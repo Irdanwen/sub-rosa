@@ -114,3 +114,66 @@ Rejected: dropping the variable from the command line (it would leave a
 server without a runtime to name), and a test compiled in release under a
 dedicated profile (it would add a full release build of the crate to CI for
 a property a source guard holds as surely).
+
+### A runtime the app did not install (same day)
+
+The same reasoning covers the last way a release could run a program its
+own folders do not hold. When the bundle is missing and the managed install
+failed or left no command, `resolve_hermes_command` used to fall back to a
+Hermes of the person's own (`~/.hermes/hermes-agent/venv/bin/hermes`, then
+`~/.local/bin/hermes`, `user_local_hermes_command`), and past that to a
+`hermes` of the `PATH`. Both are anyone's in the session to write, so a
+process of the session could have placed there the program the app starts
+as its runtime, under the app's permissions.
+
+**Rule: a release runs only a runtime it carries in its bundle or installed
+itself.** Every way the app chooses its runtime, and so its interpreter
+(`interpreter::find` reads it from that runtime's layout), now ends in one
+of three: the bundle (`Resources/native/hermes`, inside the signed app), the
+managed runtime in the app's data folder at the pin (`runtime.json`, written
+by the app's installer after it checked the source tarball's SHA-256), or a
+refusal. `fallback_without_an_installed_runtime` is the only way to the
+person's own Hermes and to the `PATH`, and the launch passes it
+`cfg!(debug_assertions)`: a release refuses there, before looking at
+anything, with `hermes_runtime_missing` and the already translated sentence
+of a damaged install ("Your assistant's tools cannot run because files they
+need are missing. Reinstall Sub Rosa, then open it again."); the install's
+own error, whose log path is English only, goes to the log. A debug build
+keeps both fallbacks for a developer's checkout. The managed runtime is
+launched only after its own install succeeded (`installed.is_ok()`), never
+from what a failed one left.
+
+- *Nothing legitimate needs the fallback in a release.* Every release ships
+  its bundle: macOS (`tauri.macos.conf.json`) and Windows NSIS
+  (`bundle-hermes-runtime-windows.ps1`, the `native/hermes` resource of
+  `tauri.conf.json`); there is no Linux desktop release, and a Linux build is
+  a developer's or the NUC's, in debug. The command line (`subrosa-code`),
+  the bench (`scripts/code-eval`, which drives it) and the windowless team
+  loop (`subrosa-code team run`) never call `resolve_hermes_command`: the
+  command line reads its operator's `JUNE_HERMES_COMMAND` or the managed
+  runtime of its data folder at the pin (`headless::runtime_command`), and
+  the app's team turns run on `runtime_choice` (bundle or managed at the pin).
+  `hermes-smoke.ts` probes those folders itself and never launches the app.
+- *The managed runtime is trusted on the app's own install, not on a
+  fingerprint.* The code holds the source tarball's SHA-256, checked before
+  extraction, and the pin in `runtime.json`; it holds no fingerprint of the
+  built environment (a `uv` venv, not reproducible byte for byte), and macOS
+  gives the data folder no more protection than `~/.local`. A release with
+  its bundle never reaches the managed runtime (the bundle comes first), so
+  the residual case is a release whose bundle was removed. A manifest of the
+  installed tree, written at install and kept where the session cannot
+  write, would close it; none exists today, and it is not invented here.
+- Guards (`hermes_bridge/release_runtime_tests.rs`): a release refuses
+  without asking for the person's own Hermes, whether or not the install
+  failed; the refusal is the translated sentence; a debug build keeps its
+  fallbacks; and a source guard holds the launch to one call of the
+  fallback with `cfg!(debug_assertions)`, the managed runtime to a
+  succeeded install, and every other file of the crate away from the
+  user-local Hermes and the `PATH` fallback. That no release profile turns
+  debug assertions back on stays the interpreter's guard.
+
+Rejected: keeping the user-local fallback in a release behind a check of its
+owner or permissions (the person owns it either way, which is the problem),
+and refusing the managed runtime in a release (Windows 1.0.3 shipped without
+its bundle, and the managed install is the first-launch way back for such a
+build; the release workflow now fails a Windows build without it).

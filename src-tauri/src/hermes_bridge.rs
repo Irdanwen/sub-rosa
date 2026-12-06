@@ -6116,39 +6116,74 @@ async fn resolve_hermes_command(
         });
     }
     let managed_command = managed_hermes_command(app)?;
-
-    if let Err(error) = install_managed_hermes_runtime(app, hermes_home).await {
-        if let Some(command) = user_local_hermes_command() {
-            eprintln!(
-                "failed to install June-managed Hermes runtime; using existing user-local Hermes fallback: {}",
-                error.message
-            );
-            return Ok(HermesCommandResolution {
-                command: command.to_string_lossy().into_owned(),
-                source: HermesCommandSource::UserLocalFallback,
-            });
-        }
-        return Err(error);
-    }
-
-    if managed_command.exists() {
+    let installed = install_managed_hermes_runtime(app, hermes_home).await;
+    if installed.is_ok() && managed_command.exists() {
         return Ok(HermesCommandResolution {
             command: managed_command.to_string_lossy().into_owned(),
             source: HermesCommandSource::ManagedRuntime,
         });
     }
+    fallback_without_an_installed_runtime(
+        installed.err(),
+        cfg!(debug_assertions),
+        user_local_hermes_command,
+    )
+}
 
-    if let Some(command) = user_local_hermes_command() {
+/// What the app runs when it has no bundled runtime and its managed install
+/// left none (ADR-0006, addendum 2026-12-06, "a runtime the app did not
+/// install"). `install_error` is the install's failure, if it failed.
+///
+/// A debug build keeps the developer's fallbacks: a Hermes of the person's
+/// own (`~/.hermes/hermes-agent/venv`, `~/.local/bin`, read by
+/// `user_local`), else the install's error, else a `hermes` of the `PATH`.
+/// A release runs only a runtime it carries in its bundle or installed
+/// itself, so it refuses here: those folders and the `PATH` are anyone's in
+/// the session to write, and what the app starts there would run under the
+/// permissions macOS granted the app. `user_local` is then never called.
+fn fallback_without_an_installed_runtime(
+    install_error: Option<AppError>,
+    debug: bool,
+    user_local: impl FnOnce() -> Option<PathBuf>,
+) -> Result<HermesCommandResolution, AppError> {
+    if !debug {
+        if let Some(error) = &install_error {
+            eprintln!(
+                "hermes: the managed runtime could not be installed, and a release runs no other: {}",
+                error.message
+            );
+        }
+        return Err(no_installed_runtime());
+    }
+    if let Some(command) = user_local() {
+        if let Some(error) = &install_error {
+            eprintln!(
+                "failed to install June-managed Hermes runtime; using existing user-local Hermes fallback: {}",
+                error.message
+            );
+        }
         return Ok(HermesCommandResolution {
             command: command.to_string_lossy().into_owned(),
             source: HermesCommandSource::UserLocalFallback,
         });
     }
-
+    if let Some(error) = install_error {
+        return Err(error);
+    }
     Ok(HermesCommandResolution {
         command: "hermes".to_string(),
         source: HermesCommandSource::PathFallback,
     })
+}
+
+/// What a person reads when a release has no runtime it installed or
+/// carries: the sentence of an install that lost a part, which reinstalling
+/// restores (the one `interpreter::missing` shows, already translated).
+fn no_installed_runtime() -> AppError {
+    AppError::new(
+        "hermes_runtime_missing",
+        "Your assistant's tools cannot run because files they need are missing. Reinstall Sub Rosa, then open it again.",
+    )
 }
 
 fn bundled_hermes_command(app: &AppHandle) -> Option<PathBuf> {
@@ -7898,6 +7933,8 @@ pub mod session_owner;
 
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod release_runtime_tests;
 #[cfg(all(test, target_os = "macos"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod toolchain_jail_tests;
