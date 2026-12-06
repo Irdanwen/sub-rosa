@@ -101,9 +101,8 @@ def main() -> None:
     for name, accent in ACCENTS.items():
         variant = art if accent is None else recolor(art, accent)
         icon = compose(variant, mask)
-        # Palette-quantize: ~9x smaller (the icons are embedded in the app
-        # binary) and indistinguishable at dock render sizes.
-        icon = icon.quantize(colors=256, method=Image.FASTOCTREE, dither=Image.FLOYDSTEINBERG)
+        # Kept in full colour: palette quantization (which made the icons ~9x
+        # smaller) cut the tile's vertical gradient into two visible bands.
         out = OUT / f"icon-{name}.png"
         icon.save(out, optimize=True)
         print(f"wrote {out} ({out.stat().st_size} bytes)")

@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it, vi } from "vitest";
-import { filedOutOfView, visibleArtifacts } from "../lib/studio/gallery-view";
+import {
+  filedOutOfView,
+  pickableArtifacts,
+  pickerViews,
+  visibleArtifacts,
+} from "../lib/studio/gallery-view";
 import type { StudioLibrary, StudioMark } from "../lib/studio/library";
 import type { StudioArtifact } from "../lib/studio/types";
 
@@ -132,5 +137,33 @@ describe("a project's media (ADR-0170)", () => {
     expect(visibleArtifacts(MEDIA, none, { view: "4k", projectId: "film" })).toEqual([big]);
     const tall = { ...small, width: 2160, height: 3840 };
     expect(visibleArtifacts([tall], none, { view: "4k", projectId: "film" })).toEqual([tall]);
+  });
+});
+
+describe("what a gallery picker offers", () => {
+  it("keeps a filed file in All, since the picker has no folders to find it in", () => {
+    expect(pickableArtifacts(ITEMS, filedTram, { view: "all" })).toEqual(ITEMS);
+    expect(pickableArtifacts(ITEMS, filedTram, { view: "video" })).toEqual([tram]);
+  });
+
+  it("narrows to a kind, to favourites, and to a search", () => {
+    expect(pickableArtifacts(ITEMS, filedTram, { view: "audio" })).toEqual([waltz]);
+    expect(pickableArtifacts(ITEMS, filedTram, { view: "favorites" })).toEqual([tram]);
+    expect(pickableArtifacts(ITEMS, filedTram, { view: "all", query: " LIGHT " })).toEqual([
+      lighthouse,
+    ]);
+  });
+
+  it("never offers a hidden file", () => {
+    const hidden = library([{ fileId: uuid(1), hidden: true, favorite: true }]);
+    expect(pickableArtifacts(ITEMS, hidden, { view: "all" })).toEqual([tram, waltz]);
+    expect(pickableArtifacts(ITEMS, hidden, { view: "favorites" })).toEqual([]);
+  });
+
+  it("offers a kind filter only when the slot takes more than one kind", () => {
+    expect(pickerViews(["image"])).toEqual(["all", "favorites"]);
+    expect(pickerViews(["speech", "music"])).toEqual(["all", "favorites"]);
+    expect(pickerViews(["image", "video"])).toEqual(["all", "image", "video", "favorites"]);
+    expect(pickerViews(["video", "music", "sfx"])).toEqual(["all", "video", "audio", "favorites"]);
   });
 });
