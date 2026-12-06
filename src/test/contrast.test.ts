@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 // Read through Vite like the other CSS contract tests, not node:fs.
 import primitives from "../../packages/design/primitives.css?raw";
+import tokens from "../styles/tokens.css?raw";
 import { BRAND_PRESETS } from "../lib/brand";
 
 /**
@@ -107,6 +108,13 @@ function mixOklch(a: string, percent: number, b: string): string {
   );
 }
 
+/** Reads a literal hex --studio-* token out of tokens.css (ADR-0170). */
+function studio(name: string): string {
+  const match = new RegExp(`--studio-${name}:\\s*(#[0-9a-f]{6});`, "i").exec(tokens);
+  if (!match) throw new Error(`tokens.css has no hex --studio-${name}`);
+  return match[1];
+}
+
 const CREAM = token("sr-cream");
 const CREAM_RAISED = token("sr-cream-raised");
 const INK = token("sr-ink");
@@ -204,5 +212,45 @@ describe("charter contrast", () => {
         expect(contrast(darkGround, darkInk)).toBeGreaterThanOrEqual(BODY);
       });
     }
+  });
+
+  /**
+   * The Studio's room (ADR-0170) is dark whatever the theme, so it has its
+   * own ground and its own pairs: every text tone on each of the three
+   * surfaces, the gold as a colour and as a fill, and the edge of a field,
+   * which is not text but has to be found (WCAG 1.4.11, 3:1).
+   */
+  describe("the Studio's room", () => {
+    const surfaces = ["bg", "surface", "raised"];
+    for (const ground of surfaces) {
+      for (const tone of ["text", "text-muted", "text-faint", "accent"]) {
+        it(`--studio-${tone} clears ${BODY}:1 on --studio-${ground}`, () => {
+          expect(contrast(studio(tone), studio(ground))).toBeGreaterThanOrEqual(BODY);
+        });
+      }
+    }
+
+    it("the label of a gold action is readable on the gold", () => {
+      expect(contrast(studio("on-accent"), studio("accent"))).toBeGreaterThanOrEqual(BODY);
+    });
+
+    it("the edge of a field can be found on the surfaces a field sits on", () => {
+      for (const ground of ["bg", "surface", "raised"]) {
+        expect(contrast(studio("line-strong"), studio(ground))).toBeGreaterThanOrEqual(3);
+      }
+    });
+
+    it("the gold is the charter's display gold, not a new one", () => {
+      expect(studio("accent").toLowerCase()).toBe(token("sr-gold-display").toLowerCase());
+    });
+
+    it("no other accent preset would carry text on the room", () => {
+      // Why the room does not follow the Appearance accent: the measure that
+      // made the decision, kept where a change of mind has to read it.
+      const failing = BRAND_PRESETS.filter(
+        (preset) => contrast(preset.value, studio("surface")) < BODY,
+      );
+      expect(failing.length).toBeGreaterThanOrEqual(BRAND_PRESETS.length - 1);
+    });
   });
 });

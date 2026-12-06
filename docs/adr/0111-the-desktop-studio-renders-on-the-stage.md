@@ -104,3 +104,10 @@ so a Studio last left there reopens there. The Bible and the montage stay in
 Films. The gallery's "Open the workflow that made it" and the shell's "New
 app" (sidebar menu, ⌘K) open the Apps tab. The tab is called Apps on both
 shells: on the phone (ADR-0119 §5) it already was.
+
+## Addendum 2026-12-04: decision 1 is superseded by ADR-0170
+
+The six tabs of decision 1 and of the addendum of 2026-10-19 give way to four
+places (Home, Projects, Apps, Gallery) in a room that is dark whatever the
+theme ([ADR-0170](0170-the-studio-is-a-dark-room-organised-in-projects.md)).
+Every saved tab still resolves to its place. Decisions 2 to 4 stand.

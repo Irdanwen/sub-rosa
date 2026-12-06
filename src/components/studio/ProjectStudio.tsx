@@ -55,6 +55,7 @@ import {
   getProject,
   deleteProject,
   importLegacyFilms,
+  LAST_PROJECT_KEY,
   listProjects,
   listArtifactMetadata,
   montageArtifacts,
@@ -100,7 +101,7 @@ import { STUDIO_FILM_NOTE_KEY } from "./studio-keys";
 import "./project-studio.css";
 
 type Section = "script" | "shots" | "bible" | "music" | "media" | "montage";
-const LAST_PROJECT = "os-june:studio-project";
+const LAST_PROJECT = LAST_PROJECT_KEY;
 type ReadyQuote = {
   projectId: string;
   version: number;

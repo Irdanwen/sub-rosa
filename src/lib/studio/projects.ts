@@ -12,6 +12,10 @@ import { createEditorDocument, type EditorDocument } from "./editor/document";
 import type { ProjectScore } from "./score";
 import type { FilmDirection } from "./direction/types";
 
+/** The Studio project last opened or last made into, so the projects list
+ * and the home's request box (ADR-0170) open on the same one. */
+export const LAST_PROJECT_KEY = "os-june:studio-project";
+
 export interface ProjectShot extends Shot {
   id: string;
   title: string;

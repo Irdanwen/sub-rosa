@@ -1050,12 +1050,45 @@ render is finished. Local, best-effort, and absent by default: with no
 estimate the darkroom sweeps rather than fills.
 _Avoid_: ETA, progress (the backend reports none), percentage complete.
 
+**Studio room**:
+The desktop Studio as a whole: dark whatever the app's theme, on its own
+surfaces, lines, text tones and the charter's gold, fixed (`--studio-*`
+tokens, the `studio-scope` class, ADR-0170). What it opens (a dialog, a menu,
+a tooltip) is dark too: it lands in the room's `PortalHost`.
+_Avoid_: dark mode (the room does not follow the theme), stage (that is the
+surface a result is shown on, inside the room), theme.
+
+**Studio place**:
+One of the four places of the Studio's bar: **Home**, **Projects**, **Apps**,
+**Gallery** (ADR-0170). The desks are reached from the Home; the films, the
+Bible and the montage are Projects. A saved place is a `StudioPlace`, and
+every value the Studio ever saved resolves to one.
+_Avoid_: tab (the six tabs of ADR-0111 are gone), section (that is a part of
+a project), page.
+
+**Studio project**:
+The container of one creation: its media, its timeline and, when it has
+them, its script, shots, bible and music. It is the film project document
+(ADR-0059) with no new schema; a project without a script is a project of
+creation (ADR-0170). Shown as "Projects" only inside the Studio, under its
+breadcrumb, while the chat's projects keep that name in the sidebar; outside
+the Studio it is called a "Studio project".
+_Avoid_: "project" alone outside the Studio (that is a chat project,
+ADR-0085), film for a project without a script, workspace.
+
+**Media library**:
+The files of one Studio project, at the centre of its Creation space; shown
+as "Médiathèque" in French. A file is in a project's media library when its
+metadata names the project (`project_ids`).
+_Avoid_: library (that is the chat **Library**), gallery (that is every
+file), media pool.
+
 **Stage**:
 The dark surface a Studio result is shown on, in both themes: the picture
 gets every pixel, and the controls float over it on frosted glass. Born in
-the retouch tab, it is now the room every Studio surface renders into, and
-the shared module that holds its glass, its veil and its reveal
-(`src/components/studio/stage/`). The **frame** is the result's own shape in
+the retouch tab, it is now what every desk and the viewer render a result
+on, inside the **Studio room**, and the shared module that holds its glass,
+its veil and its reveal (`src/components/studio/stage/`). The **frame** is the result's own shape in
 the result's own place on it.
 _Avoid_: canvas (that is the workflow editor), viewer, dark mode (the stage
 is dark whatever the theme), hero.
@@ -1079,7 +1112,8 @@ _Avoid_: composer (the chat's word), toolbar, form, bottom bar.
 **Desk**:
 How a desktop Studio generation surface is laid out (ADR-0111): the scene in
 the middle, the dock centred under it, the **inspector** at the right and the
-**filmstrip** below. Image, Video and Audio are desks; Projects is a page.
+**filmstrip** below. Image, Video and Audio are desks, reached from the
+Studio's Home; Projects is a page.
 _Avoid_: form, generation layout, two-column view.
 
 **Inspector**:
@@ -1106,7 +1140,8 @@ surfaces: anything produced can be pulled into any image input, and anything
 worth keeping is written into it rather than held in a form's state. See
 [ADR-0020](docs/adr/0020-the-gallery-is-the-studio-exchange-format.md).
 _Avoid_: library (that is the chat **Library**, which reads the gallery),
-assets, media pool, uploads (nothing is uploaded); "the gallery" is the word
+media library (that is one project's files), assets, media pool, uploads
+(nothing is uploaded); "the gallery" is the word
 in the code, the desktop UI, and the mobile sheet alike.
 
 **Chat picture**:

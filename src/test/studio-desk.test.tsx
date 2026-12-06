@@ -12,7 +12,7 @@ import { useRef, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ImageStudio } from "../components/studio/ImageStudio";
 import { StudioStatus, studioRunningCount } from "../components/studio/desk/StudioStatus";
-import { studioPlaceFor } from "../components/studio/StudioView";
+import { locationOf, savedNameOf, studioPlaceFor } from "../components/studio/studio-place";
 import { DockSelectChip } from "../components/studio/stage/DockChip";
 import { ModelPickerChip } from "../components/studio/stage/ModelPicker";
 import { Popover } from "../components/ui/Popover";
@@ -321,18 +321,52 @@ describe("the Studio header", () => {
 });
 
 describe("where a saved tab opens now", () => {
-  it("sends every tab of the old set to its new home", () => {
-    expect(studioPlaceFor("start")).toEqual({ tab: "image" });
-    expect(studioPlaceFor("retouch")).toEqual({ tab: "image", tool: "retouch" });
-    expect(studioPlaceFor("compose")).toEqual({ tab: "image", tool: "compose" });
-    expect(studioPlaceFor("music")).toEqual({ tab: "audio" });
-    expect(studioPlaceFor("film")).toEqual({ tab: "projects", section: "films" });
-    expect(studioPlaceFor("bible")).toEqual({ tab: "projects", section: "bible" });
-    expect(studioPlaceFor("assemble")).toEqual({ tab: "projects", section: "assemble" });
-    // Their own tab since the addendum of 2026-10-19 to ADR-0111.
-    expect(studioPlaceFor("workflows")).toEqual({ tab: "workflows" });
-    expect(studioPlaceFor(null)).toEqual({ tab: "image" });
-    expect(studioPlaceFor("gallery")).toEqual({ tab: "gallery" });
+  it("sends every value the Studio has ever saved where it went before (ADR-0111, ADR-0170)", () => {
+    // The tabs before ADR-0111.
+    expect(studioPlaceFor("start")).toEqual({ place: "desk", desk: "image" });
+    expect(studioPlaceFor("retouch")).toEqual({ place: "desk", desk: "image", tool: "retouch" });
+    expect(studioPlaceFor("compose")).toEqual({ place: "desk", desk: "image", tool: "compose" });
+    expect(studioPlaceFor("music")).toEqual({ place: "desk", desk: "audio" });
+    expect(studioPlaceFor("film")).toEqual({ place: "projects", section: "films" });
+    expect(studioPlaceFor("films")).toEqual({ place: "projects", section: "films" });
+    expect(studioPlaceFor("bible")).toEqual({ place: "projects", section: "bible" });
+    expect(studioPlaceFor("assemble")).toEqual({ place: "projects", section: "assemble" });
+    // The six tabs of ADR-0111 and its addendum.
+    expect(studioPlaceFor("image")).toEqual({ place: "desk", desk: "image" });
+    expect(studioPlaceFor("video")).toEqual({ place: "desk", desk: "video" });
+    expect(studioPlaceFor("audio")).toEqual({ place: "desk", desk: "audio" });
+    expect(studioPlaceFor("workflows")).toEqual({ place: "apps" });
+    expect(studioPlaceFor("projects")).toEqual({ place: "projects", section: "films" });
+    expect(studioPlaceFor("gallery")).toEqual({ place: "gallery" });
+    // Only a Studio never opened, or a value nobody wrote, lands on the home.
+    expect(studioPlaceFor(null)).toEqual({ place: "home" });
+    expect(studioPlaceFor("home")).toEqual({ place: "home" });
+    expect(studioPlaceFor("nonsense")).toEqual({ place: "home" });
+  });
+
+  it("remembers a place under a name that reads back to the same place", () => {
+    for (const saved of [
+      "home",
+      "image",
+      "video",
+      "audio",
+      "retouch",
+      "compose",
+      "workflows",
+      "projects",
+      "bible",
+      "assemble",
+      "gallery",
+    ]) {
+      const place = studioPlaceFor(saved);
+      expect(savedNameOf(place), saved).toBe(saved);
+      expect(studioPlaceFor(savedNameOf(place))).toEqual(place);
+    }
+  });
+
+  it("puts a desk under the home in the bar", () => {
+    expect(locationOf({ place: "desk", desk: "video" })).toBe("home");
+    expect(locationOf({ place: "apps" })).toBe("apps");
   });
 });
 

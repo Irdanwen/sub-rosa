@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StudioView } from "../components/studio/StudioView";
 
@@ -47,25 +47,112 @@ vi.mock("../components/studio/WorkflowStudio", () => ({
 beforeEach(() => window.localStorage.clear());
 
 describe("the studio's tabs", () => {
-  it("opens on the image desk, with six tabs (ADR-0111 and its addendum), Films not Projects", async () => {
+  it("opens on the home, with four places (ADR-0170), and reaches every desk from it", async () => {
     render(<StudioView />);
-    expect(screen.getByText("image tab")).toBeInTheDocument();
-    const tabs = screen.getByRole("group", { name: "Studio section" });
-    expect([...tabs.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-      "Image",
-      "Video",
-      "Audio",
+    expect(screen.getByRole("heading", { name: "What are we making?" })).toBeInTheDocument();
+    const places = screen.getByRole("group", { name: "Studio places" });
+    expect([...places.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "Home",
+      "Projects",
       "Apps",
-      "Films",
       "Gallery",
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "Films" }));
+    expect(window.localStorage.getItem("os-june:studio-tab")).toBe("home");
+
+    fireEvent.click(screen.getByRole("button", { name: "Video" }));
+    expect(screen.getByText("video tab")).toBeInTheDocument();
+    // The desks are one click from each other, under the home.
+    const desks = screen.getByRole("group", { name: "Kind of media" });
+    fireEvent.click(within(desks).getByRole("button", { name: "Audio" }));
+    expect(screen.getByText("audio tab")).toBeInTheDocument();
+    expect(window.localStorage.getItem("os-june:studio-tab")).toBe("audio");
+    fireEvent.click(within(places).getByRole("button", { name: "Home" }));
+    expect(screen.getByRole("heading", { name: "What are we making?" })).toBeInTheDocument();
+
+    fireEvent.click(within(places).getByRole("button", { name: "Projects" }));
     expect(screen.getByText("project workspace")).toBeInTheDocument();
-    // The workflows left Films for their own tab: nothing of them stays there.
-    expect(screen.queryByRole("button", { name: "Workflows" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Apps" }));
+    fireEvent.click(within(places).getByRole("button", { name: "Apps" }));
     expect(await screen.findByText("workflows tab")).toBeInTheDocument();
     expect(window.localStorage.getItem("os-june:studio-tab")).toBe("workflows");
+  });
+
+  it("says where you are in a breadcrumb that leads back", () => {
+    window.localStorage.setItem("os-june:studio-tab", "image");
+    render(<StudioView />);
+    const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
+    // One way home from a desk, not two: the root crumb is it.
+    expect(within(crumbs).queryByRole("button", { name: "Home" })).toBeNull();
+    expect(within(crumbs).getByRole("button", { name: "Studio" })).not.toHaveAttribute(
+      "aria-current",
+    );
+    fireEvent.click(within(crumbs).getByRole("button", { name: "Studio" }));
+    expect(within(crumbs).getByRole("button", { name: "Studio" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    const places = screen.getByRole("group", { name: "Studio places" });
+    fireEvent.click(within(places).getByRole("button", { name: "Gallery" }));
+    expect(within(crumbs).getByText("Gallery")).toHaveAttribute("aria-current", "page");
+  });
+
+  it("puts the focus a tile took away on the mark of where the person now is", () => {
+    render(<StudioView />);
+    const tile = screen.getByRole("button", { name: "Video" });
+    tile.focus();
+    fireEvent.click(tile);
+    const desks = screen.getByRole("group", { name: "Kind of media" });
+    expect(document.activeElement).toBe(within(desks).getByRole("button", { name: "Video" }));
+    // Focus the person put on a control still standing is left there.
+    const audio = within(desks).getByRole("button", { name: "Audio" });
+    audio.focus();
+    fireEvent.click(audio);
+    expect(document.activeElement).toBe(audio);
+  });
+
+  it("names a tile by its label and says what it does once", () => {
+    render(<StudioView />);
+    const tile = screen.getByRole("button", { name: "Image" });
+    expect(tile).toHaveAccessibleDescription(
+      "Draw from a prompt, then retouch it, upscale it or use it in a composition.",
+    );
+  });
+
+  it("keeps the image tool across a trip to another desk, and a tile starts it afresh", async () => {
+    window.localStorage.setItem("os-june:studio-tab", "retouch");
+    render(<StudioView />);
+    expect(await screen.findByText("retouch tab")).toBeInTheDocument();
+    const desks = screen.getByRole("group", { name: "Kind of media" });
+    fireEvent.click(within(desks).getByRole("button", { name: "Video" }));
+    fireEvent.click(within(desks).getByRole("button", { name: "Image" }));
+    expect(await screen.findByText("retouch tab")).toBeInTheDocument();
+    fireEvent.click(
+      within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", {
+        name: "Studio",
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Image" }));
+    expect(await screen.findByText("image tab")).toBeInTheDocument();
+  });
+
+  it("reaches the tools and the films from the home in one click", async () => {
+    render(<StudioView />);
+    const shortcuts = screen.getByRole("navigation", { name: "Go straight to" });
+    fireEvent.click(within(shortcuts).getByRole("button", { name: "Retouch" }));
+    expect(await screen.findByText("retouch tab")).toBeInTheDocument();
+    const places = screen.getByRole("group", { name: "Studio places" });
+    fireEvent.click(within(places).getByRole("button", { name: "Home" }));
+    fireEvent.click(screen.getByRole("button", { name: "Assemble" }));
+    expect(screen.getByText("assemble tab")).toBeInTheDocument();
+  });
+
+  it("is a dark room, and so is what it opens", () => {
+    render(<StudioView />);
+    expect(document.querySelector(".studio-view")).toHaveClass("studio-scope");
+    // Dialogs, popovers and tooltips land in a host that carries the same
+    // scope, at the end of the body like any portal.
+    const host = document.querySelector('[data-portal-host="true"]');
+    expect(host).toHaveClass("studio-scope");
+    expect(host?.parentElement).toBe(document.body);
   });
 
   it("finds the old Assemble tab inside Films, and a saved Workflows section on the Apps tab", async () => {

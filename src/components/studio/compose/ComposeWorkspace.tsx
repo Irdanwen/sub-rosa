@@ -45,9 +45,12 @@ export function ComposeWorkspace({
   onChangeSource,
   onOpenResult,
   hiddenIds,
+  initialPackId,
 }: {
   catalog: MediaCatalog;
   source: StudioArtifact;
+  /** The recipe to open on, when one was chosen before the image. */
+  initialPackId?: string;
   layout: "desktop" | "phone";
   onChangeSource: () => void;
   /** Open one result among the others, in the shell's own viewer. */
@@ -65,7 +68,11 @@ export function ComposeWorkspace({
   const unitCost = model ? estimateCostCredits(model) : undefined;
 
   const packs = useMemo(composePacks, []);
-  const [packId, setPackId] = useState(packs[0]?.id ?? "custom");
+  const [packId, setPackId] = useState(() =>
+    initialPackId === "custom" || packs.some((entry) => entry.id === initialPackId)
+      ? (initialPackId as string)
+      : (packs[0]?.id ?? "custom"),
+  );
   const [customText, setCustomText] = useState("");
   const pack: ComposePack =
     packId === "custom"

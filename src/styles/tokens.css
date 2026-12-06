@@ -372,6 +372,24 @@
   --screen-foreground: oklch(96% 0.004 84.59);
   --screen-muted: oklch(76% 0.008 84.59);
 
+  /* The Studio's room (ADR-0170): dark whatever the theme, in the screen's
+   * hue. Three surfaces, two lines, three text tones and the charter's gold,
+   * every text pair AA on every surface (src/test/contrast.test.ts). Literal
+   * hex on purpose: the contrast gate reads these values, and a colour the
+   * gate cannot read is a colour it does not guard. */
+  --studio-bg: #0a0907; /* oklch(14% 0.004 84.59), the room */
+  --studio-surface: #141310; /* oklch(18.5% 0.005 84.59), panels and cards */
+  --studio-raised: #1f1e1b; /* oklch(23.5% 0.006 84.59), fields and menus */
+  --studio-line: #2d2b28; /* separators only: 1.3:1, never an edge to find */
+  --studio-line-strong: #72706b; /* the edge of a field: 3:1 and up */
+  --studio-text: #f3f2ef;
+  --studio-text-muted: #b3b1ab;
+  --studio-text-faint: #94928d;
+  /* The charter's display gold, fixed: the six other accents fall between
+   * 3.0 and 4.1:1 on the room, under AA. */
+  --studio-accent: #c9973f;
+  --studio-on-accent: #110f0a;
+
   /* Motion -----------------------------------------------------------
    * The names are the app's; the curves are the charter's. --ease-spring was
    * already exactly the iOS drawer curve, so only the first two moved: both
@@ -446,12 +464,18 @@
  * here, instead of restating a palette in mobile.css, so the two can never
  * drift.
  *
+ * The third does the same for the Studio (ADR-0170): the room is dark in
+ * either theme, and so is anything it portals (`PortalHost`).
+ *
  * One catch, and src/test/chat-ambient-theme.test.ts is the guard for it:
  * tokens DERIVED from these (--brand-tint and friends) are declared once on
- * :root and computed there, so they do not re-derive in a subtree. Those four
- * are redeclared alongside the ambient rules in mobile.css. */
+ * :root and computed there, so they do not re-derive in a subtree. Those are
+ * redeclared alongside the ambient rules in mobile.css, and in the Studio's
+ * block below. */
 [data-theme="dark"],
-.mobile-chat[data-ambient="true"] {
+.mobile-chat[data-ambient="true"],
+.studio-scope,
+.main-panel-body[data-active-view="studio"] {
   color-scheme: dark;
 
   /* Same hue, far less of it: a light wash over near-black reads as a block of
@@ -542,4 +566,46 @@
   --shadow-md: 0 4px 12px oklch(0% 0 none / 32%), 0 1px 2px oklch(0% 0 none / 24%);
   --shadow-lg: 0 18px 40px oklch(0% 0 none / 40%), 0 2px 6px oklch(0% 0 none / 28%);
   --shadow-inset: 0 0 0 1px oklch(100% 0 none / 5%);
+}
+
+/* The Studio's room (ADR-0170). The dark palette above grounds it; this places
+ * the room's own surfaces and the fixed gold on top. Listed after the dark
+ * rule on purpose: same specificity, so the later rule wins.
+ *
+ * Every token set here is either a decision about this room (the first group,
+ * named in src/test/chat-ambient-theme.test.ts) or a :root recipe run again
+ * against it (the second group: a custom property computes where it is
+ * declared, so without these the room would keep the light theme's tints).
+ * The panel body that holds the Studio is listed too: what the shell shows
+ * there in the Studio's stead (a recovery screen, a failure banner) stands
+ * on the room's ground and has to read on it. */
+.studio-scope,
+.main-panel-body[data-active-view="studio"] {
+  --brand: var(--studio-accent);
+  --background: var(--studio-bg);
+  --card: var(--studio-surface);
+  --popover: var(--studio-raised);
+  --secondary: var(--studio-raised);
+  --muted: var(--studio-raised);
+  --accent: var(--studio-raised);
+  --foreground: var(--studio-text);
+  --card-foreground: var(--studio-text);
+  --popover-foreground: var(--studio-text);
+  --secondary-foreground: var(--studio-text);
+  --accent-foreground: var(--studio-text);
+  --muted-foreground: var(--studio-text-muted);
+  --primary: var(--studio-accent);
+  --primary-foreground: var(--studio-on-accent);
+  --input: var(--studio-line-strong);
+
+  /* Re-derived: the :root recipes, against the room. */
+  --brand-tint: color-mix(in oklch, var(--brand) 12%, var(--card));
+  --brand-tint-strong: color-mix(in oklch, var(--brand) 20%, var(--card));
+  --ring-focus: color-mix(in oklch, var(--foreground) 30%, transparent);
+  --surface-subtle: color-mix(in oklch, var(--muted) 65%, transparent);
+  --hero-wash: color-mix(in oklch, var(--brand) 11%, transparent);
+
+  /* `color` came down from body, resolved against the light theme before this
+   * subtree changed the token: restating it restarts inheritance here. */
+  color: var(--foreground);
 }

@@ -31,11 +31,14 @@ export function imageFilesOf(list: FileList | null | undefined): File[] {
 export function RetouchPicker({
   onOpen,
   purpose = "retouch",
+  recipeName,
 }: {
   onOpen: (artifact: StudioArtifact) => void;
   /** What the picked image is for. The composer has no sessions to pick up
    * and its own words. */
   purpose?: "retouch" | "compose";
+  /** The composer's recipe already chosen (from the Studio home), if any. */
+  recipeName?: string;
 }) {
   const showSessions = purpose === "retouch";
   const [images, setImages] = useState<StudioArtifact[] | undefined>(undefined);
@@ -101,9 +104,13 @@ export function RetouchPicker({
           <>
             <h2>{t("Compose from an image")}</h2>
             <p>
-              {t(
-                "Pick an image, then a pack: new angles, scenes or formats of the same subject, filed together in the gallery.",
-              )}
+              {recipeName
+                ? t("Pick the image to start from. The {recipe} recipe is ready for it.", {
+                    recipe: recipeName,
+                  })
+                : t(
+                    "Pick an image, then a pack: new angles, scenes or formats of the same subject, filed together in the gallery.",
+                  )}
             </p>
           </>
         ) : (

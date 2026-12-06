@@ -324,3 +324,11 @@ export const OPEN_COMPOSE_EVENT = "subrosa:open-compose";
 export function requestCompose(artifactId: string): void {
   window.dispatchEvent(new CustomEvent(OPEN_COMPOSE_EVENT, { detail: artifactId }));
 }
+
+/** Ask the Studio to open the composer on one recipe (a pack), before any
+ * image is chosen: the home's mosaic offers the recipes. Detail: the pack id. */
+export const OPEN_COMPOSE_RECIPE_EVENT = "subrosa:open-compose-recipe";
+
+export function requestComposeRecipe(packId: string): void {
+  window.dispatchEvent(new CustomEvent(OPEN_COMPOSE_RECIPE_EVENT, { detail: packId }));
+}
