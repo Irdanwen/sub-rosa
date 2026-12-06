@@ -463,7 +463,11 @@ fn a_path_git_cannot_take_refuses_builders_in_parallel_at_the_launch() {
     let verbatim = r"\\?\C:\project";
     let refused = trees::path_refusal(2, verbatim, true).unwrap();
     assert_eq!(refused.code, "code_team_windows_path");
-    assert!(refused.message.contains("Windows"), "{}", refused.message);
+    assert!(
+        refused.message.contains("git does not take"),
+        "{}",
+        refused.message
+    );
     let share = trees::path_refusal(2, r"\\srv\share\project", true).unwrap();
     assert_eq!(share.code, "code_team_windows_share");
     assert!(share.message.contains("network share"), "{}", share.message);
