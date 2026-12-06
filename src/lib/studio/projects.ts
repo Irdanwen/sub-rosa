@@ -138,8 +138,14 @@ export interface ArtifactMetadata {
 export const listProjects = () => invoke<ProjectSummary[]>("studio_project_list");
 export const getProject = (id: string) =>
   invoke<StudioProject | null>("studio_project_get", { id });
-export const deleteProject = (id: string, expectedRevision: number) =>
-  invoke<void>("studio_project_delete", { request: { id, expectedRevision } });
+export const deleteProject = (
+  id: string,
+  expectedRevision: number,
+  options: { onlyIfEmpty?: boolean } = {},
+) =>
+  invoke<void>("studio_project_delete", {
+    request: { id, expectedRevision, ...(options.onlyIfEmpty ? { onlyIfEmpty: true } : {}) },
+  });
 export const listArtifactMetadata = () => invoke<ArtifactMetadata[]>("studio_artifact_list");
 export const saveArtifactMetadata = (
   request: Pick<ArtifactMetadata, "id"> & Partial<Omit<ArtifactMetadata, "id">>,

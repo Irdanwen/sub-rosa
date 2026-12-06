@@ -116,6 +116,9 @@ pub struct StartMediaJobRequest {
     /// "workflow" for a run's renders (the Studio surfaces skip those).
     #[serde(default)]
     pub source: Option<String>,
+    /// The Studio project the render belongs to, filed when it lands.
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 /// Hand a freshly queued generation over to Rust. Returns as soon as the row
@@ -160,6 +163,23 @@ pub async fn media_job_start(
             &serde_json::json!(request.url_fields).to_string(),
         )
         .await?;
+    // The upstream job is already paid for: a project id that cannot be one,
+    // or that cannot be written, only loses the filing, never the render nor
+    // its runner.
+    if let Some(project) = request
+        .project_id
+        .as_deref()
+        .filter(|id| valid_project_id(id))
+    {
+        if let Err(error) = sqlx::query::query("UPDATE media_jobs SET project_id = ? WHERE id = ?")
+            .bind(project)
+            .bind(&job.id)
+            .execute(&repos.pool)
+            .await
+        {
+            eprintln!("media job {}: could not name its project: {error}", job.id);
+        }
+    }
     let stored = repos
         .get_media_job(&job.id)
         .await?
@@ -198,6 +218,20 @@ pub struct QueueMediaJobRequest {
     /// A zone retouch: where to merge the result back before it is saved.
     #[serde(default)]
     pub composite: Option<super::zone::CompositeSpec>,
+    /// The Studio project the render belongs to, filed when it lands
+    /// (ADR-0170), whether or not the webview is awake by then.
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+/// What a project id may be: the bounds `studio_project` enforces on its own
+/// ids. Anything else is dropped rather than refused, and the render lands
+/// in the gallery alone.
+fn valid_project_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id.trim() == id
+        && !id.chars().any(|c| c.is_control() || c == '/' || c == '\\')
 }
 
 /// Bound on the context a job carries back: lineage, not payloads.
@@ -264,8 +298,8 @@ pub async fn media_job_queue(
         "INSERT OR IGNORE INTO media_jobs
       (id, kind, model, prompt, extension, retrieve_path, retrieve_body, url_fields,
        status, error, parent_artifact_id, parent_handoff_seconds, cost_credits, source,
-       client_context, composite, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, '{}', ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+       client_context, composite, project_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, '{}', ?, 'failed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&request.job_id)
     .bind(&request.kind)
@@ -281,6 +315,12 @@ pub async fn media_job_queue(
     .bind(&request.source)
     .bind(&client_context)
     .bind(&composite)
+    .bind(
+        request
+            .project_id
+            .as_deref()
+            .filter(|id| valid_project_id(id)),
+    )
     .bind(&now)
     .bind(&now)
     .execute(&repos.pool)
@@ -351,6 +391,20 @@ pub struct MediaJobView {
     pub job: MediaJobDto,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_context: Option<serde_json::Value>,
+}
+
+/// The Studio project a row was queued for, if any. An older row, from before
+/// migration 111 or queued outside a project, has none.
+pub async fn project_of(
+    pool: &sqlx_sqlite::SqlitePool,
+    id: &str,
+) -> Result<Option<String>, sqlx::error::Error> {
+    use sqlx::row::Row;
+    let row = sqlx::query::query("SELECT project_id FROM media_jobs WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.and_then(|row| row.get::<Option<String>, _>("project_id")))
 }
 
 /// A row's client context, as stored: JSON text, or nothing.
@@ -633,10 +687,17 @@ async fn deliver(app: &AppHandle, job: &MediaJobDto, payload: Payload) -> bool {
                         updated.source.as_deref(),
                         context.as_ref(),
                     );
+                    // A render queued for a project joins it now, in the same
+                    // write, even if the webview never comes back (ADR-0170).
+                    let project = project_of(&repos.pool, &job.id).await.ok().flatten();
                     if let Some(id) = updated.artifact_file_name.as_deref() {
-                        if let Err(error) =
-                            crate::studio_project::record_landed_artifact(app, id, &generation)
-                                .await
+                        if let Err(error) = crate::studio_project::record_landed_in_project(
+                            app,
+                            id,
+                            &generation,
+                            project.as_deref(),
+                        )
+                        .await
                         {
                             eprintln!("media job {}: could not file its prompt: {error}", job.id);
                         }
@@ -1016,6 +1077,52 @@ fn definite_queue_rejection(status: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_row_names_its_project_and_an_older_row_names_none() {
+        let pool = sqlx_sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("memory db");
+        crate::db::migrations::run_migrations(&pool)
+            .await
+            .expect("migrations");
+        // Written the way a build before migration 111 wrote it: no project.
+        sqlx::query::query(
+            "INSERT INTO media_jobs (id, kind, model, prompt, extension, retrieve_path, retrieve_body, url_fields, created_at, updated_at) VALUES ('old', 'video', 'm', 'p', 'mp4', '/video/retrieve', '{}', '[]', 't', 't')",
+        )
+        .execute(&pool)
+        .await
+        .expect("old row");
+        sqlx::query::query(
+            "INSERT INTO media_jobs (id, kind, model, prompt, extension, retrieve_path, retrieve_body, url_fields, project_id, created_at, updated_at) VALUES ('new', 'video', 'm', 'p', 'mp4', '/video/retrieve', '{}', '[]', 'film-one', 't', 't')",
+        )
+        .execute(&pool)
+        .await
+        .expect("new row");
+        assert_eq!(project_of(&pool, "old").await.expect("read"), None);
+        assert_eq!(
+            project_of(&pool, "new").await.expect("read"),
+            Some("film-one".to_owned())
+        );
+        assert_eq!(project_of(&pool, "missing").await.expect("read"), None);
+    }
+
+    #[test]
+    fn only_a_project_id_studio_could_have_is_kept() {
+        assert!(valid_project_id("4f1c2b7e-0d5a-4c11-9a43-7e2f8a9b0c1d"));
+        for bad in [
+            "",
+            " padded",
+            "../etc",
+            "a\\b",
+            "line\nbreak",
+            &"x".repeat(257),
+        ] {
+            assert!(!valid_project_id(bad), "{bad:?}");
+        }
+    }
 
     fn finished(source: Option<&str>, prompt: &str) -> MediaJobDto {
         MediaJobDto {

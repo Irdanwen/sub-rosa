@@ -1,21 +1,30 @@
 // The Studio home's request box (ADR-0170): a first picture in two gestures,
 // write and Generate, filed into "Untitled project" made only once there is
-// a picture to put in it; the quality the model accepts and nothing else; a
+// a picture to put in it, or a queued render to name it to; the quality the model accepts and nothing else; a
 // paperclip that turns the request into an edit of the attached image.
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StudioHome } from "../components/studio/home/StudioHome";
+import { useRendersInFlight } from "../lib/studio/media-jobs-live";
 import { LAST_PROJECT_KEY } from "../lib/studio/projects";
 import type { MediaCatalog } from "../lib/studio/types";
 
 const IMAGE_MODEL_KEY = "subrosa:studio:image-model";
 
+/** Records every count the header would read. */
+function InFlightProbe({ seen }: { seen: number[] }) {
+  seen.push(useRendersInFlight());
+  return null;
+}
+
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   generateImages: vi.fn(),
   editImage: vi.fn(),
+  queued: [] as Array<{ projectId: string; body: Record<string, unknown> }>,
+  metadata: [] as Array<{ id: string; title: string; projectIds: string[] }>,
   saveArtifactFromBase64: vi.fn(),
   projects: [] as Array<{
     id: string;
@@ -30,7 +39,15 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: mocks.invoke,
   convertFileSrc: (path: string) => path,
 }));
-vi.mock("../lib/studio/generate-image", () => ({ generateImages: mocks.generateImages }));
+vi.mock("../lib/studio/generate-image", () => ({
+  generateImages: mocks.generateImages,
+  // The queue path as the home hands it over: it asks for the project only
+  // when a picture is actually queued.
+  queueIntoProject: (project: () => Promise<string>) => async (body: Record<string, unknown>) => {
+    mocks.queued.push({ projectId: await project(), body });
+    return "UE5H";
+  },
+}));
 vi.mock("../lib/studio/edit-image", () => ({ editImage: mocks.editImage }));
 vi.mock("../lib/studio/downscale", () => ({
   prepareEditReference: async (dataUrl: string) => dataUrl,
@@ -81,6 +98,8 @@ const commands = (name: string) =>
 beforeEach(() => {
   window.localStorage.clear();
   mocks.projects = [];
+  mocks.queued = [];
+  mocks.metadata = [];
   mocks.invoke.mockReset().mockImplementation(async (command: string, args?: unknown) => {
     if (command === "studio_project_list") return mocks.projects;
     if (command === "studio_project_save") {
@@ -96,6 +115,7 @@ beforeEach(() => {
       mocks.projects = [...mocks.projects, saved];
       return saved;
     }
+    if (command === "studio_artifact_list") return mocks.metadata;
     if (command === "studio_artifact_organize") {
       const request = (args as { request: { id: string; projectIds: string[] } }).request;
       return { id: request.id, title: "", projectIds: request.projectIds };
@@ -134,6 +154,8 @@ describe("the home's request box", () => {
     expect(mocks.generateImages).toHaveBeenCalledWith(
       "gpt-image-2-5-flare",
       expect.objectContaining({ prompt: "A lighthouse", variants: 1, resolution: "1K" }),
+      undefined,
+      expect.any(Function),
     );
     const saves = commands("studio_project_save") as Array<{
       request: { id: string; name: string; expectedRevision: number | null };
@@ -188,7 +210,7 @@ describe("the home's request box", () => {
     ).toBeInTheDocument();
     const saves = commands("studio_project_save") as Array<{ request: { id: string } }>;
     expect(commands("studio_project_delete")).toEqual([
-      { request: { id: saves[0].request.id, expectedRevision: 1 } },
+      { request: { id: saves[0].request.id, expectedRevision: 1, onlyIfEmpty: true } },
     ]);
     expect(screen.getByRole("button", { name: "Project, New project" })).toBeInTheDocument();
   });
@@ -305,7 +327,144 @@ describe("the home's request box", () => {
       "qwen-image-2-edit",
       "Make it night",
       expect.stringMatching(/^data:image\/png;base64,/),
+      expect.any(Function),
     );
+  });
+
+  it("names the project to the queue, made once, so a render the home never sees land is filed", async () => {
+    mocks.generateImages.mockImplementation(
+      async (
+        _model: string,
+        body: Record<string, unknown>,
+        _signal: unknown,
+        queue: (body: Record<string, unknown>) => Promise<string>,
+      ) => {
+        // A heavy model: the picture goes through the queue, twice here to
+        // show the project is made once.
+        const image = await queue(body);
+        await queue(body);
+        return [image];
+      },
+    );
+    renderHome();
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await screen.findByText("In Untitled project", { selector: ".studio-home-landed-where" });
+    const saves = commands("studio_project_save") as Array<{ request: { id: string } }>;
+    expect(saves).toHaveLength(1);
+    expect(mocks.queued.map((entry) => entry.projectId)).toEqual([
+      saves[0].request.id,
+      saves[0].request.id,
+    ]);
+  });
+
+  it("still queues the render when its project cannot be made, and says where it went", async () => {
+    const base = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "studio_project_save") throw new Error("disk full");
+      return base?.(command, args);
+    });
+    mocks.generateImages.mockImplementation(
+      async (
+        _model: string,
+        body: Record<string, unknown>,
+        _signal: unknown,
+        queue: (body: Record<string, unknown>) => Promise<string>,
+      ) => [await queue(body)],
+    );
+    renderHome();
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    expect(
+      await screen.findByText("Saved in the gallery. It could not be added to a project.", {
+        selector: ".studio-home-landed-where",
+      }),
+    ).toBeInTheDocument();
+    expect(mocks.queued.map((entry) => entry.projectId)).toEqual([undefined]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the membership Rust already wrote, and adds the picture to the project's document", async () => {
+    mocks.projects = [
+      { id: "p-film", name: "My film", archived: false, revision: 2, updatedAt: "2026-11-01" },
+    ];
+    window.localStorage.setItem(LAST_PROJECT_KEY, "p-film");
+    // The render landed natively and was filed there before the webview saw it.
+    mocks.metadata = [{ id: "render-1.png", title: "", projectIds: ["p-film"] }];
+    renderHome();
+    await screen.findByRole("button", { name: "Project, My film" });
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A harbour");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await screen.findByText("In My film", { selector: ".studio-home-landed-where" });
+    expect(commands("studio_artifact_organize")).toEqual([
+      {
+        request: {
+          id: "render-1.png",
+          title: "",
+          projectIds: ["p-film"],
+          expectedProjectIds: ["p-film"],
+          expectedTitle: "",
+        },
+      },
+    ]);
+  });
+
+  it("takes a project made for the queue away again when the render then fails", async () => {
+    const base = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "studio_project_delete") return undefined;
+      return base?.(command, args);
+    });
+    mocks.generateImages.mockImplementation(
+      async (
+        _model: string,
+        body: Record<string, unknown>,
+        _signal: unknown,
+        queue: (body: Record<string, unknown>) => Promise<string>,
+      ) => {
+        await queue(body);
+        throw new Error("The render failed upstream.");
+      },
+    );
+    renderHome();
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The render failed upstream.");
+    const saves = commands("studio_project_save") as Array<{ request: { id: string } }>;
+    expect(commands("studio_project_delete")).toEqual([
+      { request: { id: saves[0].request.id, expectedRevision: 1, onlyIfEmpty: true } },
+    ]);
+  });
+
+  it("keeps counting a render after the home is left, until the picture is in", async () => {
+    let finish: (images: string[]) => void = () => undefined;
+    mocks.generateImages.mockImplementation(
+      () =>
+        new Promise<string[]>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const counts: number[] = [];
+    const view = render(
+      <>
+        <InFlightProbe seen={counts} />
+        <StudioHome
+          onOpen={vi.fn()}
+          catalog={catalog}
+          catalogLoading={false}
+          onRetryCatalog={vi.fn()}
+        />
+      </>,
+    );
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(counts.at(-1)).toBe(1));
+    view.rerender(<InFlightProbe seen={counts} />);
+    expect(counts.at(-1)).toBe(1);
+    finish(["UE5H"]);
+    await waitFor(() => expect(counts.at(-1)).toBe(0));
+    // Left mid-render, the picture is still filed.
+    await waitFor(() => expect(commands("studio_artifact_organize")).toHaveLength(1));
   });
 
   it("says what is missing instead of a dead button", async () => {

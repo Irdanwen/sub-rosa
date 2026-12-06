@@ -1,4 +1,4 @@
-import { nativeQueuedImage } from "./edit-image";
+import { nativeQueuedImage, type ProjectOfRender } from "./edit-image";
 import { isAsyncRetrySignal, MediaError, mediaJson } from "./client";
 import type { MediaModel } from "./types";
 
@@ -39,6 +39,16 @@ export type QueueImage = (body: Record<string, unknown>, signal?: AbortSignal) =
 async function runQueueJob(body: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
   if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
   return nativeQueuedImage("/image/generate", body);
+}
+
+/** The queue path for a picture that belongs to a Studio project: the job
+ * row carries the project, and Rust files the picture there when it lands,
+ * whether or not the webview is awake to do it (ADR-0170). */
+export function queueIntoProject(project: ProjectOfRender): QueueImage {
+  return async (body, signal) => {
+    if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+    return nativeQueuedImage("/image/generate", body, "studio", await project());
+  };
 }
 
 /**

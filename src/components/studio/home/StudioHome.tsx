@@ -24,14 +24,12 @@ export function StudioHome({
   catalogLoading,
   catalogError,
   onRetryCatalog,
-  onWorking,
 }: {
   onOpen: (place: StudioPlace) => void;
   catalog: MediaCatalog | undefined;
   catalogLoading: boolean;
   catalogError?: string;
   onRetryCatalog: () => void;
-  onWorking?: (count: number) => void;
 }) {
   const tiles: Tile[] = [
     {
@@ -80,7 +78,6 @@ export function StudioHome({
         catalogError={catalogError}
         onRetryCatalog={onRetryCatalog}
         onOpen={onOpen}
-        onWorking={onWorking}
       />
       <ul className="studio-home-tiles">
         {tiles.map((tile, index) => (

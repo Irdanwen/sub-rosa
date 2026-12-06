@@ -12,6 +12,8 @@ const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_GENERATION_BYTES: usize = 256 * 1024;
 const MAX_REVISION: i64 = 9_007_199_254_740_990;
 const CONFLICT: &str = "studio_project_conflict";
+/// A take-back that found a file in the project: the project stays.
+const NOT_EMPTY: &str = "studio_project_not_empty";
 const INVALID_DOCUMENT: &str = "studio_project_invalid_document";
 const INVALID_ID: &str = "studio_project_invalid_id";
 const STORAGE_ERROR: &str = "studio_project_storage_error";
@@ -49,6 +51,11 @@ pub struct SaveProjectRequest {
 pub struct DeleteProjectRequest {
     pub id: String,
     pub expected_revision: i64,
+    /// Delete only a project no file belongs to: the take-back of an
+    /// "Untitled project" made for a render, which Rust may have filed into
+    /// it already without touching its revision (ADR-0170).
+    #[serde(default)]
+    pub only_if_empty: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -253,6 +260,14 @@ async fn delete_project(pool: &SqlitePool, request: DeleteProjectRequest) -> Res
     }
     let source: String = row.try_get("document").map_err(storage_error)?;
     let document: Value = serde_json::from_str(&source).map_err(storage_error)?;
+    if request.only_if_empty
+        && document
+            .get("artifactIds")
+            .and_then(Value::as_array)
+            .is_some_and(|ids| !ids.is_empty())
+    {
+        return Err(NOT_EMPTY.into());
+    }
     if let Some(note_id) = document.get("readingNoteId").and_then(Value::as_str) {
         let running = query(
             "SELECT 1 FROM shot_lists WHERE note_id = ? AND status IN ('pending', 'running')",
@@ -289,6 +304,9 @@ async fn delete_project(pool: &SqlitePool, request: DeleteProjectRequest) -> Res
         let mut ids: Vec<String> = serde_json::from_str(&raw).map_err(storage_error)?;
         let before = ids.len();
         ids.retain(|id| id != &request.id);
+        if request.only_if_empty && ids.len() != before {
+            return Err(NOT_EMPTY.into());
+        }
         if ids.len() != before {
             query("UPDATE studio_artifact_metadata SET project_ids = ? WHERE id = ?")
                 .bind(serde_json::to_string(&ids).map_err(storage_error)?)
@@ -525,18 +543,61 @@ async fn delete_artifact_metadata(pool: &SqlitePool, id: &str) -> Result<(), Str
 /// on another tab was adopted from the disk with no prompt, and showed as "No
 /// prompt recorded" for good. Never overwrites: whatever the webview files
 /// itself (a retouch's lineage, a title) is richer than the job row.
-async fn record_landed(pool: &SqlitePool, id: &str, generation: &Value) -> Result<(), String> {
+///
+/// A render queued for a Studio project joins it here, in the same
+/// transaction (ADR-0170): membership is the file's own metadata, so this
+/// takes no project revision and cannot conflict with an open editor. A
+/// project deleted while the render was on its way is not resurrected, and
+/// the file stays in the gallery alone.
+async fn record_landed(
+    pool: &SqlitePool,
+    id: &str,
+    generation: &Value,
+    project: Option<&str>,
+) -> Result<(), String> {
     validate_id(id)?;
     let generation = bounded_json(generation, MAX_GENERATION_BYTES)?;
+    let mut tx = pool.begin().await.map_err(storage_error)?;
     // Field by field, with what is stored winning: a measure filed a moment
     // earlier must not keep the prompt out, and the webview's richer record
     // must not be flattened by the job's.
     query("INSERT INTO studio_artifact_metadata (id, title, project_ids, generation) VALUES (?, '', '[]', ?) ON CONFLICT(id) DO UPDATE SET generation = CASE WHEN studio_artifact_metadata.generation IS NULL THEN excluded.generation ELSE json_patch(excluded.generation, studio_artifact_metadata.generation) END")
         .bind(id)
         .bind(generation)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(storage_error)?;
+    if let Some(project) = project.filter(|project| validate_id(project).is_ok()) {
+        let exists = query("SELECT 1 FROM studio_projects WHERE id = ?")
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(storage_error)?
+            .is_some();
+        if exists {
+            let raw: String =
+                query("SELECT project_ids FROM studio_artifact_metadata WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(storage_error)?
+                    .try_get("project_ids")
+                    .map_err(storage_error)?;
+            // An unreadable membership loses the filing, not the prompt.
+            let parsed: Option<Vec<String>> = serde_json::from_str(&raw).ok();
+            if let Some(mut ids) = parsed.filter(|ids| !ids.iter().any(|known| known == project)) {
+                ids.push(project.to_owned());
+                ids.sort();
+                query("UPDATE studio_artifact_metadata SET project_ids = ? WHERE id = ?")
+                    .bind(serde_json::to_string(&ids).map_err(storage_error)?)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage_error)?;
+            }
+        }
+    }
+    tx.commit().await.map_err(storage_error)?;
     Ok(())
 }
 
@@ -545,7 +606,18 @@ pub(crate) async fn record_landed_artifact(
     id: &str,
     generation: &Value,
 ) -> Result<(), String> {
-    record_landed(&pool(app).await?, id, generation).await
+    record_landed(&pool(app).await?, id, generation, None).await
+}
+
+/// The same filing, for a render whose job row names the Studio project it
+/// was queued for.
+pub(crate) async fn record_landed_in_project(
+    app: &AppHandle,
+    id: &str,
+    generation: &Value,
+    project: Option<&str>,
+) -> Result<(), String> {
+    record_landed(&pool(app).await?, id, generation, project).await
 }
 
 /// Adds measures learned after the fact (a poster's clip length, a track's
@@ -845,7 +917,8 @@ mod tests {
                 &pool,
                 DeleteProjectRequest {
                     id: "film-one".into(),
-                    expected_revision: 2
+                    expected_revision: 2,
+                    only_if_empty: false,
                 }
             )
             .await
@@ -858,6 +931,7 @@ mod tests {
             DeleteProjectRequest {
                 id: "film-one".into(),
                 expected_revision: 1,
+                only_if_empty: false,
             },
         )
         .await
@@ -1389,7 +1463,7 @@ mod tests {
         let pool = open_database(&dir.path().join("studio.sqlite")).await;
         let landed =
             json!({ "id": "clip.mp4", "kind": "video", "prompt": "A tram", "model": "kling" });
-        record_landed(&pool, "clip.mp4", &landed)
+        record_landed(&pool, "clip.mp4", &landed, None)
             .await
             .expect("filed");
         // The webview's own filing is richer, and a late landing never undoes it.
@@ -1404,7 +1478,7 @@ mod tests {
         )
         .await
         .expect("saved");
-        record_landed(&pool, "clip.mp4", &landed)
+        record_landed(&pool, "clip.mp4", &landed, None)
             .await
             .expect("filed again");
         merge_measures(
@@ -1429,7 +1503,7 @@ mod tests {
         let pool = open_database(&dir.path().join("studio.sqlite")).await;
         let landed =
             json!({ "id": "clip.mp4", "kind": "video", "prompt": "A tram", "createdAt": 1_000 });
-        record_landed(&pool, "clip.mp4", &landed)
+        record_landed(&pool, "clip.mp4", &landed, None)
             .await
             .expect("filed");
         merge_measures(&pool, "clip.mp4", &json!({ "durationMs": 5200 }))
@@ -1453,5 +1527,244 @@ mod tests {
         let generation = all[0].generation.clone().expect("generation");
         assert_eq!(generation["createdAt"], 1_000);
         assert_eq!(generation["durationMs"], 5200);
+    }
+
+    /// The whole schema, migration 111 included.
+    async fn migrated() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("memory db");
+        crate::db::migrations::run_migrations(&pool)
+            .await
+            .expect("migrations");
+        pool
+    }
+
+    async fn stored_members(pool: &SqlitePool, id: &str) -> Option<Vec<String>> {
+        let raw: Option<String> =
+            query("SELECT project_ids FROM studio_artifact_metadata WHERE id = ?")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .expect("read")
+                .map(|row| row.get("project_ids"));
+        raw.map(|raw| serde_json::from_str(&raw).expect("json"))
+    }
+
+    #[tokio::test]
+    async fn a_queued_render_lands_in_its_project_without_touching_the_project() {
+        let pool = migrated().await;
+        let saved = save_project(&pool, request(None, json!({ "schemaVersion": 1 })))
+            .await
+            .expect("project");
+        let landed = json!({ "id": "fox.png", "kind": "image", "prompt": "A fox" });
+        record_landed(&pool, "fox.png", &landed, Some("film-one"))
+            .await
+            .expect("filed");
+        assert_eq!(
+            stored_members(&pool, "fox.png").await,
+            Some(vec!["film-one".to_owned()])
+        );
+        // Filing it again (a resume delivering twice) adds nothing.
+        record_landed(&pool, "fox.png", &landed, Some("film-one"))
+            .await
+            .expect("filed again");
+        assert_eq!(
+            stored_members(&pool, "fox.png").await,
+            Some(vec!["film-one".to_owned()])
+        );
+        // No revision was taken: an editor open on the project saves on.
+        let project = get_project(&pool, "film-one")
+            .await
+            .expect("get")
+            .expect("there");
+        assert_eq!(project.summary.revision, saved.summary.revision);
+        // The gallery and the project's media both see it.
+        let listed = list_artifacts(&pool).await.expect("list");
+        assert_eq!(listed[0].project_ids, vec!["film-one"]);
+        assert_eq!(
+            listed[0].generation.as_ref().expect("generation")["prompt"],
+            "A fox"
+        );
+    }
+
+    /// The home takes back the "Untitled project" it made for a render that
+    /// failed. Rust may have filed the render into it first without taking a
+    /// revision, so the revision alone cannot tell: the take-back asks for an
+    /// empty project, and a project that holds a file stays.
+    #[tokio::test]
+    async fn a_take_back_leaves_a_project_a_file_landed_in() {
+        let pool = migrated().await;
+        let saved = save_project(&pool, request(None, json!({ "schemaVersion": 1 })))
+            .await
+            .expect("project");
+        let landed = json!({ "id": "fox.png", "kind": "image" });
+        record_landed(&pool, "fox.png", &landed, Some("film-one"))
+            .await
+            .expect("filed");
+        let take_back = || DeleteProjectRequest {
+            id: "film-one".into(),
+            expected_revision: saved.summary.revision,
+            only_if_empty: true,
+        };
+        assert_eq!(
+            delete_project(&pool, take_back()).await.unwrap_err(),
+            NOT_EMPTY
+        );
+        assert!(get_project(&pool, "film-one").await.unwrap().is_some());
+        assert_eq!(
+            stored_members(&pool, "fox.png").await,
+            Some(vec!["film-one".to_owned()])
+        );
+        // Emptied, the same take-back goes through.
+        query("UPDATE studio_artifact_metadata SET project_ids = '[]'")
+            .execute(&pool)
+            .await
+            .expect("empty it");
+        delete_project(&pool, take_back())
+            .await
+            .expect("taken back");
+        assert!(get_project(&pool, "film-one").await.unwrap().is_none());
+        // A project whose own list names a file is not empty either.
+        let listed = save_project(
+            &pool,
+            request(
+                None,
+                json!({ "schemaVersion": 1, "artifactIds": ["fox.png"] }),
+            ),
+        )
+        .await
+        .expect("project with a file");
+        // Only the project's own list names it: no native membership left.
+        query("UPDATE studio_artifact_metadata SET project_ids = '[]'")
+            .execute(&pool)
+            .await
+            .expect("empty the memberships");
+        let refused = delete_project(
+            &pool,
+            DeleteProjectRequest {
+                id: "film-one".into(),
+                expected_revision: listed.summary.revision,
+                only_if_empty: true,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused, NOT_EMPTY);
+    }
+
+    /// An unreadable membership loses the filing, not the prompt the file
+    /// was made with.
+    #[tokio::test]
+    async fn an_unreadable_membership_still_records_the_generation() {
+        let pool = migrated().await;
+        save_project(&pool, request(None, json!({ "schemaVersion": 1 })))
+            .await
+            .expect("project");
+        query("INSERT INTO studio_artifact_metadata (id, title, project_ids) VALUES ('fox.png', '', 'broken')")
+            .execute(&pool)
+            .await
+            .expect("seed");
+        let landed = json!({ "id": "fox.png", "kind": "image", "prompt": "A fox" });
+        record_landed(&pool, "fox.png", &landed, Some("film-one"))
+            .await
+            .expect("recorded");
+        let generation: String =
+            query("SELECT generation FROM studio_artifact_metadata WHERE id = 'fox.png'")
+                .fetch_one(&pool)
+                .await
+                .expect("row")
+                .get("generation");
+        assert!(generation.contains("A fox"));
+    }
+
+    #[tokio::test]
+    async fn a_render_whose_project_was_deleted_stays_in_the_gallery_alone() {
+        let pool = migrated().await;
+        let landed = json!({ "id": "fox.png", "kind": "image", "prompt": "A fox" });
+        record_landed(&pool, "fox.png", &landed, Some("film-gone"))
+            .await
+            .expect("filed");
+        assert_eq!(stored_members(&pool, "fox.png").await, Some(vec![]));
+        // An id no project can have is ignored the same way, not an error.
+        record_landed(&pool, "fox.png", &landed, Some("../etc"))
+            .await
+            .expect("filed");
+        assert_eq!(stored_members(&pool, "fox.png").await, Some(vec![]));
+    }
+
+    #[tokio::test]
+    async fn the_membership_pass_copies_documents_once_and_changes_nothing_twice() {
+        let pool = migrated().await;
+        // Projects as a build before migration 111 left them: the membership
+        // in the document only. The odd one was written by hand, saving
+        // refuses it now, and the pass must step over it rather than fail.
+        for (id, document) in [
+            (
+                "film-one",
+                r#"{"schemaVersion":1,"artifactIds":["clip.mp4","fox.png"]}"#,
+            ),
+            (
+                "film-two",
+                r#"{"schemaVersion":1,"artifactIds":["clip.mp4"]}"#,
+            ),
+            (
+                "film-odd",
+                r#"{"schemaVersion":1,"artifactIds":{"a":"x.png"}}"#,
+            ),
+        ] {
+            query("INSERT INTO studio_projects (id, name, archived, revision, updated_at, document) VALUES (?, 'Film', 0, 1, 't', ?)")
+                .bind(id)
+                .bind(document)
+                .execute(&pool)
+                .await
+                .expect("project");
+        }
+        // One file already knew one of its projects, and one more of its own.
+        query("INSERT INTO studio_artifact_metadata (id, title, project_ids) VALUES ('clip.mp4', 'Tram', '[\"film-two\",\"film-zed\"]')")
+            .execute(&pool)
+            .await
+            .expect("seed");
+        let pass = crate::db::migrations::split_sql_statements(include_str!(
+            "../migrations/111_media_job_project.sql"
+        ));
+        for round in 0..2 {
+            for statement in pass.iter().skip(1) {
+                query(statement).execute(&pool).await.expect("pass");
+            }
+            assert_eq!(
+                stored_members(&pool, "clip.mp4").await,
+                Some(vec![
+                    "film-one".into(),
+                    "film-two".into(),
+                    "film-zed".into()
+                ]),
+                "round {round}"
+            );
+            assert_eq!(
+                stored_members(&pool, "fox.png").await,
+                Some(vec!["film-one".into()])
+            );
+            assert_eq!(
+                stored_members(&pool, "x.png").await,
+                None,
+                "not an array: left alone"
+            );
+        }
+        let title: String =
+            query("SELECT title FROM studio_artifact_metadata WHERE id = 'clip.mp4'")
+                .fetch_one(&pool)
+                .await
+                .expect("title")
+                .get("title");
+        assert_eq!(title, "Tram");
+        // No project document was rewritten.
+        let project = get_project(&pool, "film-one")
+            .await
+            .expect("get")
+            .expect("there");
+        assert_eq!(project.summary.revision, 1);
     }
 }

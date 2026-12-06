@@ -21,7 +21,8 @@ import {
 import { MediaError } from "../../../lib/studio/client";
 import { prepareEditReference } from "../../../lib/studio/downscale";
 import { editImage } from "../../../lib/studio/edit-image";
-import { generateImages } from "../../../lib/studio/generate-image";
+import { generateImages, queueIntoProject } from "../../../lib/studio/generate-image";
+import { beginRenders } from "../../../lib/studio/media-jobs-live";
 import { modelSubtitle } from "../../../lib/studio/model-subtitle";
 import { listProjects, type ProjectSummary } from "../../../lib/studio/projects";
 import { requestRetouch } from "../../../lib/studio/retouch/jobs";
@@ -32,11 +33,13 @@ import { ModelPickerChip } from "../stage/ModelPicker";
 import type { StudioPlace } from "../studio-place";
 import {
   defaultTarget,
+  dropUnusedProject,
   effectiveQuality,
   fileIntoProject,
   homeImageBody,
   NEW_PROJECT,
   offeredProjects,
+  projectResolver,
   qualityOptions,
   readLastProject,
 } from "./home-request";
@@ -56,14 +59,12 @@ export function HomeRequest({
   catalogError,
   onRetryCatalog,
   onOpen,
-  onWorking,
 }: {
   catalog: MediaCatalog | undefined;
   catalogLoading: boolean;
   catalogError?: string;
   onRetryCatalog: () => void;
   onOpen: (place: StudioPlace) => void;
-  onWorking?: (count: number) => void;
 }) {
   const generateModels = useMemo(
     () => (catalog ? imageGenerationModels(catalog).filter((entry) => !entry.offline) : []),
@@ -134,10 +135,6 @@ export function HomeRequest({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [landed, setLanded] = useState<Landed>();
-  useEffect(() => {
-    onWorking?.(busy ? 1 : 0);
-  }, [busy, onWorking]);
-  useEffect(() => () => onWorking?.(0), [onWorking]);
 
   const attach = async (file: File | undefined) => {
     if (!file) return;
@@ -166,13 +163,31 @@ export function HomeRequest({
     setBusy(true);
     setError(undefined);
     setLanded(undefined);
+    // Counted outside this component: leaving the home mid-render must not
+    // take the render off the bar while it is still on its way.
+    const release = beginRenders();
+    const destination = projectResolver(sentTo, projects);
+    // A project that cannot be made costs the queued render its filing, not
+    // the render: it lands in the gallery, and the filing below says so.
+    const queuedInto = async () => {
+      try {
+        return (await destination.resolve()).id;
+      } catch {
+        return undefined;
+      }
+    };
     let artifact: StudioArtifact;
     let base64: string;
     try {
       if (attachment) {
-        base64 = await editImage(model.id, text, attachment.dataUrl);
+        base64 = await editImage(model.id, text, attachment.dataUrl, queuedInto);
       } else {
-        const images = await generateImages(model.id, homeImageBody(model, text, chosenQuality));
+        const images = await generateImages(
+          model.id,
+          homeImageBody(model, text, chosenQuality),
+          undefined,
+          queueIntoProject(queuedInto),
+        );
         if (!images[0]) throw new MediaError("The backend returned no image.", { status: 200 });
         base64 = images[0];
       }
@@ -182,15 +197,18 @@ export function HomeRequest({
         prompt: text,
       });
     } catch (cause) {
-      // Nothing was made, so nothing is filed and no project is created.
+      // Nothing was made, so nothing is filed, and a project made for the
+      // queue goes away again.
+      await dropUnusedProject(destination.made());
       setError(friendlyErrorMessage(cause, t("The generation failed.")));
       setSendingTo(undefined);
       setBusy(false);
+      release();
       return;
     }
     let project: Landed["project"];
     try {
-      const filed = await fileIntoProject(artifact.id, sentTo, projects);
+      const filed = await fileIntoProject(artifact.id, await destination.resolve());
       project = filed;
       // The next picture follows into the same project, unless another one
       // was chosen while this one was being made.
@@ -203,6 +221,7 @@ export function HomeRequest({
         return [{ ...filed, archived: false, revision: 1, updatedAt: now }, ...current];
       });
     } catch {
+      await dropUnusedProject(destination.made());
       project = undefined;
     }
     setLanded({ artifact, src: `data:image/png;base64,${base64}`, project });
@@ -210,6 +229,7 @@ export function HomeRequest({
     setAttachment(undefined);
     setSendingTo(undefined);
     setBusy(false);
+    release();
   }, [prompt, model, busy, attachment, chosenQuality, target, projects]);
 
   // One live region, always there, so a reader hears the render start and land.
