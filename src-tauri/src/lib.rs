@@ -54,6 +54,7 @@ pub mod domain;
 pub mod egress;
 pub mod egress_ledger;
 mod errands;
+pub mod file_lock;
 pub mod finance;
 pub mod health;
 #[cfg(desktop)]
@@ -129,6 +130,8 @@ pub mod study;
 pub mod temporary_chat;
 #[cfg(test)]
 mod test_python;
+#[cfg(test)]
+mod test_settle;
 #[cfg(desktop)]
 pub mod theme_icon;
 pub mod timeline; // a bundle's file work builds everywhere; the desktop alone picks its folder
@@ -1541,9 +1544,8 @@ pub fn run() {
                 meeting_detection::setup(app);
             }
             repair_agent_task_statuses_on_app_start(app);
-            // Register the iOS background-execution hooks before the app
-            // finishes launching: BGTaskScheduler rejects (and throws on) a
-            // launch handler registered any later.
+            // Register the iOS background-execution hooks before the app finishes launching:
+            // BGTaskScheduler rejects (and throws on) a launch handler registered any later.
             ios_background::setup(app.handle());
             // Work killed in transit last session: `Resumed` doesn't fire on a cold launch.
             background::sweep_detached(app.handle());
@@ -1575,10 +1577,9 @@ pub fn run() {
             tauri::RunEvent::Resumed => {
                 ios_background::note_lifecycle_change();
                 carpe_diem::sidecar::ensure_alive(app);
-                // Everything whose durable row outlived the suspension self-heals
-                // here: notes mid-transcription, queued Studio generations,
-                // dictations, and chat turns. The retries wait for the sidecar
-                // via the request-side heal.
+                // Everything whose durable row outlived the suspension self-heals here: notes
+                // mid-transcription, queued Studio generations, dictations, and chat turns. The
+                // retries wait for the sidecar via the request-side heal.
                 background::sweep_detached(app);
                 // A suspension can outlast an access token. Renewing here means
                 // the account screen is right the moment it is looked at.
@@ -1737,10 +1738,9 @@ fn setup_app_menu(app: &tauri::App) -> tauri::Result<()> {
         ],
     )?;
     app.set_menu(menu)?;
-    // On Windows and Linux an app menu lands on every window, not in a menu
-    // bar at the top of the screen. The overlays (the HUDs, the chat bar) are
-    // borderless surfaces a few dozen pixels wide, so each grew a wrapped
-    // "Sub Rosa File Edit View Window Help" bar over its own content.
+    // On Windows and Linux an app menu lands on every window, not in a menu bar at the top of the
+    // screen. The overlays (the HUDs, the chat bar) are borderless surfaces a few dozen pixels
+    // wide, so each grew a wrapped "Sub Rosa File Edit View Window Help" bar over its own content.
     #[cfg(not(target_os = "macos"))]
     for (label, window) in handle.webview_windows() {
         if label != "main" {

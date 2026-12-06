@@ -121,7 +121,8 @@ fn b35_the_lock_is_held_through_every_write_of_a_reading_and_of_a_question() {
         free.is_empty(),
         "a write of a question without the lock: {free:?}"
     );
-    // And once it is over, the lock is free again.
+    // And once it is over, the lock is free again, at once (it is given
+    // back by an unlock, which a child spawned meanwhile does not keep).
     let after = store::try_lock(&dir, &f.folder).unwrap();
     assert!(after.is_some(), "the lock is still held after the work");
 }

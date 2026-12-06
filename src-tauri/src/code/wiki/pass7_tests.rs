@@ -574,6 +574,7 @@ fn m10_a_wiki_another_process_holds_is_waited_for_then_refused_before_anything_i
         .lock()
         .unwrap()
         .insert(f.data.clone(), std::time::Duration::from_millis(300));
+    // The reading above let its lock go by an unlock: free at once.
     let held = store::try_lock(&kdir(&f, ctx.key.as_ref()), &f.folder)
         .unwrap()
         .expect("the lock was free");

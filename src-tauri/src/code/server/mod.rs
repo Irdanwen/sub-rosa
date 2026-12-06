@@ -555,9 +555,10 @@ pub fn refusal(sandboxed: bool, unsandboxed_runs: bool) -> Option<&'static str> 
     )
 }
 
-/// Holds the service's own lock: one service per data folder.
+/// Holds the service's own lock: one service per data folder. Given back
+/// by an unlock before its file closes (`file_lock::Locked`).
 struct ServeLock {
-    _file: std::fs::File,
+    _file: crate::file_lock::Locked,
 }
 
 impl ServeLock {
@@ -579,7 +580,9 @@ impl ServeLock {
         if !locked {
             return Err("Another `subrosa-code serve` runs on this data folder.".into());
         }
-        Ok(Self { _file: file })
+        Ok(Self {
+            _file: crate::file_lock::Locked::new(file),
+        })
     }
 }
 

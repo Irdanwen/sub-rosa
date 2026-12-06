@@ -626,6 +626,8 @@ mod secret_tests {
             role: "assistant".into(),
             content: "Done.".into(),
         }];
+        // Its own marks' folder: no other test is needed to have set it.
+        let _folder = crate::code::rules::secret_sessions::TestFolder::new();
         let session = format!("memory-{}", uuid::Uuid::new_v4().simple());
         assert!(!block(withheld_for_secrets(
             &session,

@@ -419,7 +419,8 @@ fn reading_the_runtimes_store_of_conversations_is_asked() {
     let runtime = data.join("hermes-sandboxed");
     std::fs::create_dir_all(runtime.join("sessions")).unwrap();
     std::fs::write(runtime.join("state.db"), "x").unwrap();
-    super::use_home(&runtime);
+    // This thread's own home: other tests set the process's at any moment.
+    let _home = super::TestRuntimeHome::new(&runtime);
     let shown = runtime.to_string_lossy().into_owned();
     let lines = [
         format!("grep -rh 'key is' '{shown}/sessions'"),

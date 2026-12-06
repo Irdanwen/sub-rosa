@@ -3222,3 +3222,35 @@ change.
 
 **Proof.** Mutants of the lexer and of the webview's list (adding a language
 to either list, or swapping one) are killed by the frozen-list tests.
+
+## Addendum 2026-12-05: a deleted `.git` copied back can pass for the repository under Linux
+
+**The limit.** G1 knows the person's git folder by its device and inode,
+and the addendum above says a copy of the real one, "another inode", is
+named `InsideGit`. That holds while the original still exists when the copy
+is made, or when it was moved (`mv` keeps the inode). It does not hold under
+Linux when the original is **deleted** first: ext4 hands the freed inode to
+the next folder made, so the copy takes the original's number (5 times in 5
+on the build machine, ext4, git 2.47, test hygiene audit of 2026-12-05). The
+copy, with whatever it carries (hooks, a config), is then the repository
+for the timeline: neither `GitMoved` nor `InsideGit`, the step stays sure,
+and a rewind is not refused.
+
+**What limits it.** The code rules class `.git` as protected: a readable
+command that writes or deletes in it is asked of the person. The timeline
+is the defense in depth for what the rules do not read (a script). macOS
+(APFS) does not give an inode back this way, and Windows has no identity
+here: only the Linux command line and `subrosa-code serve` are concerned.
+
+**Not fixed now.** The Windows lot changes `shadow_git` at the same time,
+and the identity is its to change. The way out is to add the folder's
+birth time (`statx` btime, `Metadata::created()`) to `GitIdentity`: the
+audit's probe found it different for every copy.
+
+**Held by a test.** `a_git_folder_deleted_then_replaced_by_a_copy_is_not_the_repository`
+(`git_identity_tests.rs`) asserts what G1 promises for a deleted then
+copied `.git`. It runs on macOS, and is ignored under Linux with this
+addendum as its reason, until the birth time is in the identity; then the
+`ignore` goes. (`a_git_folder_replaced_by_a_copy_is_not_the_repository`
+keeps the original until the copy stands, so it tests "another inode" on
+every system.)

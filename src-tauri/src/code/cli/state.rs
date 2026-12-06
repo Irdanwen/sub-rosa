@@ -136,11 +136,14 @@ fn now() -> String {
 /// lock to judge, and no window in which a lock just created (still empty)
 /// reads as abandoned. The file is never removed, since unlinking a locked
 /// file would let two runs lock two different files. The pid written in it
-/// only names the holder in the refusal.
+/// only names the holder in the refusal. It is given back by an unlock
+/// before its file closes (`file_lock::Locked`), so a process this one
+/// spawns at that moment, which carries a copy of the descriptor until its
+/// `exec`, does not keep it held.
 #[derive(Debug)]
 pub struct RunLock {
     #[cfg(unix)]
-    _file: fs::File,
+    _file: crate::file_lock::Locked,
     #[cfg(not(unix))]
     path: PathBuf,
 }
@@ -164,28 +167,14 @@ impl RunLock {
             .truncate(false)
             .open(&path)
             .map_err(|error| format!("{LOCK_FAILED}{error}"))?;
-        // A lock just released can read as held for an instant: a process
-        // spawned at that moment carries a copy of the descriptor from its
-        // fork until its `exec` (the timeline's lock, `timeline::lock`, has
-        // the measurement). So a lock is called held by another run only
-        // once it stayed held for the same patience.
-        let deadline = std::time::Instant::now() + crate::code::timeline::lock::TRANSIENT;
-        loop {
-            // SAFETY: flock(2) on a descriptor this function owns; it reads
-            // and writes no memory.
-            #[allow(unsafe_code)]
-            let locked =
-                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-            if locked {
-                break;
-            }
+        // SAFETY: flock(2) on a descriptor this function owns; it reads and
+        // writes no memory.
+        #[allow(unsafe_code)]
+        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        if !locked {
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::EWOULDBLOCK) {
                 return Err(format!("{LOCK_FAILED}{error}"));
-            }
-            if std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(25));
-                continue;
             }
             let holder = fs::read_to_string(&path)
                 .ok()
@@ -197,7 +186,9 @@ impl RunLock {
         }
         let _ = file.set_len(0);
         let _ = write!(file, "{}", std::process::id());
-        Ok(Self { _file: file })
+        Ok(Self {
+            _file: crate::file_lock::Locked::new(file),
+        })
     }
 
     #[cfg(not(unix))]
@@ -340,7 +331,8 @@ mod tests {
 
     /// The cause of the lock read as held just after its release: a process
     /// spawned at that moment holds a copy of the descriptor until its
-    /// `exec`. Re-acquiring while four threads spawn processes never fails.
+    /// `exec`. Given back by an unlock, the lock is taken again at once,
+    /// without any wait, while four threads spawn processes.
     #[cfg(unix)]
     #[test]
     fn the_lock_released_while_processes_spawn_is_taken_again() {
@@ -359,7 +351,7 @@ mod tests {
             })
             .collect();
         let mut refused = 0;
-        for _ in 0..300 {
+        for _ in 0..1000 {
             match RunLock::acquire(data.path()) {
                 Ok(hold) => drop(hold),
                 Err(_) => refused += 1,

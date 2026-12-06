@@ -882,7 +882,7 @@ async fn hold_store(
     context: &Context,
     dir: &Path,
     folder: &Path,
-) -> Result<std::fs::File, AppError> {
+) -> Result<crate::file_lock::Locked, AppError> {
     let started = std::time::Instant::now();
     let wait = lock_wait(&context.data_dir);
     loop {

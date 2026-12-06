@@ -143,7 +143,7 @@ fn pass(
         let held = if live_here {
             None
         } else {
-            match lock::try_settled(&dir) {
+            match lock::acquire(&dir) {
                 Ok(held) => Some(held),
                 Err(_) => continue,
             }
@@ -220,7 +220,7 @@ fn pass(
                 break;
             };
             tried.insert(pin.clone());
-            let Ok(held) = lock::try_settled(prunable[index].store.dir()) else {
+            let Ok(held) = lock::acquire(prunable[index].store.dir()) else {
                 prunable.remove(index);
                 total = weigh(&prunable);
                 continue;
@@ -237,7 +237,7 @@ fn pass(
         tried.insert(run.clone());
         // Taken again for this store's prune alone; a store a process
         // started to follow meanwhile drops out.
-        let Ok(held) = lock::try_settled(prunable[index].store.dir()) else {
+        let Ok(held) = lock::acquire(prunable[index].store.dir()) else {
             prunable.remove(index);
             total = weigh(&prunable);
             continue;

@@ -248,6 +248,10 @@ fn a_blind_snapshot_is_held_by_the_second_and_third_rules_each() {
     }
 }
 
+/// How many times one round of the property below asks a rewind that a
+/// loaded machine refused (`code_timeline_unseen`).
+const REWIND_ATTEMPTS: usize = 5;
+
 /// A1 as a property, at the rewind: writers save files at random moments
 /// of rewinds, many times over (fixed seed; three writers a rewind, a
 /// hundred rewinds). Whatever moment a write lands, its content is in
@@ -282,43 +286,74 @@ fn a_write_at_any_moment_of_a_rewind_is_never_lost() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(24);
     let mut lost = Vec::new();
     let mut writes = 0usize;
+    let mut refused = 0usize;
     for round in 0..rounds {
         let to = if round % 2 == 0 { n1 } else { n0 };
-        let mut chosen: Vec<String> = Vec::new();
-        while chosen.len() < 3 {
-            let name = names[rng.random_range(0..names.len())].clone();
-            if !chosen.contains(&name) {
-                chosen.push(name);
+        // A snapshot that overran its time limit on a loaded machine is
+        // refused as `code_timeline_unseen`, before anything is put back:
+        // that try is checked (every write stands as written), and the
+        // round is asked again, a few times at most, so every round ends
+        // with a rewind whose writes are checked.
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let mut chosen: Vec<String> = Vec::new();
+            while chosen.len() < 3 {
+                let name = names[rng.random_range(0..names.len())].clone();
+                if !chosen.contains(&name) {
+                    chosen.push(name);
+                }
             }
-        }
-        let writers: Vec<_> = chosen
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                let delay = rng.random_range(0..span);
-                let bytes = format!("saved during rewind {round}.{index}\n").into_bytes();
-                let path = root.join(name);
-                let written = bytes.clone();
-                let handle = std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_micros(delay));
-                    std::fs::write(&path, &written).unwrap();
-                });
-                (name.clone(), bytes, delay, handle)
-            })
-            .collect();
-        let report = run.rewind(to, false).expect("a rewind");
-        for (name, bytes, delay, handle) in writers {
-            handle.join().unwrap();
-            writes += 1;
-            let now = std::fs::read(root.join(&name)).unwrap_or_default();
-            let named =
-                report.changed_since.contains(&name) || report.kept_in_store.contains(&name);
-            if now != bytes && !(store.has_object_for_test(&blob_sha(&bytes)) && named) {
-                lost.push((round, name, delay));
+            let writers: Vec<_> = chosen
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let delay = rng.random_range(0..span);
+                    let bytes =
+                        format!("saved during rewind {round}.{attempt}.{index}\n").into_bytes();
+                    let path = root.join(name);
+                    let written = bytes.clone();
+                    let handle = std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_micros(delay));
+                        std::fs::write(&path, &written).unwrap();
+                    });
+                    (name.clone(), bytes, delay, handle)
+                })
+                .collect();
+            let report = match run.rewind(to, false) {
+                Ok(report) => Some(report),
+                Err(error) if error.code == "code_timeline_unseen" && attempt < REWIND_ATTEMPTS => {
+                    None
+                }
+                Err(error) => panic!("a rewind (round {round}, try {attempt}): {error:?}"),
+            };
+            for (name, bytes, delay, handle) in writers {
+                handle.join().unwrap();
+                writes += 1;
+                let now = std::fs::read(root.join(&name)).unwrap_or_default();
+                let kept = match &report {
+                    // In place, or kept in the store and named.
+                    Some(report) => {
+                        now == bytes
+                            || (store.has_object_for_test(&blob_sha(&bytes))
+                                && (report.changed_since.contains(&name)
+                                    || report.kept_in_store.contains(&name)))
+                    }
+                    // A refused rewind put nothing back.
+                    None => now == bytes,
+                };
+                if !kept {
+                    lost.push((round, attempt, name, delay));
+                }
             }
+            if report.is_some() {
+                break;
+            }
+            refused += 1;
         }
     }
     assert!(writes >= 300, "{writes}");
+    eprintln!("rewinds refused then asked again: {refused}");
     assert!(lost.is_empty(), "lost: {lost:?}");
 }
 
