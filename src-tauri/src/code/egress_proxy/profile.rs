@@ -13,6 +13,7 @@
 //! covers IPv4 and IPv6, a mapped address (`::ffff:127.0.0.1`) included.
 
 /// What the section opens with: the refusal of everything.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const REFUSE_ALL: &str = "(deny network-outbound (remote ip \"*:*\"))";
 
 /// Name resolution closed too: a jailed program could otherwise carry
@@ -20,10 +21,12 @@ pub(crate) const REFUSE_ALL: &str = "(deny network-outbound (remote ip \"*:*\"))
 /// proxy resolves outside the jail; `localhost` still resolves from the
 /// hosts file. Measured on macOS 26: a public name then fails at once
 /// (`EAI_NONAME`), `localhost` and addresses still resolve.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) const REFUSE_RESOLVER: &str =
     "(deny network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")))";
 
 /// The section: everything refused, then the run's loopback ports.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn network_section(loopback_ports: &[u16]) -> String {
     let mut ports = loopback_ports.to_vec();
     ports.sort_unstable();

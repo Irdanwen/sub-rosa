@@ -200,7 +200,9 @@ impl Bench {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (&data, &folder, &profile);
-            return None;
+            // `?` rather than `return`: the same early `None`, without
+            // making the macOS remainder unreachable code here.
+            None::<()>?;
         }
         #[cfg(target_os = "macos")]
         std::fs::write(

@@ -20,11 +20,14 @@
 //! names a check. Nothing here signals a process but the test's own group,
 //! on a deadline.
 
+#[cfg(target_os = "macos")]
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
 use serde_json::Value;
 
+#[cfg(target_os = "macos")]
 use super::clean_bench::Toy;
 use super::path_tests::{Bench, Step};
 

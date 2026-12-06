@@ -404,9 +404,10 @@ mod at {
         CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
     }
 
-    // The widths of `st_dev` and `st_ino` differ by system (a cast that is
-    // an identity on one is a widening on the other).
-    #[allow(clippy::unnecessary_cast)]
+    // The widths of `st_dev`, `st_ino` and `st_mode` differ by system (a
+    // cast or a `u32::from` that is an identity on one is a widening on the
+    // other: `st_mode` is a `u16` on macOS and a `u32` on Linux).
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
     fn stat_of(raw: &libc::stat) -> Stat {
         let mode = u32::from(raw.st_mode) & u32::from(libc::S_IFMT);
         let kind = if mode == u32::from(libc::S_IFDIR) {

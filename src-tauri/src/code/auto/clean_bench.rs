@@ -89,7 +89,9 @@ impl Toy {
         #[cfg(not(target_os = "macos"))]
         let open: String = {
             let _ = (&data, &project, &profile);
-            return None;
+            // `?` rather than `return`: the same early `None`, without
+            // making the macOS remainder unreachable code here.
+            None?
         };
         #[cfg(target_os = "macos")]
         let open =

@@ -45,7 +45,11 @@ impl Root {
                 libc::AT_SYMLINK_NOFOLLOW,
             )
         };
-        (result == 0).then_some(u64::from(stat.st_nlink))
+        // `st_nlink` is a `u16` on macOS and a `u64` on Linux: the
+        // conversion widens on one and is an identity on the other.
+        #[allow(clippy::useless_conversion)]
+        let links = u64::from(stat.st_nlink);
+        (result == 0).then_some(links)
     }
 
     fn write_with(
