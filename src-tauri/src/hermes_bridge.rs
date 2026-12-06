@@ -6112,7 +6112,7 @@ async fn resolve_hermes_command(
     // The override, the bundled runtime or the managed one at the pin: the
     // same resolution the learned rules ask (lot C8.5, fifth pass, E1).
     if let Some(found) = headless::installed_hermes_runtime(app) {
-        return Ok(resolution_of(found));
+        return resolution_of(found, cfg!(debug_assertions));
     }
     let managed_command = managed_hermes_command(app)?;
     // One install at a time; a caller that waited for another's install
@@ -6124,7 +6124,9 @@ async fn resolve_hermes_command(
     )
     .await
     {
-        managed_install::InstallTurn::Installed(found) => return Ok(resolution_of(found)),
+        managed_install::InstallTurn::Installed(found) => {
+            return resolution_of(found, cfg!(debug_assertions))
+        }
         managed_install::InstallTurn::Ran(installed) => installed,
     };
     match managed_install::after_install(installed, &managed_command, managed_command.exists()) {
@@ -6138,15 +6140,25 @@ async fn resolve_hermes_command(
 }
 
 /// The command of a runtime `runtime_layout::installed_at` found: the
-/// override, the bundle, or the managed runtime at the pin.
-fn resolution_of(found: runtime_layout::Installed) -> HermesCommandResolution {
-    HermesCommandResolution {
+/// override, the bundle, or the managed runtime at the pin, by the path it
+/// was found at. A release refuses a command that is not a full path, a
+/// name the `PATH` would resolve; only a debug build's override may be one.
+fn resolution_of(
+    found: runtime_layout::Installed,
+    debug: bool,
+) -> Result<HermesCommandResolution, AppError> {
+    let resolution = HermesCommandResolution {
         command: found.command.to_string_lossy().into_owned(),
         source: match found.from {
             runtime_layout::InstalledFrom::Override => HermesCommandSource::EnvOverride,
             runtime_layout::InstalledFrom::Bundled => HermesCommandSource::BundledRuntime,
             runtime_layout::InstalledFrom::Managed => HermesCommandSource::ManagedRuntime,
         },
+    };
+    if debug || Path::new(&resolution.command).is_absolute() {
+        Ok(resolution)
+    } else {
+        Err(no_installed_runtime())
     }
 }
 

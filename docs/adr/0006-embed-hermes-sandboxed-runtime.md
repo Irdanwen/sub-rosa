@@ -154,22 +154,42 @@ from what a failed one left.
   interpreter from the very folder this rule refuses. `managed_install.sh` now
   does what the Windows one does: it drops every inherited `UV_*` and
   `PYTHON*` setting, `VIRTUAL_ENV`, `CONDA_PREFIX` and Termux's `PREFIX`, and
-  sets `UV_PYTHON_INSTALL_DIR=$runtime_dir/python`,
-  `UV_PYTHON_PREFERENCE=only-managed`, `UV_PYTHON_INSTALL_BIN=0` (no link in
+  sets `UV_NO_CONFIG=1` (no `uv.toml` nor `pyproject.toml` setting, the
+  app passes it too), `UV_PYTHON_INSTALL_DIR=$runtime_dir/python`,
+  `UV_PYTHON_PREFERENCE=only-managed` (which also keeps out a `.venv` found
+  in a parent folder), `UV_PYTHON_INSTALL_BIN=0` (no link in
   `~/.local/bin`) and `UV_LINK_MODE=copy` (no package hard-linked to uv's
-  cache). After the venv stage, and again just before the marker, it
-  resolves the venv's interpreter and the prefix its standard library comes
-  from, and fails the install, marker unwritten, when either lies outside
-  `hermes-runtime/python`. The patch list gains `own-python` on macOS and
-  Linux, so a runtime installed before is reinstalled, its interpreter with
-  it. An offline trial (network denied, the real script and upstream's real
-  venv stage over uv 0.12.8) built the venv inside with a person's Python
-  planted in `~/.local/share/uv/python`, on the `PATH` and in `UV_PYTHON`;
-  failed without a marker when the runtime had no CPython of its own and
-  none could be downloaded; and failed without a marker when the venv was
-  built on an outside interpreter. The same trial with the previous script
-  linked the venv into `~/.local`. Not proven: a full online install (the
-  dependency stages need the network).
+  cache). After the venv stage, and again just before the marker, it asks
+  the venv's interpreter what it runs from and follows each path to its
+  end: the interpreter, the prefix its standard library is found under, and
+  every link inside that prefix (the standard library's folder, a module, a
+  binary). It fails the install, marker unwritten, when any of them lies
+  outside `hermes-runtime/python` taken under the runtime's folder resolved
+  to its end, but never through a link at `hermes-runtime/python` itself:
+  that folder being a link fails the install, and so does a standard
+  library linked from elsewhere under a prefix inside. A link of the data
+  folder's own path (macOS's `/var`, say) is resolved on both sides and
+  changes nothing. A reinstall removes an interpreter folder that is a link,
+  at the pin too, never what it points to
+  (`managed_install::prepare_reinstall`). The patch list gains `own-python`
+  on macOS and Linux, so a runtime installed before is reinstalled, its
+  interpreter with it. An offline trial (network denied, the real script, uv
+  0.12.8 and the venv stage of upstream's `install.sh` at the pin,
+  `3ef6bbd`; the first trial took that of another commit, `2bd1977`, and a
+  replay at the pin gave the same results) built the venv inside with a
+  person's Python planted in `~/.local/share/uv/python`, on the `PATH`, in
+  `UV_PYTHON` and the other settings, in `uv.toml`, `pyproject.toml`,
+  `.python-version` and a `.venv` of a parent folder; failed without a
+  marker when the runtime had no CPython of its own and none could be
+  downloaded; and failed without a marker when the venv was built on an
+  outside interpreter, when `hermes-runtime/python` was a link to uv's
+  folder in `~/.local`, and when the standard library of the runtime's own
+  CPython was a link to the one there. The same trial with the previous
+  scripts linked the venv into `~/.local`, and certified both links. Not
+  proven: a full online install (the dependency stages need the network).
+  A link planted inside the tree after the install is not this check's
+  concern: whatever can write the data folder could as well rewrite the
+  venv (see the manifest below).
 - *A marker certifies only the install that wrote it.* Before an installer
   runs, the app removes a tree not at the pin together with its interpreter,
   and always removes `runtime.json`, so a reinstall that fails halfway leaves
@@ -216,13 +236,28 @@ from what a failed one left.
   `installed_at` refuses a managed tree with no marker, another commit or
   older patches, and takes the same tree at the pin; a reinstall starts
   without the last marker; a second install waits and finds the first one's
-  runtime. The installer script is read for its own interpreter and the
-  check before its marker. The source guards hold properties of the whole
-  crate rather than names: every command built outside the debug branch of
-  the fallback is a path with no literal in it, and every function that runs
-  a managed install script returns the outcome of that script's exit
+  runtime; a reinstall removes a linked interpreter folder and not its
+  target. The installer script is read for its settings, and run
+  (`the_unix_installer_writes_its_marker_only_over_its_own_python`, Unix,
+  offline): the real script, as the app runs it, over a tree already
+  extracted whose upstream installer is a stand-in, writes its marker over
+  a venv built on the runtime's own CPython reached through a linked data
+  folder, and fails without one over a venv built outside, through a
+  linked `hermes-runtime/python`, or with a standard library linked from
+  outside. The stand-in CPython reports what CPython reports from a venv
+  (its interpreter as invoked, its prefix above `pyvenv.cfg`'s `home`), and
+  the check's own probe runs on the host's Python over real links. A runtime
+  found runs by the very path it was found at, whatever it comes from, and a
+  release refuses one named by its name alone, which the `PATH` would
+  resolve (`resolution_of`, run for each origin in both builds). A source
+  guard names every expression the crate builds a command from (the path a
+  runtime was found at, the managed install's command, and in the debug
+  fallback only the person's own Hermes and a `hermes` of the `PATH`): a
+  new one fails it until it is named. Another holds every function that
+  runs a managed install script to return the outcome of that script's exit
   status. A guard also holds the launch to one call of the fallback with
-  `cfg!(debug_assertions)` and keeps every other file away from the
+  `cfg!(debug_assertions)`, and both its calls of `resolution_of` to the
+  same, and keeps every other file away from the
   user-local Hermes and the `PATH` fallback. That no release profile turns
   debug assertions back on stays the interpreter's guard.
 

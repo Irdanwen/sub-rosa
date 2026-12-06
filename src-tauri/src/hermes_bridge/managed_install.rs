@@ -53,9 +53,20 @@ where
 /// with its interpreter, and the marker always is: from here until the
 /// installer writes a new one, `runtime_layout::installed_at` takes nothing
 /// from this folder, so a reinstall that fails halfway leaves no tree that
-/// an older marker would vouch for.
+/// an older marker would vouch for. An interpreter folder that is a link,
+/// at the pin or not, is never the runtime's own (the installer's check
+/// fails on it): the link goes, never what it points to, and the installer
+/// puts a CPython of its own there.
 pub(super) fn prepare_reinstall(runtime_dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(runtime_dir)?;
+    let python = runtime_dir.join(PYTHON_DIR);
+    if python
+        .symlink_metadata()
+        .is_ok_and(|found| found.file_type().is_symlink())
+    {
+        // A link to a folder is a file on Unix and a folder on Windows.
+        std::fs::remove_file(&python).or_else(|_| std::fs::remove_dir(&python))?;
+    }
     if !super::headless::runtime_current(runtime_dir) {
         for stale in [
             runtime_dir.join("hermes-agent"),

@@ -223,6 +223,83 @@ fn a_reinstall_starts_without_the_marker_of_the_last_install() {
     assert!(runtime_dir.is_dir());
 }
 
+/// An interpreter folder that is a link is removed before a reinstall, at
+/// the pin too, and what it points to is left as it was.
+#[cfg(unix)]
+#[test]
+fn a_reinstall_removes_a_linked_interpreter_folder_and_not_its_target() {
+    let data = tempfile::tempdir().expect("tempdir");
+    let elsewhere = data.path().join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("cpython")).expect("elsewhere");
+    for marker in [
+        Some((HERMES_AGENT_INSTALL_COMMIT, HERMES_MANAGED_PATCHES)),
+        Some(("0000", HERMES_MANAGED_PATCHES)),
+    ] {
+        let runtime_dir = managed_tree(data.path(), marker);
+        let python = runtime_dir.join(managed_install::PYTHON_DIR);
+        std::fs::remove_dir_all(&python).expect("own folder");
+        std::os::unix::fs::symlink(&elsewhere, &python).expect("link");
+        managed_install::prepare_reinstall(&runtime_dir).expect("prepared");
+        assert!(
+            python.symlink_metadata().is_err(),
+            "{marker:?}: the link was kept"
+        );
+        assert!(elsewhere.join("cpython").is_dir(), "its target was touched");
+    }
+}
+
+// --- The command of a runtime found (B6) ------------------------------------
+
+/// A runtime found by `installed_at` runs by the very path it was found at,
+/// whatever it comes from; a runtime named by its name alone, which the
+/// `PATH` would resolve, is refused in a release, and only a debug build's
+/// override may be one.
+#[test]
+fn a_found_runtime_runs_by_the_path_it_was_found_at() {
+    use runtime_layout::{Installed, InstalledFrom};
+    let data = tempfile::tempdir().expect("tempdir");
+    let runtime_dir = managed_tree(
+        data.path(),
+        Some((HERMES_AGENT_INSTALL_COMMIT, HERMES_MANAGED_PATCHES)),
+    );
+    let command = runtime_layout::managed(&runtime_dir).command;
+    assert!(command.is_absolute());
+
+    // As the launch gets it: the managed runtime at the pin.
+    let found = runtime_layout::installed_at(None, None, Some(data.path())).expect("at the pin");
+    let resolution = resolution_of(found, false).expect("a release runs it");
+    assert_eq!(resolution.command, command.to_string_lossy());
+    assert_eq!(resolution.source, HermesCommandSource::ManagedRuntime);
+
+    for (from, source) in [
+        (InstalledFrom::Override, HermesCommandSource::EnvOverride),
+        (InstalledFrom::Bundled, HermesCommandSource::BundledRuntime),
+        (InstalledFrom::Managed, HermesCommandSource::ManagedRuntime),
+    ] {
+        for debug in [false, true] {
+            let found = Installed {
+                command: command.clone(),
+                from,
+                layout: None,
+            };
+            let resolution = resolution_of(found, debug).expect("a full path");
+            assert_eq!(resolution.command, command.to_string_lossy(), "{from:?}");
+            assert_eq!(resolution.source, source);
+        }
+        let named = Installed {
+            command: PathBuf::from("hermes"),
+            from,
+            layout: None,
+        };
+        let refused = resolution_of(named.clone(), false).expect_err("a release runs no name");
+        assert_eq!(refused.code, REFUSED_CODE, "{from:?}");
+        assert_eq!(refused.message, interpreter::missing().message);
+        let kept = resolution_of(named, true).expect("a debug build's override");
+        assert_eq!(kept.command, "hermes");
+        assert_eq!(kept.source, source);
+    }
+}
+
 // --- One install at a time (B2) --------------------------------------------
 
 #[tokio::test]
@@ -341,21 +418,258 @@ fn the_unix_installer_builds_the_venv_on_its_own_python() {
     let check = script.rfind("check_own_python\n").expect("the last check");
     let marker = at(r#"cat > "$runtime_dir/runtime.json""#);
     assert!(script[check..marker].trim() == "check_own_python");
-    let body = &script[at("check_own_python() {")..at("\n}\n")];
-    for needle in [
-        r#"own="$(cd -P "$python_dir" && pwd)""#,
-        "os.path.realpath(sys.executable)",
-        "os.path.realpath(sys.base_prefix)",
-        r#""$own"/*) ;;"#,
-        "return 1",
-    ] {
-        assert!(body.contains(needle), "the check lacks {needle:?}");
-    }
+    // What the check refuses is run, not read, by
+    // `the_unix_installer_writes_its_marker_only_over_its_own_python`.
     // The Windows installer's interpreter folder is the same one.
     assert!(include_str!("managed_install.ps1").contains(&format!(
         r#"Join-Path $runtimeDir "{}""#,
         managed_install::PYTHON_DIR
     )));
+}
+
+/// The upstream installer, in place of `scripts/install.sh` in a tree
+/// already extracted: its `venv` stage builds the venv on the interpreter
+/// `STUB_BASE_PYTHON` names, as uv does (`venv/bin/python` a link to it,
+/// `pyvenv.cfg`'s `home` its folder), and `python-deps` leaves the command.
+/// No stage reaches the network.
+#[cfg(unix)]
+const STUB_UPSTREAM_INSTALLER: &str = r#"stage=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stage) stage="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$stage" in
+  venv)
+    mkdir -p "$HERMES_INSTALL_DIR/venv/bin"
+    ln -sfn "$STUB_BASE_PYTHON" "$HERMES_INSTALL_DIR/venv/bin/python"
+    printf 'home = %s\n' "$(dirname "$STUB_BASE_PYTHON")" > "$HERMES_INSTALL_DIR/venv/pyvenv.cfg"
+    ;;
+  python-deps)
+    printf '#!/bin/sh\n' > "$HERMES_INSTALL_DIR/venv/bin/hermes"
+    chmod +x "$HERMES_INSTALL_DIR/venv/bin/hermes"
+    ;;
+esac
+echo "{\"ok\":true,\"stage\":\"$stage\"}"
+"#;
+
+/// What CPython reports, run from a venv, for the installer's probe: the
+/// interpreter as invoked, and the prefix above `pyvenv.cfg`'s `home`. The
+/// probe itself then runs on the host's Python, so its `realpath` and
+/// `os.walk` follow the tree's real links.
+#[cfg(unix)]
+const CPYTHON_IN_A_VENV: &str = r#"import os, sys
+invoked = os.path.abspath(sys.argv[1])
+with open(os.path.join(os.path.dirname(os.path.dirname(invoked)), "pyvenv.cfg")) as cfg:
+    home = next(line.split("=", 1)[1].strip() for line in cfg if line.startswith("home"))
+sys.executable = invoked
+sys.base_prefix = sys.base_exec_prefix = os.path.dirname(home)
+assert sys.argv[2:4] == ["-I", "-c"], sys.argv
+exec(compile(sys.argv[4], "<string>", "exec"), {"__name__": "__main__"})
+"#;
+
+/// The host's Python 3, followed to its binary, which runs
+/// [`CPYTHON_IN_A_VENV`].
+#[cfg(unix)]
+fn host_python() -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let candidates = std::env::split_paths(&path)
+        .map(|dir| dir.join("python3"))
+        .chain(["/usr/bin/python3", "/usr/local/bin/python3"].map(PathBuf::from));
+    for candidate in candidates.filter(|candidate| candidate.is_file()) {
+        let Ok(out) = std::process::Command::new(&candidate)
+            .args([
+                "-I",
+                "-c",
+                "import os, sys; print(os.path.realpath(sys.executable))",
+            ])
+            .stdin(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        let found = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && !found.is_empty() {
+            return PathBuf::from(found);
+        }
+    }
+    panic!("this test needs a python3 to stand for the runtime's CPython");
+}
+
+/// A CPython tree at `prefix` whose interpreter is a stand-in: `bin/python3.11`
+/// (with `bin/python3`, a link beside it, as uv's trees have) and
+/// `lib/python3.11/os.py`. Its interpreter's path.
+#[cfg(unix)]
+fn stand_in_cpython(prefix: &Path, host: &Path, emulation: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = prefix.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let lib = prefix.join("lib").join("python3.11");
+    std::fs::create_dir_all(&lib).expect("lib");
+    std::fs::write(lib.join("os.py"), "").expect("os.py");
+    let quote = |path: &Path| {
+        let text = path.to_string_lossy().into_owned();
+        assert!(!text.contains('\''), "{text}");
+        format!("'{text}'")
+    };
+    let python = bin.join("python3.11");
+    std::fs::write(
+        &python,
+        format!(
+            "#!/bin/sh\nexec {} -I {} \"$0\" \"$@\"\n",
+            quote(host),
+            quote(emulation)
+        ),
+    )
+    .expect("interpreter");
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    std::os::unix::fs::symlink("python3.11", bin.join("python3")).expect("python3");
+    python
+}
+
+/// Where the venv's interpreter comes from, in one run of the installer.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VenvBase {
+    /// A CPython in `hermes-runtime/python`, the data folder reached
+    /// through a link (on macOS the temporary folder is one too).
+    Own,
+    /// A CPython outside the runtime.
+    Outside,
+    /// `hermes-runtime/python` is itself a link to a folder outside that
+    /// holds a CPython.
+    LinkedFolder,
+    /// A CPython in `hermes-runtime/python`, its standard library a link
+    /// to the one of a CPython outside.
+    LinkedStdlib,
+}
+
+/// Runs the real `managed_install.sh`, as `install_managed_hermes_runtime_unix`
+/// runs it, over a tree already extracted (no download), its upstream
+/// installer [`STUB_UPSTREAM_INSTALLER`]. Its exit status, the marker it
+/// wrote, if any, and its log.
+#[cfg(unix)]
+fn run_the_unix_installer(base: VenvBase) -> (bool, Option<String>, String) {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let root = scratch.path();
+    let host = host_python();
+    let emulation = root.join("cpython-in-a-venv.py");
+    std::fs::write(&emulation, CPYTHON_IN_A_VENV).expect("emulation");
+
+    let data = root.join("Application Support");
+    std::fs::create_dir_all(&data).expect("data");
+    let reached = if base == VenvBase::Own {
+        let link = root.join("data through a link");
+        std::os::unix::fs::symlink(&data, &link).expect("data link");
+        link
+    } else {
+        data
+    };
+    let runtime_dir = reached.join("hermes-runtime");
+    let install_dir = runtime_dir.join("hermes-agent");
+    let hermes_home = root.join("hermes-home");
+    std::fs::create_dir_all(install_dir.join("scripts")).expect("tree");
+    std::fs::write(install_dir.join("pyproject.toml"), "").expect("pyproject");
+    std::fs::write(
+        install_dir.join("scripts").join("install.sh"),
+        STUB_UPSTREAM_INSTALLER,
+    )
+    .expect("upstream");
+
+    let cpython = "cpython-3.11-stand-in";
+    let python_dir = runtime_dir.join(managed_install::PYTHON_DIR);
+    let outside = root.join("outside");
+    let outside_python = stand_in_cpython(&outside.join(cpython), &host, &emulation);
+    let base_python = match base {
+        VenvBase::Outside => outside_python,
+        VenvBase::LinkedFolder => {
+            std::os::unix::fs::symlink(&outside, &python_dir).expect("linked folder");
+            python_dir.join(cpython).join("bin").join("python3.11")
+        }
+        VenvBase::Own | VenvBase::LinkedStdlib => {
+            let own = stand_in_cpython(&python_dir.join(cpython), &host, &emulation);
+            if base == VenvBase::LinkedStdlib {
+                let stdlib = python_dir.join(cpython).join("lib").join("python3.11");
+                std::fs::remove_dir_all(&stdlib).expect("own stdlib");
+                std::os::unix::fs::symlink(
+                    outside.join(cpython).join("lib").join("python3.11"),
+                    &stdlib,
+                )
+                .expect("linked stdlib");
+            }
+            own
+        }
+    };
+
+    let out = std::process::Command::new("/bin/bash")
+        .arg("-c")
+        .arg(MANAGED_HERMES_INSTALL_SCRIPT)
+        .env("JUNE_HERMES_RUNTIME_DIR", &runtime_dir)
+        .env("JUNE_HERMES_INSTALL_DIR", &install_dir)
+        .env("JUNE_HERMES_HOME", &hermes_home)
+        .env("JUNE_HERMES_INSTALL_COMMIT", HERMES_AGENT_INSTALL_COMMIT)
+        .env("JUNE_HERMES_PATCHES", HERMES_MANAGED_PATCHES)
+        .env("JUNE_HERMES_SOURCE_TARBALL_URL", HERMES_SOURCE_TARBALL_URL)
+        .env(
+            "JUNE_HERMES_SOURCE_TARBALL_SHA256",
+            HERMES_SOURCE_TARBALL_SHA256,
+        )
+        .env("HERMES_HOME", &hermes_home)
+        .env("HERMES_INSTALL_DIR", &install_dir)
+        .env("UV_NO_CONFIG", "1")
+        .env("STUB_BASE_PYTHON", &base_python)
+        .stdin(Stdio::null())
+        .output()
+        .expect("the installer runs");
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        install_dir
+            .join("venv")
+            .join("bin")
+            .join("python")
+            .symlink_metadata()
+            .is_ok(),
+        "{base:?}: the venv stage did not run: {log}"
+    );
+    (
+        out.status.success(),
+        std::fs::read_to_string(runtime_dir.join(managed_install::MARKER)).ok(),
+        log,
+    )
+}
+
+/// The installer's check before its marker, run: over a venv built on the
+/// runtime's own CPython it writes its marker; over a venv built on a
+/// Python outside, through a linked `hermes-runtime/python`, or with a
+/// standard library linked from outside, it fails and writes none.
+#[cfg(unix)]
+#[test]
+fn the_unix_installer_writes_its_marker_only_over_its_own_python() {
+    let (succeeded, marker, log) = run_the_unix_installer(VenvBase::Own);
+    assert!(succeeded, "its own Python was refused: {log}");
+    let marker = marker.expect("the marker");
+    assert!(
+        marker.contains(&format!(r#""patches":"{HERMES_MANAGED_PATCHES}""#)),
+        "{marker}"
+    );
+    for base in [
+        VenvBase::Outside,
+        VenvBase::LinkedFolder,
+        VenvBase::LinkedStdlib,
+    ] {
+        let (succeeded, marker, log) = run_the_unix_installer(base);
+        assert!(!succeeded, "{base:?}: the install succeeded: {log}");
+        assert!(marker.is_none(), "{base:?}: the marker was written: {log}");
+        assert!(
+            log.contains("The runtime's Python lies outside"),
+            "{base:?}: {log}"
+        );
+    }
 }
 
 // --- The source guard (B3) ---------------------------------------------------
@@ -418,14 +732,18 @@ fn command_expression(text: &str, at: usize) -> &str {
     &text[start..]
 }
 
-/// No command in production is a name for the `PATH` to resolve: every
-/// `HermesCommandResolution` the crate builds outside the debug branch of
-/// `fallback_without_an_installed_runtime` takes its command from a path,
-/// with no literal in it. Whatever it is labelled.
+/// Every `HermesCommandResolution` the crate builds takes its command from
+/// one of these named expressions, and nothing else: the path a runtime was
+/// found at (`resolution_of`), the managed install's command
+/// (`after_install`), and, in the debug branch of
+/// `fallback_without_an_installed_runtime` only, the person's own Hermes
+/// and a `hermes` of the `PATH`. A new way to build a command, whatever it
+/// is labelled, fails here until it is named. What `resolution_of` does
+/// with a name the `PATH` would resolve is run, not read, by
+/// `a_found_runtime_runs_by_the_path_it_was_found_at`.
 #[test]
 fn a_release_command_is_always_a_path() {
-    let mut paths = 0;
-    let mut bare = Vec::new();
+    let mut built = Vec::new();
     for (file, text) in production_sources() {
         let text = squeeze(&text);
         // The debug branch of the fallback: past the release's refusal.
@@ -451,23 +769,39 @@ fn a_release_command_is_always_a_path() {
             let in_debug = debug_branch
                 .as_ref()
                 .is_some_and(|range| range.contains(&at));
-            if expression.contains('"') || !expression.ends_with(".to_string_lossy().into_owned()")
-            {
-                bare.push((file.clone(), expression.to_string(), in_debug));
-            } else {
-                paths += 1;
-            }
+            built.push((
+                file.to_string_lossy().replace('\\', "/"),
+                expression.to_string(),
+                in_debug,
+            ));
         }
     }
-    assert!(paths >= 3, "{paths} commands from a path");
+    built.sort();
+    let named = |file: &str, expression: &str, in_debug: bool| {
+        (file.to_string(), expression.to_string(), in_debug)
+    };
+    let mut expected = vec![
+        named(
+            "hermes_bridge.rs",
+            "found.command.to_string_lossy().into_owned()",
+            false,
+        ),
+        named(
+            "hermes_bridge/managed_install.rs",
+            "managed_command.to_string_lossy().into_owned()",
+            false,
+        ),
+        named(
+            "hermes_bridge.rs",
+            "command.to_string_lossy().into_owned()",
+            true,
+        ),
+        named("hermes_bridge.rs", r#""hermes".to_string()"#, true),
+    ];
+    expected.sort();
     assert_eq!(
-        bare,
-        vec![(
-            PathBuf::from("hermes_bridge.rs"),
-            r#""hermes".to_string()"#.to_string(),
-            true
-        )],
-        "a command that is not a path, outside the debug fallback"
+        built, expected,
+        "a command built from an expression this guard does not name"
     );
 }
 
@@ -526,6 +860,8 @@ fn the_launch_lets_the_build_decide_the_fallback() {
         ),
         ("fallback_without_an_installed_runtime(", 2),
         ("managed_install::after_install(", 1),
+        ("resolution_of(", 3),
+        ("returnresolution_of(found,cfg!(debug_assertions))", 2),
         ("user_local_hermes_command", 2),
         ("HermesCommandSource::UserLocalFallback", 1),
         ("HermesCommandSource::PathFallback", 1),

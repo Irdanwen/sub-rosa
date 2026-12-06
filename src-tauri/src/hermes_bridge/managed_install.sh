@@ -34,16 +34,27 @@ export UV_PYTHON_INSTALL_BIN=0
 export UV_LINK_MODE=copy
 mkdir -p "$python_dir"
 
-# The venv's interpreter, followed through every link, and the prefix its
-# standard library comes from, both lie in "$python_dir": a venv built on any
-# other Python fails the install, and no marker is written.
+# What the venv's interpreter runs from, each path followed to its end: the
+# interpreter, the prefix its standard library is found under, and every link
+# inside that prefix (the standard library's folder, a module, a binary).
+own_python_probe='import os, sys
+paths = [sys.executable, sys.base_prefix]
+for root, dirs, files in os.walk(os.path.realpath(sys.base_prefix)):
+    paths += [os.path.join(root, name) for name in dirs + files if os.path.islink(os.path.join(root, name))]
+for path in paths:
+    print(os.path.realpath(path))'
+
+# Every path the probe prints lies in "$python_dir", taken under the runtime's
+# folder resolved to its end but never through a link at "$python_dir"
+# itself: a "$python_dir" that is a link, a standard library linked from
+# elsewhere, or a venv built on any other Python fails the install, and no
+# marker is written.
 check_own_python() {
-  local own executable base found
-  own="$(cd -P "$python_dir" && pwd)"
-  [ -n "$own" ] || return 1
-  executable="$("$install_dir/venv/bin/python" -I -c 'import os, sys; print(os.path.realpath(sys.executable))')"
-  base="$("$install_dir/venv/bin/python" -I -c 'import os, sys; print(os.path.realpath(sys.base_prefix))')"
-  for found in "$executable" "$base"; do
+  local own probed found
+  own="$(cd -P "$runtime_dir" && pwd)/${python_dir##*/}"
+  probed="$("$install_dir/venv/bin/python" -I -c "$own_python_probe")" || return 1
+  [ -n "$probed" ] || return 1
+  while IFS= read -r found; do
     case "$found" in
       "$own"/*) ;;
       *)
@@ -51,7 +62,9 @@ check_own_python() {
         return 1
         ;;
     esac
-  done
+  done <<EOF
+$probed
+EOF
 }
 
 if [ ! -f "$install_dir/pyproject.toml" ] || [ ! -f "$install_dir/scripts/install.sh" ]; then
