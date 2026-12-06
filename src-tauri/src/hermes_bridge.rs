@@ -45,6 +45,12 @@ pub(crate) const HERMES_AGENT_INSTALL_COMMIT: &str = "3ef6bbd201263d354fd83ec55b
 /// The fork's patches a managed runtime carries (`scripts/patch-hermes-*.sh`,
 /// mirrored in `hermes_bridge/managed_install.*`). Recorded in `runtime.json`:
 /// a runtime installed before a patch was added is reinstalled, not kept.
+/// `own-python` (macOS and Linux, 2026-12-06): the venv is built on the
+/// runtime's own CPython in `hermes-runtime/python`, as on Windows, so a
+/// runtime whose venv links to a Python found elsewhere is reinstalled.
+#[cfg(not(target_os = "windows"))]
+const HERMES_MANAGED_PATCHES: &str = "cron-shadow,ws-origin,service-label,own-python";
+#[cfg(target_os = "windows")]
 const HERMES_MANAGED_PATCHES: &str = "cron-shadow,ws-origin,service-label";
 const HERMES_SOURCE_TARBALL_URL: &str =
     "https://github.com/NousResearch/hermes-agent/archive/3ef6bbd201263d354fd83ec55b3c306ded2eb72a.tar.gz";
@@ -6106,28 +6112,42 @@ async fn resolve_hermes_command(
     // The override, the bundled runtime or the managed one at the pin: the
     // same resolution the learned rules ask (lot C8.5, fifth pass, E1).
     if let Some(found) = headless::installed_hermes_runtime(app) {
-        return Ok(HermesCommandResolution {
-            command: found.command.to_string_lossy().into_owned(),
-            source: match found.from {
-                runtime_layout::InstalledFrom::Override => HermesCommandSource::EnvOverride,
-                runtime_layout::InstalledFrom::Bundled => HermesCommandSource::BundledRuntime,
-                runtime_layout::InstalledFrom::Managed => HermesCommandSource::ManagedRuntime,
-            },
-        });
+        return Ok(resolution_of(found));
     }
     let managed_command = managed_hermes_command(app)?;
-    let installed = install_managed_hermes_runtime(app, hermes_home).await;
-    if installed.is_ok() && managed_command.exists() {
-        return Ok(HermesCommandResolution {
-            command: managed_command.to_string_lossy().into_owned(),
-            source: HermesCommandSource::ManagedRuntime,
-        });
-    }
-    fallback_without_an_installed_runtime(
-        installed.err(),
-        cfg!(debug_assertions),
-        user_local_hermes_command,
+    // One install at a time; a caller that waited for another's install
+    // runs the runtime it left (asked again once the lock is held).
+    let installed = match managed_install::install_once(
+        &managed_install::INSTALL_LOCK,
+        || headless::installed_hermes_runtime(app),
+        || install_managed_hermes_runtime(app, hermes_home),
     )
+    .await
+    {
+        managed_install::InstallTurn::Installed(found) => return Ok(resolution_of(found)),
+        managed_install::InstallTurn::Ran(installed) => installed,
+    };
+    match managed_install::after_install(installed, &managed_command, managed_command.exists()) {
+        Ok(managed) => Ok(managed),
+        Err(install_error) => fallback_without_an_installed_runtime(
+            install_error,
+            cfg!(debug_assertions),
+            user_local_hermes_command,
+        ),
+    }
+}
+
+/// The command of a runtime `runtime_layout::installed_at` found: the
+/// override, the bundle, or the managed runtime at the pin.
+fn resolution_of(found: runtime_layout::Installed) -> HermesCommandResolution {
+    HermesCommandResolution {
+        command: found.command.to_string_lossy().into_owned(),
+        source: match found.from {
+            runtime_layout::InstalledFrom::Override => HermesCommandSource::EnvOverride,
+            runtime_layout::InstalledFrom::Bundled => HermesCommandSource::BundledRuntime,
+            runtime_layout::InstalledFrom::Managed => HermesCommandSource::ManagedRuntime,
+        },
+    }
 }
 
 /// What the app runs when it has no bundled runtime and its managed install
@@ -6297,12 +6317,8 @@ async fn install_managed_hermes_runtime_unix(
 ) -> Result<(), AppError> {
     let runtime_dir = managed_hermes_runtime_dir(app)?;
     let install_dir = runtime_dir.join("hermes-agent");
-    fs::create_dir_all(&runtime_dir)
+    managed_install::prepare_reinstall(&runtime_dir)
         .map_err(|error| AppError::new("hermes_runtime_install_failed", error.to_string()))?;
-    if install_dir.exists() && !managed_hermes_runtime_current(app)? {
-        fs::remove_dir_all(&install_dir)
-            .map_err(|error| AppError::new("hermes_runtime_install_failed", error.to_string()))?;
-    }
     let install_log = runtime_dir.join("install.log");
 
     let log_file = fs::OpenOptions::new()
@@ -6357,27 +6373,11 @@ async fn install_managed_hermes_runtime_unix(
         })?
     };
 
-    if !status.success() {
-        return Err(AppError::new(
-            "hermes_runtime_install_failed",
-            format!(
-                "Could not set up the built-in agent runtime. Install log: {}.",
-                install_log.display()
-            ),
-        ));
-    }
-
-    if !hermes_venv_command(&install_dir.join("venv")).exists() {
-        return Err(AppError::new(
-            "hermes_runtime_install_failed",
-            format!(
-                "Agent runtime setup completed but its command was not created. Install log: {}.",
-                install_log.display()
-            ),
-        ));
-    }
-
-    Ok(())
+    managed_install::install_outcome(
+        status.success(),
+        hermes_venv_command(&install_dir.join("venv")).exists(),
+        &install_log,
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -6387,12 +6387,8 @@ async fn install_managed_hermes_runtime_windows(
 ) -> Result<(), AppError> {
     let runtime_dir = managed_hermes_runtime_dir(app)?;
     let install_dir = runtime_dir.join("hermes-agent");
-    fs::create_dir_all(&runtime_dir)
+    managed_install::prepare_reinstall(&runtime_dir)
         .map_err(|error| AppError::new("hermes_runtime_install_failed", error.to_string()))?;
-    if install_dir.exists() && !managed_hermes_runtime_current(app)? {
-        fs::remove_dir_all(&install_dir)
-            .map_err(|error| AppError::new("hermes_runtime_install_failed", error.to_string()))?;
-    }
     let install_log = runtime_dir.join("install.log");
 
     let log_file = fs::OpenOptions::new()
@@ -6452,27 +6448,11 @@ async fn install_managed_hermes_runtime_windows(
         })?
     };
 
-    if !status.success() {
-        return Err(AppError::new(
-            "hermes_runtime_install_failed",
-            format!(
-                "Could not set up the built-in agent runtime. Install log: {}.",
-                install_log.display()
-            ),
-        ));
-    }
-
-    if !hermes_venv_command(&install_dir.join("venv")).exists() {
-        return Err(AppError::new(
-            "hermes_runtime_install_failed",
-            format!(
-                "Agent runtime setup completed but its command was not created. Install log: {}.",
-                install_log.display()
-            ),
-        ));
-    }
-
-    Ok(())
+    managed_install::install_outcome(
+        status.success(),
+        hermes_venv_command(&install_dir.join("venv")).exists(),
+        &install_log,
+    )
 }
 
 // Applies the fork's Hermes patches too: keep it in step with scripts/patch-hermes-*.sh.
@@ -7920,6 +7900,7 @@ pub(crate) mod jailed_git;
 // A trusted folder's hooks and commands, run by the app (ADR-0126).
 pub(crate) mod jailed_run;
 mod local_reads;
+mod managed_install;
 mod mcp_login;
 mod mcp_oauth_origin;
 pub(crate) mod process_kill;

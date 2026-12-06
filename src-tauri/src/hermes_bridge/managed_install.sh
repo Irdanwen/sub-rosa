@@ -10,6 +10,50 @@ source_tarball_sha256="${JUNE_HERMES_SOURCE_TARBALL_SHA256:?}"
 
 mkdir -p "$runtime_dir" "$hermes_home"
 
+# The runtime's interpreter is its own, under "$runtime_dir/python", as the
+# Windows installer does (ADR-0006, addendum 2026-12-06). Upstream's install.sh
+# runs `uv python find 3.11`, which takes any 3.11 already there (uv's own in
+# ~/.local/share/uv/python, one on the PATH), and its venv then links to that
+# interpreter, outside the app's folder. So no uv or Python setting comes from
+# the environment (an inherited UV_PYTHON, VIRTUAL_ENV, PYTHONHOME, a Termux
+# PREFIX that switches upstream to `python -m venv`), uv finds and installs a
+# CPython only there, links none into ~/.local/bin, and copies packages out of
+# its cache rather than hard-linking them. `check_own_python` holds the result.
+python_dir="$runtime_dir/python"
+for inherited in $(compgen -e); do
+  case "$inherited" in
+    UV_* | PYTHON* | VIRTUAL_ENV | CONDA_PREFIX | CONDA_DEFAULT_ENV | TERMUX_VERSION | PREFIX)
+      unset "$inherited"
+      ;;
+  esac
+done
+export UV_NO_CONFIG=1
+export UV_PYTHON_INSTALL_DIR="$python_dir"
+export UV_PYTHON_PREFERENCE=only-managed
+export UV_PYTHON_INSTALL_BIN=0
+export UV_LINK_MODE=copy
+mkdir -p "$python_dir"
+
+# The venv's interpreter, followed through every link, and the prefix its
+# standard library comes from, both lie in "$python_dir": a venv built on any
+# other Python fails the install, and no marker is written.
+check_own_python() {
+  local own executable base found
+  own="$(cd -P "$python_dir" && pwd)"
+  [ -n "$own" ] || return 1
+  executable="$("$install_dir/venv/bin/python" -I -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+  base="$("$install_dir/venv/bin/python" -I -c 'import os, sys; print(os.path.realpath(sys.base_prefix))')"
+  for found in "$executable" "$base"; do
+    case "$found" in
+      "$own"/*) ;;
+      *)
+        echo "The runtime's Python lies outside $own: ${found:-<none>}" >&2
+        return 1
+        ;;
+    esac
+  done
+}
+
 if [ ! -f "$install_dir/pyproject.toml" ] || [ ! -f "$install_dir/scripts/install.sh" ]; then
   tmp_dir="$(mktemp -d "$runtime_dir/download.XXXXXX")"
   cleanup() { rm -rf "$tmp_dir"; }
@@ -116,10 +160,12 @@ run_stage() {
 }
 
 run_stage venv
+check_own_python
 run_stage python-deps
 run_stage node-deps
 run_stage config
 run_stage complete
+check_own_python
 
 cat > "$runtime_dir/runtime.json" <<EOF
 {"source":"NousResearch/hermes-agent","commit":"$install_commit","patches":"${JUNE_HERMES_PATCHES:?}","installDir":"$install_dir"}

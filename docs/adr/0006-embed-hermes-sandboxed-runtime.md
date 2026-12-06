@@ -131,8 +131,7 @@ itself.** Every way the app chooses its runtime, and so its interpreter
 (`interpreter::find` reads it from that runtime's layout), now ends in one
 of three: the bundle (`Resources/native/hermes`, inside the signed app), the
 managed runtime in the app's data folder at the pin (`runtime.json`, written
-by the app's installer after it checked the source tarball's SHA-256), or a
-refusal. `fallback_without_an_installed_runtime` is the only way to the
+last by the app's installer, once every stage succeeded), or a refusal. `fallback_without_an_installed_runtime` is the only way to the
 person's own Hermes and to the `PATH`, and the launch passes it
 `cfg!(debug_assertions)`: a release refuses there, before looking at
 anything, with `hermes_runtime_missing` and the already translated sentence
@@ -140,8 +139,48 @@ of a damaged install ("Your assistant's tools cannot run because files they
 need are missing. Reinstall Sub Rosa, then open it again."); the install's
 own error, whose log path is English only, goes to the log. A debug build
 keeps both fallbacks for a developer's checkout. The managed runtime is
-launched only after its own install succeeded (`installed.is_ok()`), never
+launched only after its own install succeeded (`managed_install::after_install`
+over `install_outcome`: the installer exited 0 and left its command), never
 from what a failed one left.
+
+- *The managed runtime's interpreter is its own (second pass, same day).*
+  On Windows the installer always built the venv on a CPython it installed
+  in `hermes-runtime/python`. On macOS and Linux it did not: upstream's
+  `install.sh` runs `uv python find 3.11`, which took any 3.11 already there,
+  uv's own in `~/.local/share/uv/python` or one on the `PATH`, and the venv
+  linked to it (`venv/bin/python` and `pyvenv.cfg`'s `home` pointed into
+  `~/.local`, seen in both data folders of a development Mac). So the
+  "installed itself" above was false there: the managed runtime ran an
+  interpreter from the very folder this rule refuses. `managed_install.sh` now
+  does what the Windows one does: it drops every inherited `UV_*` and
+  `PYTHON*` setting, `VIRTUAL_ENV`, `CONDA_PREFIX` and Termux's `PREFIX`, and
+  sets `UV_PYTHON_INSTALL_DIR=$runtime_dir/python`,
+  `UV_PYTHON_PREFERENCE=only-managed`, `UV_PYTHON_INSTALL_BIN=0` (no link in
+  `~/.local/bin`) and `UV_LINK_MODE=copy` (no package hard-linked to uv's
+  cache). After the venv stage, and again just before the marker, it
+  resolves the venv's interpreter and the prefix its standard library comes
+  from, and fails the install, marker unwritten, when either lies outside
+  `hermes-runtime/python`. The patch list gains `own-python` on macOS and
+  Linux, so a runtime installed before is reinstalled, its interpreter with
+  it. An offline trial (network denied, the real script and upstream's real
+  venv stage over uv 0.12.8) built the venv inside with a person's Python
+  planted in `~/.local/share/uv/python`, on the `PATH` and in `UV_PYTHON`;
+  failed without a marker when the runtime had no CPython of its own and
+  none could be downloaded; and failed without a marker when the venv was
+  built on an outside interpreter. The same trial with the previous script
+  linked the venv into `~/.local`. Not proven: a full online install (the
+  dependency stages need the network).
+- *A marker certifies only the install that wrote it.* Before an installer
+  runs, the app removes a tree not at the pin together with its interpreter,
+  and always removes `runtime.json`, so a reinstall that fails halfway leaves
+  nothing a previous marker vouches for, and nothing `installed_at` takes
+  while it runs (`managed_install::prepare_reinstall`). One install runs at a
+  time in the process (`managed_install::INSTALL_LOCK`): the chat, Code mode,
+  the debug TUI and both homes share one `hermes-runtime`, and a caller that
+  waited for another's install asks `installed_at` again once it holds the
+  lock and runs what that install left. The lock is in-process only; a second
+  app process is not expected (the app is single-instance), and the command
+  line never installs.
 
 - *Nothing legitimate needs the fallback in a release.* Every release ships
   its bundle: macOS (`tauri.macos.conf.json`) and Windows NSIS
@@ -155,20 +194,35 @@ from what a failed one left.
   the app's team turns run on `runtime_choice` (bundle or managed at the pin).
   `hermes-smoke.ts` probes those folders itself and never launches the app.
 - *The managed runtime is trusted on the app's own install, not on a
-  fingerprint.* The code holds the source tarball's SHA-256, checked before
-  extraction, and the pin in `runtime.json`; it holds no fingerprint of the
-  built environment (a `uv` venv, not reproducible byte for byte), and macOS
-  gives the data folder no more protection than `~/.local`. A release with
-  its bundle never reaches the managed runtime (the bundle comes first), so
-  the residual case is a release whose bundle was removed. A manifest of the
-  installed tree, written at install and kept where the session cannot
-  write, would close it; none exists today, and it is not invented here.
+  fingerprint.* The code holds the source tarball's SHA-256 and the pin in
+  `runtime.json`. The SHA-256 is checked only when the tarball is
+  downloaded, before extraction: a source tree already extracted (its
+  `pyproject.toml` and `scripts/install.sh` present, its marker at the pin)
+  is reused by a reinstall without being checked again. The code holds no
+  fingerprint of the built environment (a `uv` venv, not reproducible byte
+  for byte), and macOS gives the data folder no more protection than
+  `~/.local`. A release with its bundle never reaches the managed runtime
+  (the bundle comes first), so the residual case is a release whose bundle
+  was removed. A manifest of the installed tree (source, venv and the
+  interpreter in `hermes-runtime/python`), written at install and kept where
+  the session cannot write, would close it; none exists today, and it is not
+  invented here.
 - Guards (`hermes_bridge/release_runtime_tests.rs`): a release refuses
   without asking for the person's own Hermes, whether or not the install
   failed; the refusal is the translated sentence; a debug build keeps its
-  fallbacks; and a source guard holds the launch to one call of the
-  fallback with `cfg!(debug_assertions)`, the managed runtime to a
-  succeeded install, and every other file of the crate away from the
+  fallbacks. The decisions are pure functions tested both ways: the launch
+  runs the managed command only for a succeeded install that left it; an
+  install succeeds only when its installer exited 0 and left its command;
+  `installed_at` refuses a managed tree with no marker, another commit or
+  older patches, and takes the same tree at the pin; a reinstall starts
+  without the last marker; a second install waits and finds the first one's
+  runtime. The installer script is read for its own interpreter and the
+  check before its marker. The source guards hold properties of the whole
+  crate rather than names: every command built outside the debug branch of
+  the fallback is a path with no literal in it, and every function that runs
+  a managed install script returns the outcome of that script's exit
+  status. A guard also holds the launch to one call of the fallback with
+  `cfg!(debug_assertions)` and keeps every other file away from the
   user-local Hermes and the `PATH` fallback. That no release profile turns
   debug assertions back on stays the interpreter's guard.
 
