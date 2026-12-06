@@ -173,7 +173,7 @@ acts on text that is already written. On a phone it is *docked* above the
 keyboard for as long as the editor has focus, because making a selection with
 a thumb is the hard part and a control that only exists afterwards is a control
 nobody finds.
-_Avoid_: format bar, ribbon (there is no ribbon, deliberately), bubble menu.
+_Avoid_: format bar (that is the **formatting bar**), ribbon, bubble menu.
 
 **Note palette**:
 The `/` menu in the note body, which inserts a block at the caret. Desktop
@@ -182,6 +182,24 @@ the keyboard. Distinct from the **selection toolbar**, which acts on text that
 is already written.
 _Avoid_: slash command (that is the composer's, and it does other things),
 block menu.
+
+**Formatting bar** (word processor mode):
+An optional fixed row of controls across the top of a note on the desktop,
+switched on and off by one toggle and remembered for every note. Off by
+default, because a permanent band costs a note its quiet. While it is on, the
+**selection toolbar** keeps only what the bar has not got (the rewrite and
+**ask about a selection**), so no control shows twice. Like every note control,
+it writes only what the markdown holds.
+_Avoid_: ribbon, toolbar alone (there are several), word processor (that is the
+mode's name, not the bar's).
+
+**Block handle**:
+The "+" and grip beside the block under the pointer, on the desktop: "+" opens
+the **note palette** on a new line below, the grip drags the block or opens what
+can be done to it (turn into, duplicate, delete, a table's rows and columns).
+The keyboard reaches the same moves with ⌥⇧↑/↓ and Escape.
+_Avoid_: drag handle (it does more than drag), block menu (that is what the
+grip opens).
 
 **Canvas**:
 A note opened beside the chat (a split view on the desktop, a screen of its
@@ -204,6 +222,77 @@ _Avoid_: diff, patch, edit (that is what the person does by typing).
 chat composer as a markdown quote, taken once by whichever composer is on
 screen or mounts next. It changes nothing in the note.
 _Avoid_: share selection, send to chat.
+
+**Note image** (image de note):
+A picture placed in a note body, written `![caption](note-asset:<id>)` with an
+optional `{width=N%}`. The **note asset** is its file, named by its content
+and kept for as long as a note on the device cites it, then a day longer
+than "Recently deleted" keeps a note (ADR-0171). A note image that has not reached this device yet says
+so; it is never a broken image.
+_Avoid_: attachment (that is a file given to the assistant), artifact (that is
+a Studio gallery file), media (that is Studio's generated media).
+
+**Pending image** (image en cours):
+A note image still being generated, written `![caption](note-job:<id>)`: the
+id is the durable render (`media_jobs`) that will become its file (ADR-0177).
+The note shows the Studio's veil in its place, then the picture, wherever the
+note is when it lands; a failure stays in place with the next thing to do.
+**Illustrate** (illustrer) is the gesture that asks for one: from `/`, from a
+passage (a private text model drafts the prompt, which the person edits
+before anything is spent), or in place of a picture, where the result is a
+**replacement offer** that changes nothing until it is picked (ADR-0038).
+_Avoid_: placeholder (that is the upload marker of a file being copied in),
+generation (too vague: say pending image or render).
+
+**Callout** (encadré):
+A quote that says what kind of thing it holds: info, tip, important, warning
+or caution, written `> [!NOTE]` and so on. The kind is carried by its label,
+never by colour alone.
+_Avoid_: alert, admonition, banner (that is the app's notice strip).
+
+**Collapsible** (dépliable):
+A summary line and the blocks it hides, written
+`<details><summary>…</summary> … </details>`. Open or closed is the reader's
+state and is not stored.
+_Avoid_: accordion, toggle (that is a switch in Settings).
+
+**Columns** (colonnes):
+Blocks side by side, written `:::columns`, one `:::column` per column, each
+closed by `:::`. On a phone they read one under the other.
+_Avoid_: layout, grid.
+
+**Page break** (saut de page):
+Where a printed or exported note starts a new page, written
+`<!-- pagebreak -->`. On screen it is a quiet line.
+_Avoid_: divider (that is the horizontal rule, `---`).
+
+**Table of contents** (sommaire):
+`[[toc]]` on a line of its own: the note's headings, read off the note each
+time it is shown. It stores nothing.
+_Avoid_: outline, index (that is search's).
+
+**Link card** (carte de lien):
+A link given a line of its own, `<https://…>`, shown as a card with its host.
+Nothing is fetched to fill it.
+_Avoid_: embed, preview, unfurl (all promise a fetch that does not happen).
+
+**Note export** (export de la note):
+The note written as a file: PDF, Word document or Markdown, on A4 or US
+Letter paper, laid out and written by the app on every shell (ADR-0176). The
+PDF's side panel of headings is its **bookmarks**.
+_Avoid_: print (nothing goes through a print dialog), outline (the PDF term
+for bookmarks, and the table of contents' _Avoid_).
+
+**Page view** (vue Page):
+The note shown on the paper its PDF export prints it on, A4 or US Letter,
+sheet after sheet on a desk: the same margins and type, the title at the top
+of the first page, the running header from the second, "page / pages" at each
+foot, and every break the file will have, written (**page break**) or
+computed. It stays a note that can be edited, and nothing it draws enters the
+markdown. Turned on or off for every note at once, from the note's header; the
+paper is the export's own choice; never on a phone.
+_Avoid_: print preview (nothing is printed), page layout (the note has none of
+its own: the page is the export's), reading mode (that is "Read").
 
 ### Imports (fork)
 

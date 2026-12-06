@@ -21,7 +21,7 @@ const MARGIN_TOP: f32 = 64.0;
 const MARGIN_BOTTOM: f32 = 64.0;
 
 /// Helvetica advance widths for WinAnsi codes 32 to 255, from the font's AFM.
-const HELVETICA: [u16; 224] = [
+pub(crate) const HELVETICA: [u16; 224] = [
     278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
     556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667,
     611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
@@ -37,7 +37,7 @@ const HELVETICA: [u16; 224] = [
 ];
 
 /// Helvetica-Bold advance widths for WinAnsi codes 32 to 255.
-const HELVETICA_BOLD: [u16; 224] = [
+pub(crate) const HELVETICA_BOLD: [u16; 224] = [
     278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
     556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667,
     611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
@@ -87,7 +87,7 @@ impl Font {
 }
 
 /// The WinAnsi byte for a character, `None` to drop it.
-fn win_ansi(c: char) -> Option<u8> {
+pub(crate) fn win_ansi(c: char) -> Option<u8> {
     let code = u32::from(c);
     let mapped = match c {
         '\t' => b' ',
@@ -145,7 +145,7 @@ fn encode(text: &str) -> Vec<u8> {
 
 /// A literal PDF string: parentheses and backslashes escaped, anything
 /// outside printable ASCII as an octal escape so the file stays ASCII.
-fn pdf_string(bytes: &[u8]) -> String {
+pub(crate) fn pdf_string(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() + 2);
     out.push('(');
     for byte in bytes {
@@ -164,7 +164,7 @@ fn pdf_string(bytes: &[u8]) -> String {
 
 /// Text for the document's Info dictionary, which may hold any character:
 /// UTF-16BE with a byte order mark, as a hex string.
-fn pdf_text_string(text: &str) -> String {
+pub(crate) fn pdf_text_string(text: &str) -> String {
     let mut out = String::from("<FEFF");
     for unit in text.encode_utf16() {
         out.push_str(&format!("{unit:04X}"));

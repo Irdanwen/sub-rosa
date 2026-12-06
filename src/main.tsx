@@ -99,6 +99,12 @@ const MobileApp = recoverableView(
 );
 const Shell = isMobilePlatform() ? MobileApp : App;
 
+// A note's generated pictures land whichever screen is showing, the note's or
+// another (ADR-0177): one observer for the window, for both shells.
+void import("./lib/note-illustration").then(({ observeNoteIllustrations }) =>
+  observeNoteIllustrations(),
+);
+
 /** Re-mounts the shell when the language changes, so every sentence follows. */
 function LocaleRoot() {
   const version = useLocaleVersion();
