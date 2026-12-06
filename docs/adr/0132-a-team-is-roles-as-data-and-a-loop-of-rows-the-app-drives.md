@@ -1144,15 +1144,34 @@ command did the same (`code_team_loop_start`).
   and git still answers "Filename too long", the row goes `discarded` with
   the named refusal as its reason, and whoever asks for that card's tree
   again gets the same refusal without git being asked: a durable row is
-  never left `creating` for a replay to meet the same failure. Any other
-  failure of `git worktree add` (a lock another tree holds, say) keeps the
-  row `creating`, re-driven as ADR-0018 wants.
+  never left `creating` for a replay to meet the same failure. Git's second
+  message is read too: where the task's branch is already there (`-b`
+  fails for that), the checkout of the branch is what says "Filename too
+  long". The branch `-b` made for the row is removed while it is empty
+  (`update-ref -d` with the base as its old value); a branch with a commit
+  of its own is kept. Any other failure of `git worktree add` (a lock
+  another tree holds, say) keeps the row `creating`, re-driven as ADR-0018
+  wants.
 - **A path made too long during the turn.** No launch check can see what a
   builder writes: Rust writes a file of 270 characters without trouble, and
-  git then cannot stage it. `commit_work` fails whole, with the refusal by
-  name (`code_team_windows_long_path`) and its remedy (`core.longpaths`, or
-  a shorter path) in place of git's words; nothing is committed or merged,
-  the file stays where it was written and the tree is kept for the pilot.
+  git then cannot stage it. A FOLDER made too long is worse: git's status
+  only warns "could not open directory", exits 0 and lists nothing under
+  it, so a commit of what it listed would merge part of the work in silence
+  (audit of this pass, pass 2, M1). Reading git's error output is not
+  enough, so before anything is staged, under Windows and without
+  `core.longpaths`, `commit_work` walks the tree itself
+  (`trees::too_long_in_tree`, through the standard library, which opens long
+  paths) and measures every name in UTF-16 units from the tree's path: a
+  folder past 247, a file or a link past 259 (the limits a tree is made
+  under, so that what is committed can always be made again as a tree). It
+  does not go into `.git`, a folder holding one, or what git ignores (`git
+  ls-files --others --ignored --directory`); an empty folder past 247 is
+  refused too, the cautious side. `commit_work` then fails whole, with the
+  refusal by name (`code_team_windows_long_path`, the name and its length
+  in the sentence) and its remedy (`core.longpaths`, or a shorter path);
+  git's "Filename too long" at the status or the staging is said the same
+  way. Nothing is committed or merged, every file stays where it was
+  written and the tree is kept for the pilot.
 - **Tests.** The skip of `parallel::tests_support::skip` under Windows is gone
   and the bench spells its folders as the app does; the D5 test now demands
   that the launch starts and the first tree is made on every system. The path
@@ -1160,8 +1179,13 @@ command did the same (`code_team_loop_start`).
   the launch's plain record, its refusals of a share, of a long verbatim
   path and of a device path, the loop folder's spelling, the long tree
   (refused, then made once `core.longpaths` is set), an inner folder at 252
-  refused and at 247 taken, a `creating` row given up by name, and a path
-  made too long in the turn run under Windows. Pure tests hold what the
+  refused and at 247 taken, a `creating` row given up by name with its empty
+  branch removed, a task's branch already there with a folder too long
+  (given up by name, its commit kept), and a file and a folder made too long
+  in the turn (refused with nothing committed, then committed whole once
+  shorter, an ignored one no refusal) run under Windows. The walk itself and
+  a lock on the branch (the row stays `creating`, then the tree is made) run
+  on every system. Pure tests hold what the
   audit's mutants showed untested: a verbatim name Win32 would change stays
   verbatim, `core.longpaths=false` refuses, and names are counted in UTF-16
   units. A guard makes the two cleanup tests fail if Windows records a
