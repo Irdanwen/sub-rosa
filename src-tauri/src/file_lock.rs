@@ -161,4 +161,79 @@ mod tests {
         drop(held);
         assert!(Locked::try_take(open(&path)).unwrap().is_some());
     }
+
+    /// A child spawned with a copy of the descriptor, killed and reaped
+    /// whatever the test's outcome.
+    #[cfg(unix)]
+    struct Keeper(std::process::Child);
+
+    #[cfg(unix)]
+    impl Keeper {
+        /// `sleep`, whose stdin is a copy of `held`'s open file: the same
+        /// lock, kept for as long as the child lives.
+        fn spawn(held: &Locked) -> Self {
+            let mut command = std::process::Command::new("sleep");
+            command
+                .arg("30")
+                .stdin(std::process::Stdio::from(held.try_clone().unwrap()))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let child = command.spawn().unwrap();
+            // The command keeps this process's copy until it drops: only the
+            // child's copy is left after this.
+            drop(command);
+            Self(child)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Keeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The crash stand-in is faithful: a process that dies has its file
+    /// closed, never unlocked, so a child still holding a copy of the
+    /// descriptor keeps the lock. That is what lets a test see a tool that
+    /// inherited the follower's lock (`provenance::journal::die_for_tests`);
+    /// a stand-in that unlocked would hide it. A drop, by contrast, unlocks
+    /// for every copy at once, the child's included.
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_stand_in_leaves_the_lock_to_a_child_s_copy_where_a_drop_frees_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.lock");
+
+        let held = Locked::try_take(open(&path)).unwrap().expect("free");
+        let keeper = Keeper::spawn(&held);
+        held.close_as_a_crash();
+        assert!(
+            Locked::try_take(open(&path)).unwrap().is_none(),
+            "a crash stand-in gave the lock back while a child holds a copy"
+        );
+        drop(keeper);
+
+        // Reaped: the last copy is closed. Taken in a loop for a bounded
+        // while only because another test's spawning child may still hold a
+        // copy for an instant (the module's note on crashes).
+        let given_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let held = loop {
+            if let Some(held) = Locked::try_take(open(&path)).unwrap() {
+                break held;
+            }
+            assert!(
+                std::time::Instant::now() < given_up,
+                "the lock outlived the child that held its last copy"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let _keeper = Keeper::spawn(&held);
+        drop(held);
+        assert!(
+            Locked::try_take(open(&path)).unwrap().is_some(),
+            "a drop left the lock to a child's copy"
+        );
+    }
 }
