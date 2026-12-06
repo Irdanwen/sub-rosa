@@ -1,10 +1,13 @@
-// The gallery tab: everything the Studio made, organised the way a person
-// keeps photos. Kinds and favourites to narrow it, collections shown as
-// folders, a long press for what can be done to one item, a drag to select
-// many, a pinch to change how many fit on a row, and a hidden section kept out
-// of the way. Organisation is stored natively and travels with the account
-// (ADR-0073); posters and measures come filed with each item, so a tile paints
-// without decoding anything.
+// The gallery and a project's media on the phone (ADR-0170): everything the
+// Studio made, or one project's files, organised the way a person keeps
+// photos. Kinds, favourites, imports and 4K to narrow it, collections, a long
+// press for what can be done to one item, a drag to select many, a pinch to
+// change how many fit on a row, and a hidden section kept out of the way.
+// Files come in from Photos or Files; a render that lands rises into place
+// once, with the chime, by the same rule as the desktop (lib/studio/arrival).
+// Organisation is stored natively and travels with the account (ADR-0073);
+// posters and measures come filed with each item, so a tile paints without
+// decoding anything.
 
 import { IconHeart as IconHeartFilled } from "central-icons-filled/IconHeart";
 import { IconPlay } from "central-icons-filled/IconPlay";
@@ -18,6 +21,7 @@ import { IconFolderAddRight } from "central-icons/IconFolderAddRight";
 import { IconHeart } from "central-icons/IconHeart";
 import { IconLayoutGrid1 } from "central-icons/IconLayoutGrid1";
 import { IconMagnifyingGlass } from "central-icons/IconMagnifyingGlass";
+import { IconPlusMedium } from "central-icons/IconPlusMedium";
 import { IconMicrophone } from "central-icons/IconMicrophone";
 import { IconShareOs } from "central-icons/IconShareOs";
 import { IconSoundFx } from "central-icons/IconSoundFx";
@@ -43,6 +47,9 @@ import { t } from "../../../../lib/i18n";
 import { useLongPress } from "../../../../lib/long-press";
 import { isMobilePlatform } from "../../../../lib/mobile";
 import { deleteArtifact } from "../../../../lib/studio/artifacts";
+import { useArrivalMarks } from "../../../../lib/studio/arrival";
+import { messageFromError } from "../../../../lib/errors";
+import { assetKindOf, importAssetFile } from "../../../../lib/studio/import-asset";
 import { darkroomSeed, darkroomWave } from "../../../../lib/studio/darkroom";
 import {
   canMark,
@@ -61,6 +68,7 @@ import {
   AUDIO_KINDS,
   filedOutOfView,
   type GalleryView,
+  inProject,
   visibleArtifacts,
 } from "../../../../lib/studio/gallery-view";
 import { requestRetouch, shareVersionFile } from "../../../../lib/studio/retouch/jobs";
@@ -104,8 +112,14 @@ function Portal({ children }: { children: ReactNode }) {
   return createPortal(children, sheetHost());
 }
 
+/** What the import button offers: the kinds the Studio keeps. On a phone the
+ * picker it opens is the system's: Photos, the camera, or Files. */
+const IMPORT_ACCEPT = "image/*,video/*,audio/*";
+
 export function StudioGallery({
-  items,
+  items: everything,
+  projectId,
+  onImported,
   onOpen,
   onChanged,
   onContinueShot,
@@ -114,13 +128,20 @@ export function StudioGallery({
   libraryVersion = 0,
 }: {
   items: StudioArtifact[];
+  /** A project's media rather than the whole gallery: only its files, and
+   * the views a creation needs (imported, 4K). */
+  projectId?: string;
+  /** Offers the import button, and files what it brought in where it
+   * belongs (the project). Never throws. */
+  onImported?: (artifact: StudioArtifact) => Promise<void>;
   /** Opens one item in the viewer, with the list it was opened from (for
    * swiping to the next one). */
   onOpen: (artifact: StudioArtifact, among: StudioArtifact[]) => void;
   onChanged: () => void;
   onContinueShot?: (artifact: StudioArtifact) => void;
   onReusePrompt?: (artifact: StudioArtifact) => void;
-  pending?: { key: string }[];
+  /** Renders on their way, with what was asked when a row says it. */
+  pending?: { key: string; label?: string }[];
   /** Bumped by whoever else changes marks (the viewer), so the grid rereads. */
   libraryVersion?: number;
 }) {
@@ -142,6 +163,24 @@ export function StudioGallery({
   const [confirmDelete, setConfirmDelete] = useState<StudioArtifact[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [importing, setImporting] = useState(0);
+  const [importError, setImportError] = useState<string | null>(null);
+  const importInput = useRef<HTMLInputElement>(null);
+
+  // What this grid holds: a project's files, or every file. Everything a
+  // count or a cover reads is scoped the same way.
+  const items = useMemo(
+    () =>
+      projectId === undefined
+        ? everything
+        : everything.filter((item) => inProject(item, projectId)),
+    [everything, projectId],
+  );
+  // A render that lands here rises into place once, and the chime says so.
+  const { arrived, observe, settle } = useArrivalMarks();
+  useEffect(() => {
+    observe(items);
+  }, [items, observe]);
 
   const refreshLibrary = useCallback(() => {
     loadLibrary()
@@ -181,6 +220,37 @@ export function StudioGallery({
     [refreshLibrary],
   );
 
+  /** Files picked in Photos or Files: each is brought in as an import, then
+   * where it belongs. One that fails says why; the others go on. */
+  const importFiles = useCallback(
+    async (files: File[]) => {
+      const usable = files.flatMap((file) => {
+        const kind = assetKindOf(file);
+        return kind ? [{ file, kind }] : [];
+      });
+      setImportError(
+        usable.length < files.length
+          ? t("Only pictures, clips and sounds can be brought in.")
+          : null,
+      );
+      if (usable.length === 0) return;
+      setImporting((count) => count + usable.length);
+      for (const { file, kind } of usable) {
+        try {
+          const artifact = await importAssetFile(file, kind);
+          await onImported?.(artifact);
+        } catch (cause) {
+          setImportError(messageFromError(cause));
+        } finally {
+          setImporting((count) => count - 1);
+        }
+      }
+      hapticNotify("success");
+      onChanged();
+    },
+    [onImported, onChanged],
+  );
+
   const exitSelection = useCallback(() => {
     setSelecting(false);
     setSelected(new Set());
@@ -192,8 +262,8 @@ export function StudioGallery({
   );
 
   const visible = useMemo(
-    () => visibleArtifacts(items, library, { view, collectionId, query }),
-    [items, library, view, collectionId, query],
+    () => visibleArtifacts(everything, library, { view, collectionId, query, projectId }),
+    [everything, library, view, collectionId, query, projectId],
   );
 
   const groups = useMemo(() => {
@@ -319,7 +389,7 @@ export function StudioGallery({
         label: mark?.favorite ? t("Remove from favorites") : t("Add to favorites"),
         onAction: () => applyMarks([artifact], { favorite: !mark?.favorite }),
       });
-      actions.push({ label: t("Add to a folder"), onAction: () => setFiling([artifact]) });
+      actions.push({ label: t("Add to a collection"), onAction: () => setFiling([artifact]) });
     }
     if (isMobilePlatform()) {
       actions.push({
@@ -369,24 +439,102 @@ export function StudioGallery({
     return actions;
   };
 
-  const tabs: { id: View; label: string }[] = [
-    { id: "all", label: t("All") },
-    { id: "image", label: t("Images") },
-    { id: "video", label: t("Videos") },
-    { id: "audio", label: t("Sounds") },
-    { id: "favorites", label: t("Favorites") },
-    { id: "collections", label: t("Folders") },
-  ];
+  // A project's media offers what a creation needs, as on the desktop: what
+  // came from outside, and what is 4K or larger.
+  const tabs: { id: View; label: string }[] =
+    projectId === undefined
+      ? [
+          { id: "all", label: t("All") },
+          { id: "image", label: t("Images") },
+          { id: "video", label: t("Videos") },
+          { id: "audio", label: t("Audio") },
+          { id: "favorites", label: t("Favorites") },
+          { id: "collections", label: t("Collections") },
+        ]
+      : [
+          { id: "all", label: t("All") },
+          { id: "favorites", label: t("Favorites") },
+          { id: "imported", label: t("Imported") },
+          { id: "4k", label: t("4K") },
+          { id: "image", label: t("Images") },
+          { id: "video", label: t("Videos") },
+          { id: "audio", label: t("Audio") },
+          { id: "collections", label: t("Collections") },
+        ];
   const openCollection = library.collections.find((entry) => entry.id === collectionId);
   const showingFolders = view === "collections" && !collectionId;
 
+  const importInputElement = onImported ? (
+    <input
+      ref={importInput}
+      type="file"
+      accept={IMPORT_ACCEPT}
+      multiple
+      hidden
+      onChange={(event) => {
+        const files = [...(event.target.files ?? [])];
+        event.target.value = "";
+        void importFiles(files);
+      }}
+    />
+  ) : null;
+  // A round button beside the density one, so the search keeps its width;
+  // the system's picker offers Photos, the camera and Files.
+  const importButton = onImported ? (
+    <button
+      type="button"
+      className="mobile-gallery-round mobile-gallery-import"
+      aria-label={t("Import")}
+      title={t("Import")}
+      disabled={importing > 0}
+      onClick={() => importInput.current?.click()}
+    >
+      {importing > 0 ? <Spinner /> : <IconPlusMedium size={18} aria-hidden />}
+    </button>
+  ) : null;
+  const importStatus =
+    importing > 0 || importError ? (
+      <p
+        className="mobile-gallery-notice mobile-gallery-import-status"
+        role={importError ? "alert" : "status"}
+      >
+        {importing > 0
+          ? importing === 1
+            ? t("Bringing in 1 file")
+            : t("Bringing in {count} files", { count: importing })
+          : importError}
+      </p>
+    ) : null;
+
   if (items.length === 0 && pending.length === 0) {
-    return (
+    return projectId === undefined ? (
       <EmptyState
         icon={<IconCameraSparkle size={28} />}
         title={t("Nothing generated yet")}
         description={t("Images, videos and audio you make in Studio collect here, on this device.")}
       />
+    ) : (
+      <div className="mobile-gallery-empty-project">
+        <EmptyState
+          icon={<IconCameraSparkle size={28} />}
+          title={t("Nothing in this project yet")}
+          description={t(
+            "What you make in this project lands here. You can also bring in photos, clips and sounds.",
+          )}
+        />
+        {onImported ? (
+          <button
+            type="button"
+            className="mobile-chip-button"
+            disabled={importing > 0}
+            onClick={() => importInput.current?.click()}
+          >
+            {t("Import")}
+          </button>
+        ) : null}
+        {importInputElement}
+        {importStatus}
+      </div>
     );
   }
 
@@ -398,8 +546,8 @@ export function StudioGallery({
           <input
             type="search"
             value={query}
-            placeholder={t("Search the gallery")}
-            aria-label={t("Search the gallery")}
+            placeholder={projectId === undefined ? t("Search the gallery") : t("Search media")}
+            aria-label={projectId === undefined ? t("Search the gallery") : t("Search media")}
             onChange={(event) => setQuery(event.target.value)}
           />
         </label>
@@ -414,6 +562,8 @@ export function StudioGallery({
         >
           <IconLayoutGrid1 size={18} aria-hidden />
         </button>
+        {selecting ? null : importButton}
+        {importInputElement}
         <button
           type="button"
           className="mobile-gallery-text-button"
@@ -422,6 +572,7 @@ export function StudioGallery({
           {selecting ? t("Done") : t("Select")}
         </button>
       </div>
+      {importStatus}
       <fieldset className="mobile-gallery-tabs" aria-label={t("Show")}>
         {tabs.map((tab) => (
           <button
@@ -452,7 +603,11 @@ export function StudioGallery({
             }}
           >
             <IconChevronLeftMedium size={18} aria-hidden />
-            {openCollection ? t("Folders") : t("Gallery")}
+            {openCollection
+              ? t("Collections")
+              : projectId === undefined
+                ? t("Gallery")
+                : t("Media")}
           </button>
           <h3 className="mobile-gallery-crumb-title">
             {openCollection ? openCollection.name : t("Hidden")}
@@ -481,7 +636,7 @@ export function StudioGallery({
             <span className="mobile-gallery-folder-cover">
               <IconFolderAddRight size={26} aria-hidden />
             </span>
-            <span className="mobile-gallery-folder-name">{t("New folder")}</span>
+            <span className="mobile-gallery-folder-name">{t("New collection")}</span>
           </button>
           {library.collections.map((collection) => {
             const inside = items.filter(
@@ -516,6 +671,11 @@ export function StudioGallery({
                 {pending.map((entry) => (
                   <span key={entry.key} className="mobile-gallery-tile stage-pending">
                     <span className="mobile-studio-pending-label">{t("Rendering")}</span>
+                    {entry.label?.trim() ? (
+                      <span className="mobile-gallery-pending-prompt" aria-hidden>
+                        {entry.label}
+                      </span>
+                    ) : null}
                   </span>
                 ))}
               </div>
@@ -528,9 +688,9 @@ export function StudioGallery({
                 : view === "favorites"
                   ? t("Press and hold an item to add it to your favorites.")
                   : openCollection
-                    ? t("This folder is empty. Press and hold an item to add it here.")
+                    ? t("This collection is empty. Press and hold an item to add it here.")
                     : filedOutOfView(items, library, view)
-                      ? t("Everything here is in a folder. Open Folders, or search.")
+                      ? t("Everything here is in a collection. Open Collections, or search.")
                       : t("Nothing here yet.")}
             </p>
           ) : (
@@ -546,6 +706,8 @@ export function StudioGallery({
                       favorite={Boolean(markOf(library, item)?.favorite)}
                       selecting={selecting}
                       selected={selected.has(item.path)}
+                      arrived={arrived.has(item.id)}
+                      onArrived={() => settle(item.id)}
                       onTap={() => (selecting ? toggle(item.path) : onOpen(item, visible))}
                       onHold={() => {
                         if (selecting) toggle(item.path);
@@ -592,7 +754,7 @@ export function StudioGallery({
           </span>
           <div className="mobile-gallery-select-actions">
             <SelectAction
-              label={t("Add to a folder")}
+              label={t("Add to a collection")}
               icon={<IconFolder1 size={20} aria-hidden />}
               disabled={selectedItems.length === 0}
               onAction={() => setFiling(selectedItems)}
@@ -653,15 +815,15 @@ export function StudioGallery({
       {filing ? (
         <Portal>
           <OptionSheet
-            title={t("Add to a folder")}
+            title={t("Add to a collection")}
             options={[
               ...library.collections.map((collection) => ({
                 value: collection.id,
                 label: collection.name,
               })),
-              { value: "__new", label: t("New folder") },
+              { value: "__new", label: t("New collection") },
               ...(filing.some((item) => markOf(library, item)?.collectionId)
-                ? [{ value: "__none", label: t("Take out of its folder") }]
+                ? [{ value: "__none", label: t("Take out of its collection") }]
                 : []),
             ]}
             selected={filing.length === 1 ? (markOf(library, filing[0])?.collectionId ?? "") : ""}
@@ -683,8 +845,8 @@ export function StudioGallery({
 
       {naming ? (
         <NameSheet
-          title={naming.mode === "create" ? t("New folder") : t("Rename folder")}
-          label={t("Folder name")}
+          title={naming.mode === "create" ? t("New collection") : t("Rename collection")}
+          label={t("Collection name")}
           initialValue={naming.mode === "rename" ? naming.collection.name : ""}
           confirmLabel={naming.mode === "create" ? t("Create") : t("Rename")}
           onClose={() => setNaming(null)}
@@ -719,7 +881,7 @@ export function StudioGallery({
                 onAction: () => setNaming({ mode: "rename", collection: collectionMenu }),
               },
               {
-                label: t("Delete the folder"),
+                label: t("Delete the collection"),
                 destructive: true,
                 onAction: () => {
                   const target = collectionMenu;
@@ -727,7 +889,7 @@ export function StudioGallery({
                     .then(() => {
                       if (collectionId === target.id) setCollectionId(null);
                       refreshLibrary();
-                      flash(t("Folder deleted. Its items are still in the gallery."));
+                      flash(t("Collection deleted. Its items are still in the gallery."));
                     })
                     .catch(() => hapticNotify("error"));
                 },
@@ -839,6 +1001,8 @@ function GalleryTile({
   favorite,
   selecting,
   selected,
+  arrived,
+  onArrived,
   onTap,
   onHold,
 }: {
@@ -848,6 +1012,9 @@ function GalleryTile({
   favorite: boolean;
   selecting: boolean;
   selected: boolean;
+  /** Just landed: it rises into place once (lib/studio/arrival.ts). */
+  arrived?: boolean;
+  onArrived?: () => void;
   onTap: () => void;
   onHold: () => void;
 }) {
@@ -872,7 +1039,18 @@ function GalleryTile({
       : undefined;
 
   return (
-    <div className="mobile-gallery-item" data-feed={feed ? "true" : undefined}>
+    <div
+      className="mobile-gallery-item"
+      data-feed={feed ? "true" : undefined}
+      data-arrived={arrived ? "true" : undefined}
+      onAnimationEnd={
+        arrived
+          ? (event) => {
+              if (event.target === event.currentTarget) onArrived?.();
+            }
+          : undefined
+      }
+    >
       <button
         ref={ref}
         type="button"

@@ -18,6 +18,10 @@ export interface CreationPlace {
   /** Files a file that was just saved into the project. Never throws: the
    * file is in the gallery whatever happens here, and the space says so. */
   file: (artifactId: string) => Promise<void>;
+  /** How the screens draw themselves in it: the desktop's left panel (the
+   * default), or the phone's dock, which files the same way but keeps its
+   * own send button and draws no wand. */
+  layout?: "panel" | "dock";
 }
 
 export const CreationContext = createContext<CreationPlace | null>(null);

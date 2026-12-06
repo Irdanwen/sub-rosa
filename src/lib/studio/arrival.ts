@@ -8,7 +8,7 @@
 // the person's own gesture, already seen), and that is recent. The first read
 // of a list announces nothing: opening the media is not an arrival.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import arrivalChime from "../../assets/studio-sounds/arrival.m4a";
 import type { StudioArtifact } from "./types";
 
@@ -111,4 +111,60 @@ export function announceArrival(now: number = Date.now()): boolean {
     // A webview without audio plays nothing; the card still fades in.
   }
   return true;
+}
+
+/** How long a landed card keeps its mark: its fade, with room to start. */
+export const ARRIVAL_MARK_MS = 1000;
+
+/**
+ * The arrivals of one media, as its grid shows them, shared by the desktop
+ * and the phone. `observe` is handed what the media holds after each read;
+ * what arrived since the last read chimes once and is marked for its fade.
+ * The first read marks nothing. Under reduced motion nothing is marked, and
+ * a mark lasts the fade only: a card off screen now does not fade in later,
+ * out of context.
+ */
+export function useArrivalMarks(): {
+  arrived: ReadonlySet<string>;
+  observe: (held: readonly Pick<StudioArtifact, "id" | "model" | "createdAt">[]) => string[];
+  settle: (id: string) => void;
+} {
+  const seen = useRef<Set<string> | undefined>(undefined);
+  const [arrived, setArrived] = useState<ReadonlySet<string>>(() => new Set());
+  const timers = useRef(new Set<number>());
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending) window.clearTimeout(timer);
+      pending.clear();
+    };
+  }, []);
+  const unmark = useCallback((ids: readonly string[]) => {
+    setArrived((current) => {
+      if (!ids.some((id) => current.has(id))) return current;
+      const next = new Set(current);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+  }, []);
+  const observe = useCallback(
+    (held: readonly Pick<StudioArtifact, "id" | "model" | "createdAt">[]) => {
+      const landed = arrivals(seen.current, held);
+      seen.current = new Set(held.map((entry) => entry.id));
+      if (landed.length === 0) return landed;
+      announceArrival();
+      if (!reducedMotion()) {
+        setArrived((current) => new Set([...current, ...landed]));
+        const timer = window.setTimeout(() => {
+          timers.current.delete(timer);
+          unmark(landed);
+        }, ARRIVAL_MARK_MS);
+        timers.current.add(timer);
+      }
+      return landed;
+    },
+    [unmark],
+  );
+  const settle = useCallback((id: string) => unmark([id]), [unmark]);
+  return { arrived, observe, settle };
 }

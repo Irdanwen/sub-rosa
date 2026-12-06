@@ -90,7 +90,10 @@ export function DockComposer({
    * model it is written for. The desks and the phone do not draw the wand. */
   rewrite?: { kind: StudioRewriteKind; modelId?: string; modelName?: string };
 }) {
-  const creation = useCreationPlace();
+  // Laid out as a creation panel only on the desktop: the phone's project
+  // screen files the same way, and keeps its dock.
+  const place = useCreationPlace();
+  const creation = place && place.layout !== "dock" ? place : null;
   const sendSlot = useCreationSendSlot();
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const field = fieldRef ?? ownRef;

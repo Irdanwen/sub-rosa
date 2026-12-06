@@ -11,7 +11,16 @@ import { Spinner } from "../../../ui/Spinner";
 import { StackHeader } from "../../StackHeader";
 import { StudioViewer } from "./StudioViewer";
 
-export function ComposeScreen({ artifactId, onBack }: { artifactId: string; onBack: () => void }) {
+export function ComposeScreen({
+  artifactId,
+  recipeId,
+  onBack,
+}: {
+  artifactId: string;
+  /** A recipe the home's mosaic asked for: the composer opens on it. */
+  recipeId?: string;
+  onBack: () => void;
+}) {
   const [catalog, setCatalog] = useState<MediaCatalog | null>(null);
   const [source, setSource] = useState<StudioArtifact>();
   const [error, setError] = useState<string>();
@@ -44,7 +53,8 @@ export function ComposeScreen({ artifactId, onBack }: { artifactId: string; onBa
 
   const current = viewing ? viewing.items[viewing.index] : undefined;
   return (
-    <div className="mobile-screen-root">
+    // The composer stands in the Studio's dark room, as on the desktop.
+    <div className="mobile-screen-root mobile-studio-stage stage studio-scope">
       <StackHeader title={t("Compose")} onBack={onBack} backLabel={t("Studio")} />
       <div className="mobile-settings-scroll">
         {error ? (
@@ -56,6 +66,7 @@ export function ComposeScreen({ artifactId, onBack }: { artifactId: string; onBa
             catalog={catalog}
             source={source}
             layout="phone"
+            initialPackId={recipeId}
             onChangeSource={onBack}
             hiddenIds={deleted}
             onOpenResult={(artifact, results) =>
