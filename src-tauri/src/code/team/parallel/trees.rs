@@ -241,7 +241,7 @@ pub(super) fn sets_longpaths(repo: &Repo) -> bool {
 pub fn longest_of<'a>(names: impl IntoIterator<Item = &'a [u8]>) -> Longest {
     names
         .into_iter()
-        .map(|name| String::from_utf8_lossy(name))
+        .map(String::from_utf8_lossy)
         .fold(Longest::default(), |most, name| Longest {
             file: most.file.max(units(&name)),
             folder: most
