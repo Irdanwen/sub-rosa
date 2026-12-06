@@ -129,13 +129,119 @@ pub fn too_long_in_turn(error: AppError, windows: bool) -> AppError {
     if !windows || !error.message.contains(GIT_TOO_LONG) {
         return error;
     }
+    not_committed(&error.message)
+}
+
+/// The refusal of a commit of the turn for a path past the limit, `why`
+/// saying which (git's words, or the name the walk measured).
+fn not_committed(why: &str) -> AppError {
     AppError::new(
         LONG_PATH,
         crate::tr!(
             "Git could not commit this task's work: it wrote a path longer than Windows allows where the repository does not set core.longpaths ({why}). Nothing was committed and the tree is kept: set it (git config core.longpaths true) or shorten the path in the tree, then let the task go on.",
-            why = error.message
+            why = why
         ),
     )
+}
+
+/// A name under a tree past what Windows allows without `core.longpaths`:
+/// relative to the tree (`/` separated, a folder ending in `/`), its length
+/// in UTF-16 units counted from the tree's own path, and the limit it passes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TooLong {
+    pub name: String,
+    pub length: usize,
+    pub limit: usize,
+}
+
+/// The first name under `tree` that git could not list or check out where
+/// the repository does not set `core.longpaths`: a folder past 247, a file
+/// or a link past 259, counted as Windows counts them from the tree's path.
+/// Git's own status does not say so: past those limits it only warns "could
+/// not open directory" and lists nothing under it, so a commit of what it
+/// listed would drop the rest in silence (audit of the Windows pass, pass 2,
+/// M1). Walked here, through the standard library, which opens long paths.
+/// Never gone into: a `.git` entry, a folder holding one (a repository of
+/// its own, which git does not go into either), and what `ignored` names
+/// (git's ignored names, a folder ending in `/`). Unreadable folders are
+/// left to git. Runs on every system, so that it is tested everywhere.
+#[must_use]
+pub fn too_long_in_tree(
+    tree: &Path,
+    ignored: &std::collections::HashSet<String>,
+) -> Option<TooLong> {
+    let base = units(&tree.to_string_lossy());
+    let mut pending = vec![(tree.to_path_buf(), String::new())];
+    while let Some((dir, prefix)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let leaf = entry.file_name().to_string_lossy().into_owned();
+            if crate::code::git_names::is_dotgit(&leaf) {
+                continue;
+            }
+            let name = format!("{prefix}{leaf}");
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let folder = kind.is_dir();
+            let listed = if folder { format!("{name}/") } else { name };
+            if ignored.contains(&listed) {
+                continue;
+            }
+            let length = base + 1 + units(listed.trim_end_matches('/'));
+            let limit = if folder {
+                WINDOWS_MAX_FOLDER
+            } else {
+                WINDOWS_MAX_PATH
+            };
+            if length > limit {
+                return Some(TooLong {
+                    name: listed,
+                    length,
+                    limit,
+                });
+            }
+            let path = entry.path();
+            if folder && !path.join(".git").exists() {
+                pending.push((path, listed));
+            }
+        }
+    }
+    None
+}
+
+/// What git ignores in the tree at `repo` (`ls-files --others --ignored
+/// --directory`: a whole ignored folder as `name/`, without going into it).
+/// Empty when git cannot list it: then every name is measured.
+fn ignored_names(repo: &Repo) -> std::collections::HashSet<String> {
+    repo.read(&[
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+    ])
+    .map(|out| {
+        out.split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// [`too_long_in_tree`] for a commit of the turn, under Windows where the
+/// repository does not set `core.longpaths`: the refusal by name, before
+/// anything is staged.
+fn made_too_long(repo: &Repo, tree: &Path) -> Option<AppError> {
+    let found = too_long_in_tree(tree, &ignored_names(repo))?;
+    Some(not_committed(&format!(
+        "{}: {} > {}",
+        found.name, found.length, found.limit
+    )))
 }
 
 /// The longest path Windows opens where git is not told it may write longer
@@ -502,6 +608,7 @@ async fn adopt(pool: &SqlitePool, data: &Path, row: TreeRow) -> Result<TreeRow, 
                         let reason = format!("{LONG_PATH}: {}", error.message);
                         rows::advance(pool, &row.id, Phase::Creating, Phase::Discarded, &reason)
                             .await?;
+                        drop_empty_branch(data, &row);
                     }
                     return Err(error);
                 }
@@ -532,6 +639,29 @@ async fn adopt(pool: &SqlitePool, data: &Path, row: TreeRow) -> Result<TreeRow, 
 fn given_up_at_creation(row: &TreeRow) -> Option<AppError> {
     let said = row.reason.strip_prefix(LONG_PATH)?.strip_prefix(": ")?;
     (row.dev.is_empty() && row.ino.is_empty()).then(|| AppError::new(LONG_PATH, said))
+}
+
+/// The branch `git worktree add -b` made for a tree given up at its
+/// creation, removed while it holds nothing of its own: `update-ref -d` with
+/// the base as the old value, so a branch with a commit of its own (one that
+/// was there before the row, say) is kept. Best effort: a branch left is
+/// empty, nothing is lost.
+fn drop_empty_branch(data: &Path, row: &TreeRow) {
+    let Ok(repo) = open(Path::new(&row.root), data) else {
+        return;
+    };
+    super::watch::note_ref(Path::new(&row.root), &row.branch);
+    let _ = repo.run_raw(
+        &[
+            "update-ref",
+            "-d",
+            &format!("refs/heads/{}", row.branch),
+            &row.base_commit,
+        ],
+        None,
+        false,
+        &[],
+    );
 }
 
 /// Whether the folder at the row's place is the one recorded.
@@ -606,6 +736,14 @@ pub fn commit_work(data: &Path, row: &TreeRow, message: &str) -> Result<Option<S
     // with its remedy, not in git's words (nothing is committed, the tree is
     // kept).
     let named = |error| too_long_in_turn(error, cfg!(windows));
+    // Git's status only warns of a folder it cannot open, and lists nothing
+    // under it: the tree is measured first, so a commit never holds part of
+    // the turn's work (audit of the Windows pass, pass 2, M1).
+    if cfg!(windows) && !sets_longpaths(&repo) {
+        if let Some(refused) = made_too_long(&repo, &row.path()) {
+            return Err(refused);
+        }
+    }
     let status = git::status(&repo).map_err(named)?;
     // The status stops at its cap and says so: staging what it listed would
     // commit part of the work, and the cleanup would then drop the rest. A
