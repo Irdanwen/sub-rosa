@@ -159,7 +159,7 @@ pub(super) async fn run(
 ) -> Result<Value, AppError> {
     let hermes_home = super::home_split::shared_home(Path::new(&connection.hermes_home));
     refuse_undeclared_key(&hermes_home, &method, path, body.as_ref())?;
-    let python = hermes_python_command(&connection.command);
+    let python = hermes_python_command(&connection.command)?;
     let request = serde_json::json!({
         "method": method.as_str(),
         "path": path,
@@ -193,7 +193,7 @@ pub(super) async fn read_on(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value, AppError> {
-    let python = hermes_python_command(hermes_command);
+    let python = hermes_python_command(hermes_command)?;
     let request = serde_json::json!({
         "method": method.as_str(),
         "path": path,
@@ -214,7 +214,13 @@ pub(super) async fn read_on(
 /// Best effort: a failure leaves the skills and the keys already known, and
 /// is logged.
 pub(super) async fn sync_bundled_skills(hermes_command: &str, hermes_home: &Path) {
-    let python = hermes_python_command(hermes_command);
+    let python = match hermes_python_command(hermes_command) {
+        Ok(python) => python,
+        Err(error) => {
+            eprintln!("hermes skills: sync skipped: {}", error.message);
+            return;
+        }
+    };
     let home = hermes_home.to_path_buf();
     let _turn = ONE_AT_A_TIME.lock().await;
     let outcome = tauri::async_runtime::spawn_blocking(move || {
