@@ -152,7 +152,7 @@ function CarpeDiemPayment({ hasApiKey }: { hasApiKey: boolean }) {
             <h3 className="settings-row-title">{t("Payment")}</h3>
             <p className="settings-row-description">
               {t(
-                "Carpe Diem bills one rail at a time. Your prepaid account and credits are separate balances — the active rail is what actually pays.",
+                "Carpe Diem bills one rail at a time. Your prepaid account and credits are separate balances, and the active rail is what actually pays.",
               )}
             </p>
             {view.activeRailEmpty ? (
