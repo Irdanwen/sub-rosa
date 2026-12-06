@@ -152,7 +152,11 @@ pub async fn cleanup_refused_without_identity(b: &Bench, row: &super::rows::Tree
     if row.identity() != Some((0, 0)) {
         return false;
     }
-    assert!(cfg!(windows), "a tree records no identity: {row:?}");
+    assert_eq!(
+        std::env::consts::OS,
+        "windows",
+        "a tree records no identity: {row:?}"
+    );
     let refused = super::clean::clear(&b.pool, &b.data, row)
         .await
         .unwrap_err();
