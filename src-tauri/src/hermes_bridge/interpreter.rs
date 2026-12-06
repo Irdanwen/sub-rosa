@@ -464,8 +464,10 @@ mod tests {
                 .lines()
                 .filter_map(|line| line.trim_start().strip_prefix("command: "))
                 .collect();
-            // context, personal data, web, media, studio, browser, connectors.
-            assert_eq!(commands.len(), 7, "{config}");
+            // context, personal data, web, media, studio, browser, connectors,
+            // and this line's Code tools and checks (`subrosa_code`,
+            // `subrosa_checks`).
+            assert_eq!(commands.len(), 9, "{config}");
             for command in commands {
                 let command: String = serde_json::from_str(command).expect("a quoted yaml string");
                 assert!(!is_bare_or_system_python(&command), "{command}");
