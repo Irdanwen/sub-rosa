@@ -250,3 +250,39 @@ B3 gives decision 4 its first space. What it settled:
 - **Old values.** "assemble", saved or asked by the shell, opens the timeline
   of the last project, or an untitled one when there is none; the home's
   fourth tile is Timeline.
+
+## Addendum 2026-12-06: the phone's Studio is the same places, stacked
+
+B6 brings the phone into the room. What it settled:
+
+- **Places are screens of the tab's stack, not tabs.** The Studio tab's root
+  is the home (the desktop's request box, tiles and mosaic); Projects, Apps,
+  Gallery, a project's screen and its media are routes pushed over it
+  (`StudioRoute` in `app/mobile/nav.ts`), so Back and the edge swipe walk
+  them back. The five flat tabs (Image, Video, Audio, Apps, Gallery) are
+  gone; nothing is persisted beyond the stack, as for every phone tab.
+- **A project's screen draws the phone's own panels in the creation
+  context.** Image, Video and Audio keep their Scene and Dock (ADR-0111); the
+  context only makes them file what they make. `CreationPlace.layout`
+  (`"dock"`) is how the shared Dock knows it is on a phone: it keeps its
+  round send and draws no wand, where the desktop's panel portals Generate
+  to its foot. The project-in-creation logic is one hook for both shells
+  (`useProjectCreation`); a second copy for the phone was refused, for the
+  same reason the desks became the panel.
+- **What starts from a picture left the image form.** Retouch, Compose and
+  Try it on were sub-modes of the phone's image form; like the desktop, they
+  now start from the home's "Go straight to", the viewer and, for Compose, a
+  recipe of the mosaic. The form keeps Generate, Upscale and Cutout.
+- **The mosaic offers what the phone can start.** A template opens as its
+  app's form (ADR-0119), so only templates that are apps with a model for
+  every step today are drawn; a recipe opens on the picture to compose from.
+- **The timeline is said, not drawn.** The home's fourth tile and the
+  project's screen say that a project's timeline is cut on the computer; no
+  control leads there.
+- **The send is gold on the phone too.** The earlier "the phone's stage keeps
+  its own" was a lot that left the phone alone; in the room the white disc
+  and the white chosen pill were the loudest things on screen, so the phone
+  takes the room's gold send and its lifted, edged choice.
+- **The arrival is one rule.** `useArrivalMarks` decides what arrived, marks
+  it for the fade and chimes once, for the desktop's media, the phone's media
+  grid and a project screen's strip.
