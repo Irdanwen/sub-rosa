@@ -112,9 +112,17 @@ async fn a_tree_is_served_by_the_process_granted_its_folder() {
     // What would restart it: another folder.
     let other = Some(Some(b.dir.path().join("elsewhere")));
     assert!(!crate::hermes_working_dir::serves(Some(&live), &other));
-    // The loop's own requirement never names a tree.
+    // The loop's own requirement never names a tree: its folder, through the
+    // same check as any requirement (`validate_working_dir`), is the granted
+    // one, whatever the spelling it was recorded in (plain under Windows).
     let snapshot = ledger::load(&b.pool, &b.mandate).await.unwrap();
-    assert_eq!(snapshot.row.tree, live);
+    let required = crate::hermes_working_dir::validate_for_tests(
+        &snapshot.row.tree,
+        Some(&b.dir.path().join("home")),
+        Some(&b.data),
+    )
+    .unwrap();
+    assert_eq!(required.path.to_string_lossy(), live);
     // A parent made of a link out of the folder is not served.
     let outside = b.dir.path().join("outside");
     std::fs::create_dir_all(outside.join("task_x")).unwrap();
