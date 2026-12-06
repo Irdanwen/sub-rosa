@@ -20,7 +20,7 @@
 //! 4. **Report.** The model numbers its citations over the source notes it
 //!    was handed; the app resolves them (ADR-0044), writes the sources list
 //!    itself, and saves the report as an ordinary note, which exports as
-//!    Markdown, PDF or Word ([`export`]).
+//!    Markdown, PDF or Word (`crate::note_document::export`).
 //!
 //! One engine for both shells: the desktop runs the same steps through the
 //! same sidecar as the phone, rather than handing the work to Hermes, so a
@@ -30,7 +30,6 @@
 
 pub mod backend;
 pub mod engine;
-pub mod export;
 pub mod prompts;
 pub mod report;
 pub mod store;

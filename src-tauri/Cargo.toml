@@ -84,6 +84,19 @@ encoding_rs = "0.8"
 # zip 9 too from 2.14.1, so the tree carries a single zip.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 pdf-extract = "0.12.1"
+# Deflates the pictures and page contents of an exported note's PDF
+# (ADR-0176). Already in the lockfile through zip and png, so no new crate is
+# fetched.
+flate2 = "1"
+# The PDF's fallback type (ADR-0176, addendum): the system's own fonts are
+# read where they lie (memmap2), shaped for Arabic, Hebrew and emoji
+# sequences (rustybuzz, over the ttf-parser already in the lockfile), cut to
+# the glyphs a note uses (subsetter), and laid out in visual order
+# (unicode-bidi, already in the lockfile). Nothing is downloaded at run time.
+memmap2 = "0.9"
+rustybuzz = "0.20"
+subsetter = { version = "0.2", default-features = false }
+unicode-bidi = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "cookies"] }
 # Pure-Rust FFT for the echo-rejection similarity gate (GCC-PHAT lag estimation).
 rustfft = "6.2"
