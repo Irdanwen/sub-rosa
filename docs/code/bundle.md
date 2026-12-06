@@ -235,7 +235,7 @@ cd sub-rosa/src-tauri && cargo build --features code-cli --bin subrosa-code
 SR="${CARGO_TARGET_DIR:-$PWD/target}/debug/subrosa-code"
 DATA="$HOME/Library/Application Support/xyz.carpediem.subrosa"
 mkdir -p "$HOME/trial" && cd "$HOME/trial" && git init -q && printf 'def add(a, b):\n    return a - b\n' > calc.py && git add -A && git -c user.name=t -c user.email=t@example.org commit -qm start
-"$SR" run --dir "$HOME/trial" --model "${MODEL:-kimi-k2-7-code}" --budget 0.05 --data-dir "$DATA" --prompt "Fix add in calc.py so that add(2, 3) == 5. Edit only calc.py." > "$HOME/run.jsonl"
+"$SR" run --dir "$HOME/trial" --model "${MODEL:-kimi-k2-6}" --budget 0.05 --data-dir "$DATA" --prompt "Fix add in calc.py so that add(2, 3) == 5. Edit only calc.py." > "$HOME/run.jsonl"
 RUN=$(head -1 "$HOME/run.jsonl" | sed 's/.*"run_id":"\([^"]*\)".*/\1/')
 "$SR" bundle export "$RUN" --out "$HOME/trial.subrosa-bundle" --key-file "$HOME/trial.key" --data-dir "$DATA" ${SIGNING:+--signing-key-file "$SIGNING"} > "$HOME/export.json"
 cat "$HOME/export.json"

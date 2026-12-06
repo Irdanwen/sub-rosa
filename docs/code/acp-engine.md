@@ -108,7 +108,7 @@ Settings, External Agents, Add Agent, Add Custom Agent, then in
     "Sub Rosa": {
       "type": "custom",
       "command": "/absolute/path/to/subrosa-code",
-      "args": ["acp", "--model", "kimi-k2-7-code", "--budget", "2"],
+      "args": ["acp", "--model", "kimi-k2-6", "--budget", "2"],
       "env": {}
     }
   }
@@ -165,7 +165,7 @@ agents). In the AI Chat, the menu, Add Custom Agent, which opens
   "agent_servers": {
     "Sub Rosa": {
       "command": "/absolute/path/to/subrosa-code",
-      "args": ["acp", "--model", "kimi-k2-7-code", "--budget", "2"],
+      "args": ["acp", "--model", "kimi-k2-6", "--budget", "2"],
       "env": {}
     }
   }
@@ -195,7 +195,7 @@ command the rules ask about refused, `/model` refused, `session/cancel` during
 streaming, during a command and during an approval, a prompt after each
 stop, a write refused in the read-only session, and the end, checking that
 no process is left. It spends
-real credits (a few cents with `kimi-k2-7-code`). Without a model, the
+real credits (a few cents with `kimi-k2-6`). Without a model, the
 facade's own tests run it against a fake session
 (`src-tauri/src/code/cli/acp_engine/facade_tests.rs`).
 

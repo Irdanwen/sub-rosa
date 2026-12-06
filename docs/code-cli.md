@@ -32,7 +32,7 @@ agent) and the `june` backend.
 ## Run
 
 ```sh
-subrosa-code run --dir ~/src/project --model kimi-k2-7-code --budget 0.50 \
+subrosa-code run --dir ~/src/project --model kimi-k2-6 --budget 0.50 \
   --prompt "Add a --verbose flag to the CLI and a test for it"
 ```
 

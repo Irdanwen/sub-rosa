@@ -45,9 +45,9 @@ export CARGO_TARGET_DIR=~/Library/Caches/subrosa-target CARGO_INCREMENTAL=0
 (cd src-tauri && cargo build --features code-cli --bin subrosa-code)
 
 uv run scripts/code-eval/prepare.py --suite all --jobs 3      # free; the first time takes hours
-uv run scripts/code-eval/run.py --suite gate20 --model kimi-k2-7-code \
+uv run scripts/code-eval/run.py --suite gate20 --model kimi-k2-6 \
     --passes 2 --engine subrosa --budget-per-task 0.50 --max-total-usd 20
-uv run scripts/code-eval/run.py --suite gate20 --model kimi-k2-7-code \
+uv run scripts/code-eval/run.py --suite gate20 --model kimi-k2-6 \
     --passes 2 --engine mini-swe-agent --budget-per-task 0.50 --max-total-usd 20
 uv run scripts/code-eval/report.py scripts/code-eval/results/*.jsonl
 ```

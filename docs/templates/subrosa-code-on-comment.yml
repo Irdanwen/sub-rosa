@@ -19,7 +19,7 @@
 #     where to download a `subrosa-code` bundle (the CLI and the agent
 #     runtime it needs, docs/code-cli.md) and its SHA-256; the job refuses
 #     to run without both, or when the download does not match;
-#   - optionally `SUBROSA_CODE_MODEL` (default `kimi-k2-7-code`) and
+#   - optionally `SUBROSA_CODE_MODEL` (default `kimi-k2-6`) and
 #     `SUBROSA_CODE_BUDGET` (dollars, default `0.50`).
 #
 # Who may start it, a closed list, checked twice:
@@ -157,7 +157,7 @@ jobs:
 
       - name: Run Sub Rosa
         env:
-          MODEL: ${{ vars.SUBROSA_CODE_MODEL || 'kimi-k2-7-code' }}
+          MODEL: ${{ vars.SUBROSA_CODE_MODEL || 'kimi-k2-6' }}
           BUDGET: ${{ vars.SUBROSA_CODE_BUDGET || '0.50' }}
         run: |
           set -uo pipefail
