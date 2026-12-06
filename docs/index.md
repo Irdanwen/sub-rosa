@@ -198,6 +198,7 @@ feature specs). Full index: [spec/index.md](../spec/index.md).
 - [testflight-encryption-1.63.0.md](testflight-encryption-1.63.0.md) — technical encryption description for the outstanding Apple declaration.
 - [release-macos.md](release-macos.md) / [release-windows.md](release-windows.md) — the release runbooks
 - [release-notes/dictation-cleanup-1.97.3](release-notes/dictation-cleanup-1.97.3.md) — 1.97.3 release notes (FR/EN): dictation cleanup moves to a model Carpe Diem still serves
+- [release-notes/hermes-python-1.97.4](release-notes/hermes-python-1.97.4.md) — 1.97.4 release notes (FR/EN): the assistant's settings changes and built-in tools run on the bundled Python again; phones get the 1.97.3 dictation fix
 - [desktop-release-runner.md](desktop-release-runner.md) — Mac Studio self-hosted runner setup for signed desktop releases
 - [reproducible-builds.md](reproducible-builds.md) — June API source → TEE trust chain (Phase A shipped). **Does not apply to this fork**: June API runs as an embedded sidecar, not a deployed image; the `build-june-api`, `june-api-watchdog` and `promote-june-api` workflows were removed on 2026-09-02
 - [browser-device-deployment.md](browser-device-deployment.md) — what the Carpe Diem operator (external gate), the account service and the site must deploy, in order, before a browser device obtains a key
