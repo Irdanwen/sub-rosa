@@ -26,6 +26,7 @@ import {
 } from "@xyflow/react";
 import { IconCrossSmall } from "central-icons/IconCrossSmall";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePendingTemplate } from "./workflow/usePendingTemplate";
 import { useArtifactIndex } from "../../lib/artifact-media";
 import { rememberConstraintError } from "../../lib/studio/model-constraints";
 import type { MediaCatalog } from "../../lib/studio/types";
@@ -166,11 +167,16 @@ export function WorkflowStudio({
   catalog,
   pendingWorkflowId,
   onPendingWorkflowOpened,
+  pendingTemplateId,
+  onPendingTemplateApplied,
 }: {
   catalog: MediaCatalog;
   /** A workflow to open, asked for from elsewhere (the gallery). */
   pendingWorkflowId?: string;
   onPendingWorkflowOpened?: () => void;
+  /** A template to start a workflow from, asked for from the home's mosaic. */
+  pendingTemplateId?: string;
+  onPendingTemplateApplied?: () => void;
 }) {
   const [ready, setReady] = useState(workflowLibraryLoaded);
   useEffect(() => {
@@ -195,6 +201,8 @@ export function WorkflowStudio({
       catalog={catalog}
       pendingWorkflowId={pendingWorkflowId}
       onPendingWorkflowOpened={onPendingWorkflowOpened}
+      pendingTemplateId={pendingTemplateId}
+      onPendingTemplateApplied={onPendingTemplateApplied}
     />
   );
 }
@@ -203,10 +211,14 @@ function WorkflowEditor({
   catalog,
   pendingWorkflowId,
   onPendingWorkflowOpened,
+  pendingTemplateId,
+  onPendingTemplateApplied,
 }: {
   catalog: MediaCatalog;
   pendingWorkflowId?: string;
   onPendingWorkflowOpened?: () => void;
+  pendingTemplateId?: string;
+  onPendingTemplateApplied?: () => void;
 }) {
   const [workflows, setWorkflows] = useState<Workflow[]>(() => listWorkflows());
   /** The library of cards, or the canvas of the workflow being edited. */
@@ -1143,6 +1155,9 @@ function WorkflowEditor({
     else setRunError(t("The workflow that made this file has been deleted."));
     onPendingWorkflowOpened?.();
   }, [pendingWorkflowId, openWorkflow, onPendingWorkflowOpened]);
+
+  // Asked from the home's mosaic: copy that template, once.
+  usePendingTemplate(pendingTemplateId, applyTemplate, onPendingTemplateApplied);
 
   /** A file read and, for a ComfyUI one, translated and reviewed. */
   const importWorkflow = useCallback(

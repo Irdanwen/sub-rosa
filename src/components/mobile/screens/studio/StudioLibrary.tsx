@@ -24,11 +24,10 @@ function _kindLabel(kind: ArtifactKind): string {
 export { dayLabel } from "../../../../lib/studio/gallery-view";
 
 /**
- * The last few things made in this tab, under its form.
+ * The last few things of a kind, under a project's form: its media, in short.
  *
- * The tab used to end with the whole gallery (search, select, delete, every
- * tile), a second Gallery tab under the first. Under a form, what helps is what
- * you just made; the rest is one tap away in Gallery.
+ * Under a form, what helps is what you just made; the rest is one tap away in
+ * the project's media. A render that lands rises into place once.
  */
 export function RecentStrip({
   items,
@@ -36,25 +35,35 @@ export function RecentStrip({
   onOpen,
   onSeeAll,
   pending = [],
+  title,
+  arrived,
 }: {
   items: StudioArtifact[];
   kind: ArtifactKind;
   onOpen: (artifact: StudioArtifact) => void;
-  onSeeAll: () => void;
+  /** Opens the whole of it; without it the strip offers no way there. */
+  onSeeAll?: () => void;
   /** Renders not here yet, shown first in the place they will take. Never
    * artifacts: nothing is written to the gallery before it exists. */
   pending?: { key: string }[];
+  /** What the strip is called; "Recent" when it says nothing. */
+  title?: string;
+  /** Files that just landed (lib/studio/arrival.ts). */
+  arrived?: ReadonlySet<string>;
 }) {
   if (items.length === 0 && pending.length === 0) return null;
+  const heading = title ?? t("Recent");
   const isAudioKind = kind === "music" || kind === "speech" || kind === "sfx";
   const recent = items.slice(0, isAudioKind ? 3 : 12);
   return (
-    <section className="mobile-studio-recent" aria-label={t("Recent")}>
+    <section className="mobile-studio-recent" aria-label={heading}>
       <div className="mobile-studio-recent-head">
-        <h2 className="mobile-studio-recent-title">{t("Recent")}</h2>
-        <button type="button" className="mobile-chip-button" onClick={onSeeAll}>
-          {t("See all")}
-        </button>
+        <h2 className="mobile-studio-recent-title">{heading}</h2>
+        {onSeeAll ? (
+          <button type="button" className="mobile-chip-button" onClick={onSeeAll}>
+            {t("See all")}
+          </button>
+        ) : null}
       </div>
       {isAudioKind ? (
         <ul className="mobile-note-list" aria-label={t("Generated audio")}>
@@ -70,6 +79,7 @@ export function RecentStrip({
               selecting={false}
               selected={false}
               onToggle={() => undefined}
+              arrived={arrived?.has(artifact.id)}
             />
           ))}
         </ul>
@@ -84,7 +94,12 @@ export function RecentStrip({
             </span>
           ))}
           {recent.map((artifact) => (
-            <GalleryCell key={artifact.path} artifact={artifact} onOpen={() => onOpen(artifact)} />
+            <GalleryCell
+              key={artifact.path}
+              artifact={artifact}
+              onOpen={() => onOpen(artifact)}
+              arrived={arrived?.has(artifact.id)}
+            />
           ))}
         </div>
       )}
@@ -190,11 +205,13 @@ export function GalleryCell({
   onOpen,
   selecting = false,
   selected = false,
+  arrived = false,
 }: {
   artifact: StudioArtifact;
   onOpen: () => void;
   selecting?: boolean;
   selected?: boolean;
+  arrived?: boolean;
 }) {
   const thumbnail = useArtifactThumbnail(artifact);
   return (
@@ -202,6 +219,7 @@ export function GalleryCell({
       type="button"
       className="mobile-studio-cell"
       data-selected={selected ? "true" : undefined}
+      data-arrived={arrived ? "true" : undefined}
       onClick={onOpen}
     >
       {thumbnail ? (
@@ -232,15 +250,21 @@ export function MusicRow({
   selecting,
   selected,
   onToggle,
+  arrived = false,
 }: {
   artifact: StudioArtifact;
   selecting: boolean;
   selected: boolean;
   onToggle: () => void;
+  arrived?: boolean;
 }) {
   const { src, onError } = usePlayableMediaUrl(artifact);
   return (
-    <li className="mobile-music-row" data-selected={selected ? "true" : undefined}>
+    <li
+      className="mobile-music-row"
+      data-selected={selected ? "true" : undefined}
+      data-arrived={arrived ? "true" : undefined}
+    >
       {selecting ? (
         <button
           type="button"

@@ -173,7 +173,7 @@ acts on text that is already written. On a phone it is *docked* above the
 keyboard for as long as the editor has focus, because making a selection with
 a thumb is the hard part and a control that only exists afterwards is a control
 nobody finds.
-_Avoid_: format bar, ribbon (there is no ribbon, deliberately), bubble menu.
+_Avoid_: format bar (that is the **formatting bar**), ribbon, bubble menu.
 
 **Note palette**:
 The `/` menu in the note body, which inserts a block at the caret. Desktop
@@ -182,6 +182,24 @@ the keyboard. Distinct from the **selection toolbar**, which acts on text that
 is already written.
 _Avoid_: slash command (that is the composer's, and it does other things),
 block menu.
+
+**Formatting bar** (word processor mode):
+An optional fixed row of controls across the top of a note on the desktop,
+switched on and off by one toggle and remembered for every note. Off by
+default, because a permanent band costs a note its quiet. While it is on, the
+**selection toolbar** keeps only what the bar has not got (the rewrite and
+**ask about a selection**), so no control shows twice. Like every note control,
+it writes only what the markdown holds.
+_Avoid_: ribbon, toolbar alone (there are several), word processor (that is the
+mode's name, not the bar's).
+
+**Block handle**:
+The "+" and grip beside the block under the pointer, on the desktop: "+" opens
+the **note palette** on a new line below, the grip drags the block or opens what
+can be done to it (turn into, duplicate, delete, a table's rows and columns).
+The keyboard reaches the same moves with ⌥⇧↑/↓ and Escape.
+_Avoid_: drag handle (it does more than drag), block menu (that is what the
+grip opens).
 
 **Canvas**:
 A note opened beside the chat (a split view on the desktop, a screen of its
@@ -204,6 +222,77 @@ _Avoid_: diff, patch, edit (that is what the person does by typing).
 chat composer as a markdown quote, taken once by whichever composer is on
 screen or mounts next. It changes nothing in the note.
 _Avoid_: share selection, send to chat.
+
+**Note image** (image de note):
+A picture placed in a note body, written `![caption](note-asset:<id>)` with an
+optional `{width=N%}`. The **note asset** is its file, named by its content
+and kept for as long as a note on the device cites it, then a day longer
+than "Recently deleted" keeps a note (ADR-0171). A note image that has not reached this device yet says
+so; it is never a broken image.
+_Avoid_: attachment (that is a file given to the assistant), artifact (that is
+a Studio gallery file), media (that is Studio's generated media).
+
+**Pending image** (image en cours):
+A note image still being generated, written `![caption](note-job:<id>)`: the
+id is the durable render (`media_jobs`) that will become its file (ADR-0177).
+The note shows the Studio's veil in its place, then the picture, wherever the
+note is when it lands; a failure stays in place with the next thing to do.
+**Illustrate** (illustrer) is the gesture that asks for one: from `/`, from a
+passage (a private text model drafts the prompt, which the person edits
+before anything is spent), or in place of a picture, where the result is a
+**replacement offer** that changes nothing until it is picked (ADR-0038).
+_Avoid_: placeholder (that is the upload marker of a file being copied in),
+generation (too vague: say pending image or render).
+
+**Callout** (encadré):
+A quote that says what kind of thing it holds: info, tip, important, warning
+or caution, written `> [!NOTE]` and so on. The kind is carried by its label,
+never by colour alone.
+_Avoid_: alert, admonition, banner (that is the app's notice strip).
+
+**Collapsible** (dépliable):
+A summary line and the blocks it hides, written
+`<details><summary>…</summary> … </details>`. Open or closed is the reader's
+state and is not stored.
+_Avoid_: accordion, toggle (that is a switch in Settings).
+
+**Columns** (colonnes):
+Blocks side by side, written `:::columns`, one `:::column` per column, each
+closed by `:::`. On a phone they read one under the other.
+_Avoid_: layout, grid.
+
+**Page break** (saut de page):
+Where a printed or exported note starts a new page, written
+`<!-- pagebreak -->`. On screen it is a quiet line.
+_Avoid_: divider (that is the horizontal rule, `---`).
+
+**Table of contents** (sommaire):
+`[[toc]]` on a line of its own: the note's headings, read off the note each
+time it is shown. It stores nothing.
+_Avoid_: outline, index (that is search's).
+
+**Link card** (carte de lien):
+A link given a line of its own, `<https://…>`, shown as a card with its host.
+Nothing is fetched to fill it.
+_Avoid_: embed, preview, unfurl (all promise a fetch that does not happen).
+
+**Note export** (export de la note):
+The note written as a file: PDF, Word document or Markdown, on A4 or US
+Letter paper, laid out and written by the app on every shell (ADR-0176). The
+PDF's side panel of headings is its **bookmarks**.
+_Avoid_: print (nothing goes through a print dialog), outline (the PDF term
+for bookmarks, and the table of contents' _Avoid_).
+
+**Page view** (vue Page):
+The note shown on the paper its PDF export prints it on, A4 or US Letter,
+sheet after sheet on a desk: the same margins and type, the title at the top
+of the first page, the running header from the second, "page / pages" at each
+foot, and every break the file will have, written (**page break**) or
+computed. It stays a note that can be edited, and nothing it draws enters the
+markdown. Turned on or off for every note at once, from the note's header; the
+paper is the export's own choice; never on a phone.
+_Avoid_: print preview (nothing is printed), page layout (the note has none of
+its own: the page is the export's), reading mode (that is "Read").
 
 ### Imports (fork)
 
@@ -1136,7 +1225,7 @@ handoff frame — how a sequence outruns a single model's clip length. Never
 stored as a list: each clip records only its parent, and the chain is derived.
 Distinct from a **shot list**, which is planned up front and compiles into
 a graph: a chain is what the renders turned out to be.
-_Avoid_: sequence, timeline (that is Assemble's cut list), storyboard.
+_Avoid_: sequence, timeline (that is where a project's montage is cut), storyboard.
 
 **Anchor frame**:
 A frame from a chain's *first* clip, sent as a reference on later shots so the
@@ -1165,12 +1254,62 @@ render is finished. Local, best-effort, and absent by default: with no
 estimate the darkroom sweeps rather than fills.
 _Avoid_: ETA, progress (the backend reports none), percentage complete.
 
+**Studio room**:
+The desktop Studio as a whole: dark whatever the app's theme, on its own
+surfaces, lines, text tones and the charter's gold, fixed (`--studio-*`
+tokens, the `studio-scope` class, ADR-0170). What it opens (a dialog, a menu,
+a tooltip) is dark too: it lands in the room's `PortalHost`.
+_Avoid_: dark mode (the room does not follow the theme), stage (that is the
+surface a result is shown on, inside the room), theme.
+
+**Studio place**:
+One of the four places of the Studio's bar: **Home**, **Projects**, **Apps**,
+**Gallery** (ADR-0170). The desks are reached from the Home; the films, the
+Bible and the montage are Projects. A saved place is a `StudioPlace`, and
+every value the Studio ever saved resolves to one.
+_Avoid_: tab (the six tabs of ADR-0111 are gone), section (that is a part of
+a project), page.
+
+**Studio project**:
+The container of one creation: its media, its timeline and, when it has
+them, its script, shots, bible and music. It is the film project document
+(ADR-0059) with no new schema; a project without a script is a project of
+creation (ADR-0170). Shown as "Projects" only inside the Studio, under its
+breadcrumb, while the chat's projects keep that name in the sidebar; outside
+the Studio it is called a "Studio project".
+_Avoid_: "project" alone outside the Studio (that is a chat project,
+ADR-0085), film for a project without a script, workspace.
+
+**Media library**:
+The files of one Studio project, at the centre of its Creation space; shown
+as "Médiathèque" in French. A file is in a project's media library when its
+metadata names the project (`project_ids`).
+_Avoid_: library (that is the chat **Library**), gallery (that is every
+file), media pool.
+
+**Creation space**:
+A Studio project's place for making things: the creation panel on the left
+(Image, Video or Audio, the desks drawn as a panel) and the project's media
+library in the middle, where what is made there lands (ADR-0170). Its other
+space is the Timeline. An untitled project is made by the first render that
+needs it, never by opening the space.
+_Avoid_: desk (that is one kind of media's screen on its own), creation tab.
+
+**Timeline (Studio)**:
+A Studio project's second space, where its **montage** is cut: the project's
+media library on the left, the monitor in the middle, the inspector on the
+right (the montage's format and frame rate, then the selected clip), the tools
+and tracks below (ADR-0170). The only editor of a project's montage: the
+film's Montage section and Assemble, its predecessor, lead here. An untitled
+project's timeline is made into a project by its first edit.
+_Avoid_: Assemble (removed), montage tab, editor (alone), sequence.
+
 **Stage**:
 The dark surface a Studio result is shown on, in both themes: the picture
 gets every pixel, and the controls float over it on frosted glass. Born in
-the retouch tab, it is now the room every Studio surface renders into, and
-the shared module that holds its glass, its veil and its reveal
-(`src/components/studio/stage/`). The **frame** is the result's own shape in
+the retouch tab, it is now what every desk and the viewer render a result
+on, inside the **Studio room**, and the shared module that holds its glass,
+its veil and its reveal (`src/components/studio/stage/`). The **frame** is the result's own shape in
 the result's own place on it.
 _Avoid_: canvas (that is the workflow editor), viewer, dark mode (the stage
 is dark whatever the theme), hero.
@@ -1194,7 +1333,8 @@ _Avoid_: composer (the chat's word), toolbar, form, bottom bar.
 **Desk**:
 How a desktop Studio generation surface is laid out (ADR-0111): the scene in
 the middle, the dock centred under it, the **inspector** at the right and the
-**filmstrip** below. Image, Video and Audio are desks; Projects is a page.
+**filmstrip** below. Image, Video and Audio are desks, reached from the
+Studio's Home; Projects is a page.
 _Avoid_: form, generation layout, two-column view.
 
 **Inspector**:
@@ -1221,7 +1361,8 @@ surfaces: anything produced can be pulled into any image input, and anything
 worth keeping is written into it rather than held in a form's state. See
 [ADR-0020](docs/adr/0020-the-gallery-is-the-studio-exchange-format.md).
 _Avoid_: library (that is the chat **Library**, which reads the gallery),
-assets, media pool, uploads (nothing is uploaded); "the gallery" is the word
+media library (that is one project's files), assets, media pool, uploads
+(nothing is uploaded); "the gallery" is the word
 in the code, the desktop UI, and the mobile sheet alike.
 
 **Chat picture**:
@@ -1243,7 +1384,8 @@ A picture of a person wearing a garment, made with `/image/multi-edit` from a
 photo of each, from the Studio or a `subrosa:tryon` card in a chat.
 
 **Collection**:
-A named group of gallery files, shown to the user as a folder ("Dossier"). A
+A named group of gallery files, shown to the user as a collection
+("Collection") since the Creation space (ADR-0170; it read "folder" before). A
 file is in at most one collection; deleting a collection never deletes its
 files, they go back to the whole gallery. Stored in `studio_collections` and
 synchronised with the account (ADR-0073).

@@ -286,7 +286,7 @@ describe("the gallery picker", () => {
 
     expect(await screen.findByText("Nera")).toBeInTheDocument();
     expect(screen.getByText("Everything else")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Nera, portrait" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nera, Portrait" }));
     // The entry travels with the picture: that third argument is what lets a
     // slot carry a character's invariant traits along with their face.
     await waitFor(() =>
@@ -296,6 +296,21 @@ describe("the gallery picker", () => {
         expect.objectContaining({ name: "Nera", traits: "green coat" }),
       ),
     );
+  });
+
+  it("still offers a reference hidden in the gallery: hiding it must not drop the character", async () => {
+    hoisted.invoke.mockImplementation(async (command: string) => {
+      if (command === "list_bible_entries") return [entry()];
+      if (command === "studio_library_list") {
+        return {
+          collections: [],
+          marks: [{ id: "m", fileId: "nera", collectionId: null, favorite: false, hidden: true }],
+        };
+      }
+      return undefined;
+    });
+    render(<GalleryPicker onPick={vi.fn()} onClose={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: "Nera, Portrait" })).toBeInTheDocument();
   });
 
   it("does not offer a bible reference whose file is gone", async () => {

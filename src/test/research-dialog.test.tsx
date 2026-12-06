@@ -393,7 +393,9 @@ describe("the research dialog", () => {
     await waitFor(() =>
       expect(calls).toContainEqual([
         "note_export_document",
-        { request: { noteId: "note-report", format: "docx" } },
+        {
+          request: expect.objectContaining({ noteId: "note-report", format: "docx" }),
+        },
       ]),
     );
     expect(await screen.findByText("Saved to /Users/me/Report.docx")).toBeTruthy();

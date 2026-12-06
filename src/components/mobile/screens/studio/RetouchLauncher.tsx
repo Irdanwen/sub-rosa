@@ -22,12 +22,18 @@ const RECENT = 6;
 export function RetouchLauncher({
   galleryImages,
   purpose = "retouch",
+  recipeName,
+  onPick,
 }: {
   galleryImages: StudioArtifact[];
   /** Where a picked photo goes: a retouch session, or the composer. */
   purpose?: "retouch" | "compose";
+  /** The recipe the home's mosaic asked for, said while the photo is picked. */
+  recipeName?: string;
+  /** Takes the picked photo instead of the default opening. */
+  onPick?: (artifactId: string) => void;
 }) {
-  const start = purpose === "compose" ? requestCompose : requestRetouch;
+  const start = onPick ?? (purpose === "compose" ? requestCompose : requestRetouch);
   const libraryRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState(false);
@@ -61,7 +67,11 @@ export function RetouchLauncher({
             <>
               <h3>{t("Compose from a photo")}</h3>
               <p>
-                {t("Pick a photo, then a pack: new angles, scenes or formats of the same subject.")}
+                {recipeName
+                  ? t("Pick a photo for {recipe}.", { recipe: recipeName })
+                  : t(
+                      "Pick a photo, then a pack: new angles, scenes or formats of the same subject.",
+                    )}
               </p>
             </>
           ) : (

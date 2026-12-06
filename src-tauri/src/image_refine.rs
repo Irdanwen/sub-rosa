@@ -539,6 +539,8 @@ pub async fn run_pass(
                 "origin": chat_origin(request.task_id.as_deref()),
             })),
             composite: None,
+            // Not a Studio project's render: filed by its own surface.
+            project_id: None,
         },
     )
     .await?;

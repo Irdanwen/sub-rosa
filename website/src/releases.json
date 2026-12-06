@@ -1,34 +1,34 @@
 {
-  "version": "v1.97.4",
-  "published_at": "2026-12-04T17:52:55Z",
-  "release_url": "https://github.com/Irdanwen/sub-rosa-releases/releases/tag/v1.97.4",
+  "version": "v1.97.5",
+  "published_at": "2026-12-06T21:38:11Z",
+  "release_url": "https://github.com/Irdanwen/sub-rosa-releases/releases/tag/v1.97.5",
   "assets": [
     {
       "platform": "mac-arm",
-      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.4/darwin-aarch64-Sub.Rosa_1.97.4_aarch64.dmg",
-      "bytes": 164721325,
-      "sha256": "944edd28aa9d3277002b0eecda0213c7ddbb61c306d60f95fbf38222690b7deb"
+      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.5/darwin-aarch64-Sub.Rosa_1.97.5_aarch64.dmg",
+      "bytes": 165379349,
+      "sha256": "607b8d0678ad1ea51aa5c84758664e43f87a4b2ff49b5b85642ad8ae0d7c5663"
     },
     {
       "platform": "mac-intel",
-      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.4/darwin-x86_64-Sub.Rosa_1.97.4_x64.dmg",
-      "bytes": 168196321,
-      "sha256": "ec82c9812d1099b3c4ec45a1a747739fb741148b6ac98d8160c609c823be8a9e"
+      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.5/darwin-x86_64-Sub.Rosa_1.97.5_x64.dmg",
+      "bytes": 168682413,
+      "sha256": "fbf68e2a77074b27de25ce342ae7c6518ac5311744f94ee91215dd788695be11"
     },
     {
       "platform": "windows",
-      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.4/windows-x86_64-Sub.Rosa_1.97.4_x64-setup.exe",
-      "bytes": 116776919,
-      "sha256": "fb1b40661388bcbff2d9b7d98b7a0e16f1959f2cfd59f122f83f74049082c7e8"
+      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.5/windows-x86_64-Sub.Rosa_1.97.5_x64-setup.exe",
+      "bytes": 117506335,
+      "sha256": "5fd0c90d456a4d170b934a227762d40d1ce89290297c8a25b2ce5f129a9635cf"
     }
   ],
   "android": {
-    "version": "v1.97.4",
-    "build": 218577805,
-    "published_at": "2026-12-04T20:26:35Z",
-    "release_url": "https://github.com/Irdanwen/sub-rosa-releases/releases/tag/android-v1.97.4-218577805",
-    "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/android-v1.97.4-218577805/subrosa-1.97.4-218577805-arm64.apk",
-    "bytes": 106064180,
-    "sha256": "ca66de2584f35f6bab8c9799777273e59817a9c813e3c642079daeca1c8bebb5"
+    "version": "v1.97.5",
+    "build": 218751521,
+    "published_at": "2026-12-06T20:39:18Z",
+    "release_url": "https://github.com/Irdanwen/sub-rosa-releases/releases/tag/android-v1.97.5-218751521",
+    "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/android-v1.97.5-218751521/subrosa-1.97.5-218751521-arm64.apk",
+    "bytes": 108337172,
+    "sha256": "d878d098c68d64060ddd6efd996b823f6319ac114c35f9646e3bc2119749e60a"
   }
 }

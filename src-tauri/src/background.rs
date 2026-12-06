@@ -36,6 +36,9 @@ pub async fn sweep(app: &AppHandle) {
     // Recordings past the age the person chose, here and in the account
     // (ADR-0112). After the pull, so a choice made on another device applies.
     crate::recording_retention::tick(app).await;
+    // Pictures no note has cited for a week (ADR-0171). After the pull, so a
+    // note that arrived from another device counts.
+    crate::note_assets::tick(app).await;
     // A reading of the balance at launch and resume feeds the low-balance
     // alert, which has no timer of its own; only when it is on.
     if crate::carpe_diem::low_balance::enabled(app) {

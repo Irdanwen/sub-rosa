@@ -3,6 +3,7 @@ import { IconCrossMedium } from "central-icons/IconCrossMedium";
 import { type ReactNode, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useModalFocus } from "../../lib/modal-focus";
+import { usePortalHost } from "./PortalHost";
 
 type DialogProps = {
   open: boolean;
@@ -44,6 +45,7 @@ export function Dialog({
   className,
 }: DialogProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const host = usePortalHost();
   const titleId = useId();
   const descriptionId = useId();
 
@@ -89,7 +91,7 @@ export function Dialog({
         {footer ? <footer className="dialog-footer">{footer}</footer> : null}
       </div>
     </div>,
-    document.body,
+    host,
   );
 }
 

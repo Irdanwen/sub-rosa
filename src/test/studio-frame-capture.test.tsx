@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FrameCaptureDialog } from "../components/studio/FrameCaptureDialog";
-import { GalleryStrip } from "../components/studio/GalleryStrip";
+import { Filmstrip } from "../components/studio/desk/Filmstrip";
 import type { StudioArtifact } from "../lib/studio/types";
 
 const CLIP: StudioArtifact = {
@@ -25,6 +25,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ save: vi.fn() }));
 vi.mock("../lib/studio/artifacts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/studio/artifacts")>()),
   artifactSrc: (artifact: { path: string }) => `asset://${artifact.path}`,
+  clipThumbnailSrc: (artifact: { path: string }) => `asset://${artifact.path}#t=0.1`,
   listArtifacts: artifacts.list,
   saveArtifactFromBase64: artifacts.save,
   deleteArtifact: vi.fn(),
@@ -115,17 +116,6 @@ describe("capturing a frame", () => {
     expect(screen.queryByText("5s of 5s")).toBeNull();
   });
 
-  it("says where the still went, since it lands out of sight of a clip list", async () => {
-    artifacts.list.mockResolvedValue([CLIP]);
-    render(<GalleryStrip kind="video" epoch={0} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Capture a frame" }));
-    await screen.findByAltText("Frame at 4.5s");
-
-    await userEvent.click(screen.getByRole("button", { name: "Save to the gallery" }));
-
-    expect(await screen.findByRole("status")).toHaveTextContent("Saved to the image gallery.");
-  });
-
   it("keeps the clip out of the gallery when the read fails", async () => {
     frames.handoff.mockRejectedValue(new Error("no decoder"));
     render(<FrameCaptureDialog artifact={CLIP} onClose={vi.fn()} />);
@@ -135,15 +125,22 @@ describe("capturing a frame", () => {
     expect(artifacts.save).not.toHaveBeenCalled();
   });
 
-  it("is offered on clips and withheld from images", async () => {
+  it("is offered on clips", async () => {
+    // The desk's filmstrip is where a still is taken from a clip now that the
+    // old clip list went with Assemble.
     artifacts.list.mockResolvedValue([CLIP]);
-    const { unmount } = render(<GalleryStrip kind="video" epoch={0} />);
+    render(<Filmstrip kinds={["video"]} epoch={0} />);
+    await userEvent.click(await screen.findByRole("button", { name: `Open ${CLIP.prompt}` }));
     expect(await screen.findByRole("button", { name: "Capture a frame" })).toBeTruthy();
-    unmount();
+    await userEvent.click(screen.getByRole("button", { name: "Capture a frame" }));
+    expect(await screen.findByAltText("Frame at 4.5s")).toBeTruthy();
+  });
 
+  it("is withheld from a still", async () => {
     artifacts.list.mockResolvedValue([IMAGE]);
-    render(<GalleryStrip kind="image" epoch={0} />);
-    await waitFor(() => expect(artifacts.list).toHaveBeenCalledWith("image"));
+    render(<Filmstrip kinds={["image"]} epoch={0} />);
+    await userEvent.click(await screen.findByRole("button", { name: `Open ${IMAGE.prompt}` }));
+    await waitFor(() => expect(artifacts.list).toHaveBeenCalled());
     expect(screen.queryByRole("button", { name: "Capture a frame" })).toBeNull();
   });
 });

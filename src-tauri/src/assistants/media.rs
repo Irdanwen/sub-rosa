@@ -546,6 +546,8 @@ async fn handoff(app: &AppHandle, p: &MediaProposal) -> Result<(), AppError> {
             parent_handoff_seconds: None,
             cost_credits: p.cost_credits,
             source: Some("assistant".into()),
+            // Not a Studio project's render: filed by its own surface.
+            project_id: None,
         },
     )
     .await?;

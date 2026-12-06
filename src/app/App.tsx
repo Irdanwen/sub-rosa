@@ -61,7 +61,6 @@ import { TodayView } from "../components/assignments/TodayView";
 import { MoveNoteToFolderDialog } from "../components/folders/MoveNoteToFolderDialog";
 import { MoveSessionToProjectDialog } from "../components/folders/MoveSessionToProjectDialog";
 import { NoteEditor } from "../components/note-editor/NoteEditor";
-import { exportNoteAsPdf } from "../lib/note-pdf";
 import { GlobalRecorderPill } from "../components/recorder/GlobalRecorderPill";
 import type { GlobalRecorderDemoApi } from "../lib/global-recorder-demo";
 import type { UpdateCardDemoApi } from "../lib/update-card-demo";
@@ -82,7 +81,7 @@ import {
   requestAssistantImport,
 } from "../components/publishing/AssistantImportDialog";
 import { useCanShare } from "../components/share/useCanShare";
-import { exportNoteMarkdown } from "../lib/note-export";
+import { exportNote } from "../lib/note-export";
 import { BreadcrumbBar } from "../components/ui/BreadcrumbBar";
 import { Dialog } from "../components/ui/Dialog";
 import { Spinner } from "../components/ui/Spinner";
@@ -3331,8 +3330,7 @@ export function App() {
                       onRecoverRecording={(sessionId) => handleRecovery(sessionId, "validate")}
                       onDiscardRecording={(sessionId) => handleRecovery(sessionId, "discard")}
                       onTitleChange={(title) => void handleUpdateNote({ title })}
-                      onExportPdf={() => exportNoteAsPdf(selectedNote.title)}
-                      onExportMarkdown={() => void exportNoteMarkdown(selectedNote.id)}
+                      onExport={(format, paper) => exportNote(selectedNote.id, format, paper)}
                       onShare={canShare ? () => setShareNoteId(selectedNote.id) : undefined}
                       onAskNote={() => setAskNoteId(selectedNote.id)}
                       onContentChange={(sourceNoteId, editedContent) => {

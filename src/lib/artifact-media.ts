@@ -393,7 +393,7 @@ export function artifactStreamUrl(artifact: Pick<StudioArtifact, "path">): strin
  * where the platform's webview needs it. Tauri knows which; outside a shell
  * (tests, the browser labs) the custom-scheme form stands in.
  */
-function mediaSchemeBase(): string {
+export function mediaSchemeBase(): string {
   const internals = (window as { __TAURI_INTERNALS__?: { convertFileSrc?: unknown } })
     .__TAURI_INTERNALS__;
   return internals?.convertFileSrc

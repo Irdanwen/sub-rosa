@@ -44,6 +44,9 @@ export function audioSchedule(
 /** Both the monitor and recorder route sound through this same DSP graph. */
 export class EditorAudio {
   private context = new AudioContext();
+  /** One stage every sound passes on its way out: unity on the monitor, the
+   * film's level gain on an export (./level). */
+  private output = this.context.createGain();
   private destination?: MediaStreamAudioDestinationNode;
   private sounds = new Map<string, Sound>();
   private decoded = new Map<string, Promise<AudioBuffer | undefined>>();
@@ -62,6 +65,8 @@ export class EditorAudio {
       );
     if (capture && !this.destination)
       this.destination = this.context.createMediaStreamDestination();
+    this.output.disconnect();
+    this.output.connect(capture && this.destination ? this.destination : this.context.destination);
     for (const clip of doc.clips) {
       if (this.disposed) return;
       const track = doc.tracks.find((track) => track.id === clip.trackId);
@@ -98,7 +103,7 @@ export class EditorAudio {
         this.sounds.set(clip.id, sound);
       }
       sound.gain.disconnect();
-      sound.gain.connect(capture && this.destination ? this.destination : this.context.destination);
+      sound.gain.connect(this.output);
     }
     for (const [id, sound] of this.sounds)
       if (!doc.clips.some((c) => c.id === id)) {
@@ -109,6 +114,20 @@ export class EditorAudio {
       }
     await this.context.resume();
     return this.destination?.stream;
+  }
+  /** The files decoded for this montage, by artifact id, for the offline
+   * measurement of its level. */
+  async decodedBuffers(): Promise<Map<string, AudioBuffer>> {
+    const buffers = new Map<string, AudioBuffer>();
+    for (const [id, decoded] of this.decoded) {
+      const buffer = await decoded.catch(() => undefined);
+      if (buffer) buffers.set(id, buffer);
+    }
+    return buffers;
+  }
+  /** The film's level, applied once at the output. */
+  setOutputGain(gain: number) {
+    this.output.gain.setValueAtTime(Number.isFinite(gain) && gain > 0 ? gain : 1, 0);
   }
   private async decode(artifact: StudioArtifact): Promise<AudioBuffer | undefined> {
     const base64 = await readArtifactBase64(artifact);
@@ -191,6 +210,7 @@ export class EditorAudio {
       sound.gain.disconnect();
     }
     this.sounds.clear();
+    this.output.disconnect();
     void this.context.close();
   }
 }

@@ -63,6 +63,8 @@ import {
 import { UsageScreen } from "../../components/mobile/screens/UsageScreen";
 import { SettingsScreen } from "../../components/mobile/screens/SettingsScreen";
 import { StudioScreen } from "../../components/mobile/screens/StudioScreen";
+import { StudioPlaceScreen } from "../../components/mobile/screens/studio/StudioPlaceScreen";
+import { readLastProject } from "../../components/studio/home/home-request";
 import { errorCode, messageFromError } from "../../lib/errors";
 import { hapticImpact, hapticNotify } from "../../lib/haptics";
 import { useKeyboardInset } from "../../lib/keyboard-inset";
@@ -97,7 +99,7 @@ import {
 } from "../../lib/tauri";
 import { PROCESSING_DEMO_NOTE_ID, shouldPollProcessingStatus } from "../processing-polling";
 import { createInitialState, notesReducer } from "../state/app-state";
-import { useMobileNav } from "./nav";
+import { isStudioRoute, type StudioNav, useMobileNav } from "./nav";
 import { useDestinationQueue } from "./useDestinationQueue";
 import {
   AssistantImportHost,
@@ -112,6 +114,7 @@ import { Spinner } from "../../components/ui/Spinner";
 /** Just under the shell's own patience with the sidecar, so the wait is named
  * before it is abandoned. Keep below SIDECAR_STATUS_TIMEOUT_MS in App.tsx. */
 const SHELL_LOADING_SLOW_MS = 6_000;
+
 import { useScrollRestoration } from "./useScrollRestoration";
 import { scanDocument, supportsDocumentScan } from "../../lib/scan";
 
@@ -186,6 +189,10 @@ export function MobileApp() {
   const [liveTranscriptEvents, setLiveTranscriptEvents] = useState<LiveTranscriptEventDto[]>([]);
   const [sourceReadiness, setSourceReadiness] = useState<RecordingSourceReadinessDto | undefined>();
   const nav = useMobileNav();
+  const studioNav = useMemo<StudioNav>(
+    () => ({ push: nav.push, replace: nav.replaceTop, back: nav.pop }),
+    [nav.push, nav.replaceTop, nav.pop],
+  );
   // A picture opened for retouch anywhere in the Studio lands on its session,
   // pushed over the Studio tab.
   const { tab: navTab, switchTab, push } = nav;
@@ -1199,7 +1206,9 @@ export function MobileApp() {
   } else if (top?.view === "studio-retouch") {
     screen = <RetouchScreen artifactId={top.artifactId} rootId={top.rootId} onBack={nav.pop} />;
   } else if (top?.view === "studio-compose") {
-    screen = <ComposeScreen artifactId={top.artifactId} onBack={nav.pop} />;
+    screen = <ComposeScreen artifactId={top.artifactId} recipeId={top.recipeId} onBack={nav.pop} />;
+  } else if (top && isStudioRoute(top)) {
+    screen = <StudioPlaceScreen route={top} nav={studioNav} />;
   } else if (top?.view === "dictation") {
     screen = <DictationScreen onBack={nav.pop} autoStart={top.autoStart} />;
   } else if (top?.view === "settings-section") {
@@ -1327,8 +1336,14 @@ export function MobileApp() {
             onOpenHistory={() => nav.push({ view: "agent-history" })}
             onNewChat={() => openChatSession(undefined)}
             onGenerateImage={(prompt) => {
+              // The prompt waits for the image panel of the last project, or
+              // of an untitled one its render makes.
               handOffImagePrompt(prompt);
-              nav.switchTab("studio");
+              nav.showInStudio({
+                view: "studio-project",
+                mode: "image",
+                projectId: readLastProject() ?? undefined,
+              });
             }}
             initialDraft={pendingChat?.text}
             autoSend={pendingChat?.send}
@@ -1339,7 +1354,7 @@ export function MobileApp() {
         );
         break;
       case "studio":
-        screen = <StudioScreen />;
+        screen = <StudioScreen nav={studioNav} />;
         break;
       case "settings":
         screen = (
@@ -1353,7 +1368,13 @@ export function MobileApp() {
   // keyboard-inset math simple (the inset is measured from the window bottom,
   // which is only the screen's bottom edge when the tab bar is gone).
   const showTabBar =
-    (!top || top.view === "folder" || top.view === "settings-section") && keyboardInset === 0;
+    (!top ||
+      top.view === "folder" ||
+      top.view === "settings-section" ||
+      // The Studio's places keep the tab bar, as its home did: they are where
+      // the tab is, not a task over it. Retouch and the composer hide it.
+      isStudioRoute(top)) &&
+    keyboardInset === 0;
 
   return (
     <div className="mobile-shell">

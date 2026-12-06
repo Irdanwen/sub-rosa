@@ -1,60 +1,44 @@
-import { t } from "../../../lib/i18n";
-import { IconCameraSparkle } from "central-icons/IconCameraSparkle";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { artifactDataUrl, evictArtifactDataUrl } from "../../../lib/artifact-media";
+import { useEffect, useMemo, useState } from "react";
+import type { StudioNav } from "../../../app/mobile/nav";
+import assembleCover from "../../../assets/studio-home/assemble.webp";
+import audioCover from "../../../assets/studio-home/audio.webp";
+import imageCover from "../../../assets/studio-home/image.webp";
+import videoCover from "../../../assets/studio-home/video.webp";
 import { useCarpeDiemCredits } from "../../../lib/carpe-diem-credits";
-import { hapticNotify } from "../../../lib/haptics";
 import { requestAddCredits } from "../../../lib/credits-events";
 import { usePayPolicy } from "../../../lib/credits-purchase";
-import { deleteArtifact, listArtifacts } from "../../../lib/studio/artifacts";
+import { t } from "../../../lib/i18n";
+import { formatCredits } from "../../../lib/studio/catalog";
 import {
   dismissStandaloneImageFailure,
   readStandaloneImageFailures,
   STUDIO_IMAGE_FAILED_EVENT,
-  STUDIO_IMAGE_RECOVERED_EVENT,
 } from "../../../lib/studio/image-job-recovery";
-import {
-  fetchMediaCatalog,
-  formatCredits,
-  supportsBackgroundRemoval,
-} from "../../../lib/studio/catalog";
-import { continuationPrompt, extractHandoffFrame } from "../../../lib/studio/frames";
-import { isStudioOwned, useRunningMediaJobs } from "../../../lib/studio/media-jobs-live";
-import type { ArtifactKind, MediaCatalog, StudioArtifact } from "../../../lib/studio/types";
-
-import { type AudioMode, AudioPanel } from "./studio/StudioAudioPanels";
-import { type ImageMode, ImagePanel } from "./studio/StudioImagePanel";
-import { type VideoHandoff, VideoPanel } from "./studio/StudioVideoPanel";
-import { StudioViewer } from "./studio/StudioViewer";
-import { StudioGallery } from "./studio/StudioGallery";
-import { RecentStrip } from "./studio/StudioLibrary";
-import { StudioApps } from "./studio/StudioApps";
-import { handOffImagePrompt } from "../../../lib/studio/prompt-handoff";
 import { rateBadge, rateSentence } from "../../../lib/studio/rate";
-import { EmptyState } from "../../ui/EmptyState";
-import { Spinner } from "../../ui/Spinner";
-import { StackHeader } from "../StackHeader";
+import { templateWorkflows } from "../../../lib/studio/workflow/templates";
+import { homeEntries } from "../../studio/home/home-entries";
+import { readLastProject } from "../../studio/home/home-request";
+import { HomeMosaic } from "../../studio/home/HomeMosaic";
+import { HomeRequest } from "../../studio/home/HomeRequest";
+import { StudioRose } from "../../studio/home/StudioRose";
+import { useMediaCatalog } from "../../studio/useMediaCatalog";
 import { ActionSheet } from "../ActionSheet";
+import { StackHeader } from "../StackHeader";
+import { phoneHomeEntries, routeOfEntry, routeOfPlace } from "./studio/places";
+import "../../studio/home/home.css";
 import "../../studio/stage/stage.css";
 
-// No canvas here: the guided workflow editor was unusable at phone size and
-// was removed from the phone. A workflow made an app is used through its form
-// (ADR-0119); drawing and productions stay desktop surfaces.
-type StudioMode = "image" | "video" | "audio" | "apps" | "library";
-
-// Carpe Diem streams the finished track as the retrieve body (one shot);
-// Venice answers JSON with an `audio_url`. Both shapes must be accepted.
-const _AUDIO_URL_FIELDS = ["audio_url", "url"];
-
-/** Gallery buckets that hold something reference audio can come from. */
-const AUDIO_ARTIFACT_KINDS: ArtifactKind[] = ["music", "speech", "sfx"];
+type Mode = "image" | "video" | "audio";
 
 /**
- * Mobile Studio: image, video and sound over the shared studio lib (catalog,
- * async job queue with resume, on-device gallery). The desktop keeps its
- * workflow canvas and productions.
+ * The Studio's home on the phone (ADR-0170), the root of its tab: "What are
+ * we making?", the request box that makes a first picture in two gestures and
+ * files it in a project, the places, the three kinds of media as tiles, the
+ * tools that start from a picture, and every template and recipe a phone can
+ * start. The Dock and the Scene stay (ADR-0111): the box is the desktop's
+ * own, and a project's screen draws the panels on the stage.
  */
-export function StudioScreen() {
+export function StudioScreen({ nav }: { nav: StudioNav }) {
   const [imageFailures, setImageFailures] = useState(readStandaloneImageFailures);
   useEffect(() => {
     const refresh = () => setImageFailures(readStandaloneImageFailures());
@@ -63,157 +47,54 @@ export function StudioScreen() {
   }, []);
   const credits = useCarpeDiemCredits();
   const payLinkAllowed = usePayPolicy()?.linkAllowed === true;
-  const [catalog, setCatalog] = useState<MediaCatalog | null>(null);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [mode, setMode] = useState<StudioMode>("image");
   const [rateOpen, setRateOpen] = useState(false);
-  const [artifacts, setArtifacts] = useState<StudioArtifact[]>([]);
-  const [preview, setPreview] = useState<StudioArtifact | null>(null);
-  /** The list the open item was picked from, for moving to its neighbours. */
-  const [previewAmong, setPreviewAmong] = useState<StudioArtifact[]>([]);
-  /** A synchronous render in flight (an image, a narration): those paths
-   * write no job row, so the panel says so itself and Recent shows the cell. */
-  const [localWorking, setLocalWorking] = useState<ArtifactKind | undefined>(undefined);
-  const setImageWorking = useCallback(
-    (working: boolean) => setLocalWorking(working ? "image" : undefined),
-    [],
+  const { catalog, error: catalogError, loading, retry } = useMediaCatalog();
+  const entries = useMemo(
+    () => phoneHomeEntries(homeEntries(), templateWorkflows(), catalog),
+    [catalog],
   );
-  const setSpeechWorking = useCallback(
-    (working: boolean) => setLocalWorking(working ? "speech" : undefined),
-    [],
-  );
-  /** The durable renders in flight that the Studio queued by hand, for the
-   * cells they will take in Recent and in the gallery. */
-  const running = useRunningMediaJobs();
-  const pendingOf = useCallback(
-    (kind: ArtifactKind | undefined) => {
-      const rows = running.filter((job) => isStudioOwned(job) && (!kind || job.kind === kind));
-      // A heavy image goes through the queue and so has a row of its own while
-      // the panel still holds its flag: one render, one cell.
-      const rowOfSameKind = rows.some((job) => job.kind === localWorking);
-      const local =
-        localWorking && (!kind || localWorking === kind) && !rowOfSameKind
-          ? [{ key: `local:${localWorking}` }]
-          : [];
-      return [...local, ...rows.map((job) => ({ key: job.id }))];
+
+  const tiles: Array<{ mode: Mode; label: string; description: string; cover: string }> = [
+    {
+      mode: "image",
+      label: t("Image"),
+      description: t("Draw from a prompt, then retouch it, upscale it or use it in a composition."),
+      cover: imageCover,
     },
-    [localWorking, running],
-  );
-  // Lifted so the lightbox's "use as reference" can feed the image panel and
-  // jump it straight into its Edit sub-mode.
-  const [imageMode, setImageMode] = useState<ImageMode>("generate");
-  // Lifted so the gallery under the audio tab follows the active sub-mode.
-  const [audioMode, setAudioMode] = useState<AudioMode>("music");
-  // A handoff frame waiting to be applied to the video panel's form.
-  const [videoHandoff, setVideoHandoff] = useState<VideoHandoff | undefined>(undefined);
-
-  useEffect(() => {
-    fetchMediaCatalog()
-      .then(setCatalog)
-      .catch((err: unknown) =>
-        setCatalogError(
-          err instanceof Error ? t(err.message) : t("The model catalog is unavailable."),
-        ),
-      );
-  }, []);
-
-  const refreshGallery = useCallback(() => {
-    listArtifacts()
-      .then(setArtifacts)
-      .catch(() => undefined);
-  }, []);
-  const clearVideoHandoff = useCallback(() => setVideoHandoff(undefined), []);
-  useEffect(() => {
-    refreshGallery();
-  }, [refreshGallery]);
-  useEffect(() => {
-    window.addEventListener(STUDIO_IMAGE_RECOVERED_EVENT, refreshGallery);
-    return () => window.removeEventListener(STUDIO_IMAGE_RECOVERED_EVENT, refreshGallery);
-  }, [refreshGallery]);
-
-  const galleryKind: ArtifactKind | undefined =
-    mode === "image"
-      ? "image"
-      : mode === "video"
-        ? "video"
-        : mode === "audio"
-          ? audioMode
-          : undefined;
-  const galleryItems = useMemo(
-    () => (galleryKind ? artifacts.filter((artifact) => artifact.kind === galleryKind) : artifacts),
-    [artifacts, galleryKind],
-  );
-  const galleryImages = useMemo(
-    () => artifacts.filter((artifact) => artifact.kind === "image"),
-    [artifacts],
-  );
-  /** Rendered clips, offered as reference clips to the video panel. */
-  const galleryClips = useMemo(
-    () => artifacts.filter((artifact) => artifact.kind === "video"),
-    [artifacts],
-  );
-  /** Everything the studio renders as sound, whether it was written as a track,
-   * spoken, or generated as an effect: all of it can be reference audio. */
-  const galleryTracks = useMemo(
-    () => artifacts.filter((artifact) => AUDIO_ARTIFACT_KINDS.includes(artifact.kind)),
-    [artifacts],
-  );
-
-  /** Marks changed somewhere other than the gallery (the viewer): bumped so
-   * the gallery rereads them. */
-  const [libraryVersion, setLibraryVersion] = useState(0);
-  const handleDeleteArtifact = useCallback(
-    async (artifact: StudioArtifact, next: StudioArtifact | null = null) => {
-      // The viewer moves on first, so it is never torn down and rebuilt
-      // around the deletion.
-      setPreview(next);
-      try {
-        await deleteArtifact(artifact);
-        evictArtifactDataUrl(artifact.path);
-        refreshGallery();
-        setLibraryVersion((version) => version + 1);
-      } catch {
-        // Removal failures leave the tile in place; the next refresh retries.
-      }
+    {
+      mode: "video",
+      label: t("Video"),
+      description: t("Animate a picture or write a shot."),
+      cover: videoCover,
     },
-    [refreshGallery],
-  );
-
-  /** Read the clip's handoff frame and hand it to the video panel as a pending
-   * command, rather than lifting that panel's whole form up here. */
-  const handleContinueShot = useCallback(async (artifact: StudioArtifact) => {
-    try {
-      // Videos resolve to a blob: URL on mobile, which is what a <video> needs
-      // to seek at all (a data: URL cannot answer a byte-range request).
-      const frame = await extractHandoffFrame(await artifactDataUrl(artifact));
-      setVideoHandoff({
-        dataUrl: frame.dataUrl,
-        prompt: continuationPrompt(artifact.prompt ?? ""),
-        artifactId: artifact.id,
-        model: artifact.model,
-        fileName: artifact.fileName,
-        timeSeconds: frame.timeSeconds,
-        durationSeconds: frame.durationSeconds,
-      });
-      setPreview(null);
-      setMode("video");
-      hapticNotify("success");
-    } catch {
-      hapticNotify("error");
-    }
-  }, []);
+    {
+      mode: "audio",
+      label: t("Audio"),
+      description: t("A voice, a sound effect or a piece of music."),
+      cover: audioCover,
+    },
+  ];
+  const places = [
+    { label: t("Projects"), route: { view: "studio-projects" } as const },
+    { label: t("Apps"), route: { view: "studio-apps" } as const },
+    { label: t("Gallery"), route: { view: "studio-gallery" } as const },
+  ];
+  const shortcuts = [
+    { label: t("Retouch"), route: { view: "studio-pick", tool: "retouch" } as const },
+    { label: t("Compose"), route: { view: "studio-pick", tool: "compose" } as const },
+    { label: t("Try it on"), route: { view: "studio-tryon" } as const },
+  ];
 
   return (
-    // The Studio is a stage: dark in either theme, the controls on glass, the
-    // same room the retouch tab renders into (CONTEXT.md, "Stage").
-    <div className="mobile-screen-root mobile-studio-stage stage">
+    // The Studio is a dark room in either theme (ADR-0170): the scope gives
+    // the shared furniture the room's tokens, the stage its glass.
+    <div className="mobile-screen-root mobile-studio-stage stage studio-scope">
       <StackHeader
         title={t("Studio")}
-        large
         trailing={
           credits ? (
-            // "x0.43" was the price multiplier as the API names it. Said as
-            // a discount it reads without a manual, and the tap says the rest.
+            // Said as a discount it reads without a manual, and the tap says
+            // the rest.
             <button
               type="button"
               className="mobile-credits-pill"
@@ -243,101 +124,93 @@ export function StudioScreen() {
           </button>
         </div>
       ) : null}
-      <div className="mobile-segmented" role="tablist" aria-label={t("Studio mode")}>
-        {(["image", "video", "audio", "apps", "library"] as const).map((entry) => (
-          <button
-            key={entry}
-            type="button"
-            role="tab"
-            aria-selected={mode === entry}
-            className="mobile-segmented-item"
-            data-active={mode === entry ? "true" : undefined}
-            onClick={() => setMode(entry)}
-          >
-            {entry === "image"
-              ? t("Image")
-              : entry === "video"
-                ? t("Video")
-                : entry === "audio"
-                  ? t("Audio")
-                  : entry === "apps"
-                    ? t("Apps")
-                    : t("Gallery")}
-          </button>
-        ))}
-      </div>
-      <div className="mobile-settings-scroll">
-        {catalogError ? (
-          <EmptyState
-            icon={<IconCameraSparkle size={28} />}
-            title={t("Studio is unavailable")}
-            description={catalogError}
-          />
-        ) : !catalog ? (
-          <div className="mobile-studio-loading">
-            <Spinner />
-          </div>
-        ) : (
-          <>
-            {mode === "image" ? (
-              <ImagePanel
-                catalog={catalog}
-                mode={imageMode}
-                onModeChange={setImageMode}
-                galleryImages={galleryImages}
-                onGenerated={refreshGallery}
-                onWorking={setImageWorking}
-              />
-            ) : mode === "video" ? (
-              <VideoPanel
-                catalog={catalog}
-                galleryImages={galleryImages}
-                galleryClips={galleryClips}
-                galleryTracks={galleryTracks}
-                onGenerated={refreshGallery}
-                handoff={videoHandoff}
-                onHandoffApplied={clearVideoHandoff}
-              />
-            ) : mode === "apps" ? (
-              <StudioApps catalog={catalog} onGalleryChanged={refreshGallery} />
-            ) : mode === "audio" ? (
-              <AudioPanel
-                catalog={catalog}
-                mode={audioMode}
-                onModeChange={setAudioMode}
-                onGenerated={refreshGallery}
-                galleryTracks={galleryTracks}
-                onWorking={setSpeechWorking}
-              />
-            ) : (
-              <StudioGallery
-                items={artifacts}
-                onOpen={(artifact, among) => {
-                  setPreview(artifact);
-                  setPreviewAmong(among);
-                }}
-                onChanged={refreshGallery}
-                onContinueShot={(artifact) => void handleContinueShot(artifact)}
-                onReusePrompt={(artifact) => {
-                  handOffImagePrompt(artifact.prompt);
-                  setImageMode("generate");
-                  setMode("image");
-                }}
-                pending={pendingOf(undefined)}
-                libraryVersion={libraryVersion}
-              />
-            )}
-            {galleryKind ? (
-              <RecentStrip
-                items={galleryItems}
-                kind={galleryKind}
-                onOpen={setPreview}
-                onSeeAll={() => setMode("library")}
-                pending={pendingOf(galleryKind)}
-              />
-            ) : null}
-          </>
-        )}
+      <div className="mobile-settings-scroll studio-home mobile-studio-home">
+        <header className="studio-home-header">
+          <StudioRose />
+          <h1>{t("What are we making?")}</h1>
+          <p>{t("Write it and generate: the picture lands in a project and in the gallery.")}</p>
+        </header>
+        <nav className="mobile-studio-places" aria-label={t("Studio")}>
+          {places.map((place) => (
+            <button
+              key={place.route.view}
+              type="button"
+              className="mobile-studio-place"
+              onClick={() => nav.push(place.route)}
+            >
+              {place.label}
+            </button>
+          ))}
+        </nav>
+        <HomeRequest
+          catalog={catalog}
+          catalogLoading={loading}
+          catalogError={catalogError}
+          onRetryCatalog={retry}
+          onOpen={(place) => {
+            const route = routeOfPlace(place);
+            if (route) nav.push(route);
+          }}
+        />
+        <ul className="studio-home-tiles mobile-studio-tiles">
+          {tiles.map((tile) => (
+            <li key={tile.mode}>
+              <button
+                type="button"
+                className="studio-home-tile"
+                aria-label={tile.label}
+                aria-describedby={`mobile-studio-tile-${tile.mode}`}
+                onClick={() =>
+                  // A tile opens the last project in its mode, or an untitled
+                  // one its first render makes.
+                  nav.push({
+                    view: "studio-project",
+                    mode: tile.mode,
+                    projectId: readLastProject() ?? undefined,
+                  })
+                }
+              >
+                <span className="studio-home-tile-cover">
+                  <img src={tile.cover} alt="" decoding="async" />
+                </span>
+                <span className="studio-home-tile-label">{tile.label}</span>
+                <span
+                  id={`mobile-studio-tile-${tile.mode}`}
+                  className="studio-home-tile-description"
+                >
+                  {tile.description}
+                </span>
+              </button>
+            </li>
+          ))}
+          {/* The timeline is the computer's: said here, in its place, rather
+              than drawn as a tile that would open nothing. */}
+          <li>
+            <div className="studio-home-tile mobile-studio-tile-elsewhere">
+              <span className="studio-home-tile-cover">
+                <img src={assembleCover} alt="" decoding="async" />
+              </span>
+              <span className="studio-home-tile-label">{t("Timeline")}</span>
+              <span className="studio-home-tile-description">
+                {t("On the computer: a project's clips, sound and titles are cut there.")}
+              </span>
+            </div>
+          </li>
+        </ul>
+        <nav className="studio-home-shortcuts" aria-label={t("Go straight to")}>
+          <span className="studio-home-shortcuts-label">{t("Go straight to")}</span>
+          {shortcuts.map((shortcut) => (
+            <button
+              key={shortcut.label}
+              type="button"
+              className="studio-home-shortcut"
+              onClick={() => nav.push(shortcut.route)}
+            >
+              {shortcut.label}
+            </button>
+          ))}
+        </nav>
+        <HomeMosaic entries={entries} onOpenEntry={(entry) => nav.push(routeOfEntry(entry))} />
       </div>
       {rateOpen && credits ? (
         <ActionSheet
@@ -348,50 +221,6 @@ export function StudioScreen() {
           onClose={() => setRateOpen(false)}
         />
       ) : null}
-      {preview ? (
-        <StudioViewer
-          artifact={preview}
-          among={previewAmong.length ? previewAmong : [preview]}
-          onNavigate={setPreview}
-          onClose={() => setPreview(null)}
-          onDelete={() => {
-            // Deleting moves on to the neighbour, as a photo viewer does.
-            const list = previewAmong.length ? previewAmong : [preview];
-            const at = list.findIndex((entry) => entry.path === preview.path);
-            const neighbour = list[at + 1] ?? list[at - 1] ?? null;
-            setPreviewAmong(list.filter((entry) => entry.path !== preview.path));
-            void handleDeleteArtifact(preview, neighbour);
-          }}
-          onMarked={() => setLibraryVersion((version) => version + 1)}
-          onContinueShot={
-            preview.kind === "video" ? () => void handleContinueShot(preview) : undefined
-          }
-          onReusePrompt={() => {
-            handOffImagePrompt(preview.prompt);
-            setPreview(null);
-            setImageMode("generate");
-            setMode("image");
-          }}
-          onUpscaled={refreshGallery}
-          canRemoveBackground={Boolean(catalog && supportsBackgroundRemoval(catalog))}
-        />
-      ) : null}
     </div>
   );
 }
-
-// --- Video ------------------------------------------------------------------
-
-// How many reference photos are allowed is per family (`maxVideoReferences`):
-// seedance 2.0 documents 9 and 2.5 documents 30, everything else keeps a low
-// default. Same rule as the desktop studio.
-
-// --- Music ------------------------------------------------------------------
-
-/** Effects are described in a line, not a paragraph. */
-
-// --- Reference picker ---------------------------------------------------------
-
-/** Multi-reference input: photos from the native picker (the hidden file
- * input opens Photos/camera/Files with no plugin) or images from the app's
- * own gallery. Thumbnails render as removable chips. */

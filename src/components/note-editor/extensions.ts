@@ -20,6 +20,10 @@
  * cell is exactly the kind of state the file would silently flatten. Merging
  * cells and header columns are not offered for the same reason.
  *
+ * The blocks past CommonMark (`blocks.ts`) hold only what their markdown
+ * spelling holds: an image is an id, a caption and a width; a collapsible's
+ * open state is the reader's, not the note's.
+ *
  * The code block is StarterKit's node with a colouring plugin
  * (`codeHighlight.ts`): decorations only, so the schema and the file are
  * exactly what they were.
@@ -31,7 +35,11 @@ import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table
 import StarterKit from "@tiptap/starter-kit";
 import { MAX_HEADING_LEVEL } from "../../lib/note-markdown";
 import { BlockPalette } from "./blockPalette";
+import { NoteEditing } from "./noteEditing";
+import { NoteImageInsert } from "./noteImageInsert";
+import { noteBlockExtensions } from "./blocks";
 import { NoteCodeBlock } from "./codeHighlight";
+import { NotePageBreaks } from "./page/pageBreaks";
 
 /** Heading levels the note styles define, and the only ones markdown carries
  * back. Derived from the converter's ceiling rather than restated, so the
@@ -45,6 +53,9 @@ export function noteStarterKit() {
   return StarterKit.configure({
     heading: { levels: NOTE_HEADING_LEVELS },
     underline: false,
+    // The insertion line a dragged block lands on. Its look is the
+    // stylesheet's (`note-editing.css`), so it follows the theme.
+    dropcursor: { class: "note-drop-cursor", color: false, width: 2 },
     // Replaced by the same node with syntax colour (`NoteCodeBlock`).
     codeBlock: false,
     link: {
@@ -78,6 +89,10 @@ export function noteSchemaExtensions() {
     TableRow,
     TableHeader.extend({ content: "paragraph" }),
     TableCell.extend({ content: "paragraph" }),
+    // Image, callout, collapsible, columns, page break, table of contents and
+    // link card: the blocks past CommonMark, each with its row in
+    // `note-markdown.ts` (ADR-0171 for where the images live).
+    ...noteBlockExtensions(),
   ];
 }
 
@@ -86,12 +101,14 @@ export function noteSchemaExtensions() {
  * round-trip test derives its schema from {@link noteSchemaExtensions} alone,
  * so a palette cannot quietly widen what a note can hold.
  *
- * The `/` palette is desktop-only, and that is a decision rather than an
- * omission: it is a popover anchored to the caret, and on a phone the caret
- * sits just above a keyboard covering half the screen, which is exactly where
- * the popover would open. The docked toolbar offers the same blocks somewhere
- * the thumb can actually reach.
+ * The editing keys (moving a block, leaving a callout) and the picture paste
+ * and drop run everywhere. The `/` palette is desktop-only, and that is a
+ * decision rather than an omission: it is a popover anchored to the caret,
+ * and on a phone the caret sits just above a keyboard covering half the
+ * screen, which is exactly where the popover would open. The docked toolbar
+ * offers the blocks a phone needs somewhere the thumb can actually reach.
  */
 export function noteEditorExtensions({ palette }: { palette: boolean }) {
-  return palette ? [...noteSchemaExtensions(), BlockPalette] : noteSchemaExtensions();
+  const editing = [...noteSchemaExtensions(), NoteEditing, NoteImageInsert, NotePageBreaks];
+  return palette ? [...editing, BlockPalette] : editing;
 }

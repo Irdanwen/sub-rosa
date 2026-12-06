@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useModalFocus } from "../../lib/modal-focus";
+import { usePortalHost } from "./PortalHost";
 
 /**
  * A surface anchored to the control that opened it: a model list under a
@@ -41,19 +42,32 @@ export function Popover({
   label: string;
   className?: string;
   role?: "dialog" | "menu" | "listbox";
-  /** "stage" draws it on the Studio's dark glass, whatever the app theme. */
+  /** "stage" draws it on the Studio's dark glass, whatever the app theme, or
+   * in the app's theme when it opens from a stage lent outside the Studio. */
   tone?: "stage";
   /** A fixed width in pixels; the anchor's width (at least 240) otherwise. */
   width?: number;
   initialFocusSelector?: string;
 }) {
   const surface = useRef<HTMLDivElement>(null);
+  const host = usePortalHost();
   const [position, setPosition] = useState<CSSProperties | undefined>(undefined);
   // Which side of the anchor it opened on, so it grows out of the control
   // that opened it rather than out of its own middle.
   const [side, setSide] = useState<"top" | "bottom">("bottom");
+  // A stage surface takes the room of the stage it opens from: the Studio's
+  // dark one, or the app's theme where a stage is lent to another surface
+  // (`data-stage-room="app"`). Portaled to the body, it cannot inherit it.
+  const [room, setRoom] = useState<string | undefined>(undefined);
 
   useModalFocus(surface, { open, onClose, initialFocusSelector });
+
+  useLayoutEffect(() => {
+    if (!open || tone !== "stage") return;
+    setRoom(
+      anchorRef.current?.closest("[data-stage-room]")?.getAttribute("data-stage-room") ?? undefined,
+    );
+  }, [anchorRef, open, tone]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -114,6 +128,7 @@ export function Popover({
       {...{ role, "aria-label": label }}
       tabIndex={-1}
       data-side={side}
+      data-stage-room={tone === "stage" ? room : undefined}
       className={["popover", tone === "stage" ? "stage popover-stage" : "", className]
         .filter(Boolean)
         .join(" ")}
@@ -124,6 +139,6 @@ export function Popover({
     >
       {children}
     </div>,
-    document.body,
+    host,
   );
 }

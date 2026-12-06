@@ -28,6 +28,10 @@
     background: var(--card);
   }
 
+  :root .studio-bar {
+    background: var(--background);
+  }
+
   :root .selection-toolbar,
   :root .rewrite-panel {
     background: var(--popover);
@@ -57,6 +61,7 @@
   :root .rewrite-panel,
   :root .settings-nav,
   :root .detail-bar,
+  :root .studio-bar,
   :root .ask-overlay,
   :root .dialog-backdrop,
   :root .command-palette-backdrop,

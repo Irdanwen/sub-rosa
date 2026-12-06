@@ -3,7 +3,9 @@ import { turnIdForTime } from "../../lib/chapters";
 import { IconClapboard } from "central-icons/IconClapboard";
 import { requestFilmFromNote } from "../../lib/film-from-note";
 import { listFilms } from "../../lib/tauri";
+import type { NoteExportFormat, NoteExportResult, PaperSize } from "../../lib/note-export";
 import { NoteExportMenu } from "./NoteExportMenu";
+import { PageViewToggle, WordProcessorToggle } from "./WordProcessorToggle";
 import { NoteSummaryPanel } from "./NoteSummaryPanel";
 import { MeetingTaskPanel } from "../code/meeting/MeetingTaskPanel";
 import { isMobilePlatform } from "../../lib/mobile";
@@ -66,9 +68,8 @@ type NoteEditorProps = {
   sourceReadiness?: RecordingSourceReadinessDto;
   recovery?: RecoverableRecordingDto;
   onTitleChange: (title: string) => void;
-  onExportPdf?: () => void;
-  /** Save the note as a Markdown file (desktop; the phone shares instead). */
-  onExportMarkdown?: () => void;
+  /** Write the note as a file (desktop; the phone's note menu has its own). */
+  onExport?: (format: NoteExportFormat, paper: PaperSize) => Promise<NoteExportResult>;
   /** Make a link a reader opens in a browser. Absent when there is no account
    * to hold the ciphertext: a share needs somewhere to put it. */
   onShare?: () => void;
@@ -166,8 +167,7 @@ export function NoteEditor({
   sourceReadiness,
   recovery,
   onTitleChange,
-  onExportPdf,
-  onExportMarkdown,
+  onExport,
   onShare,
   onAskNote,
   onContentChange,
@@ -508,6 +508,8 @@ export function NoteEditor({
             >
               <IconBookSimple aria-hidden="true" />
             </button>
+            <WordProcessorToggle reading={reading} />
+            <PageViewToggle />
             {onAskNote ? (
               <button
                 type="button"
@@ -530,7 +532,7 @@ export function NoteEditor({
                 <IconChainLink1 aria-hidden="true" />
               </button>
             ) : null}
-            <NoteExportMenu onExportPdf={onExportPdf} onExportMarkdown={onExportMarkdown} />
+            <NoteExportMenu onExport={onExport} />
           </div>
         </div>
       </header>
@@ -636,6 +638,7 @@ export function NoteEditor({
                 markdown={content}
                 onChange={onContentChange}
                 editable={!reading}
+                pageTitle={note.title}
                 emptyPlaceholder={
                   processingLock
                     ? ""

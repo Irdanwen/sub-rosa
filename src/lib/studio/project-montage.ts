@@ -9,6 +9,9 @@ export interface TakeToPlace {
   seconds: number;
   parentId?: string;
   parentHandoffSeconds?: number;
+  /** Where this take is cut, when the caller already knows (a chain of shots
+   * resolved by the video desk). Wins over the handoff of the next take. */
+  outSeconds?: number;
   /** How this shot joins the one before (a vocabulary id). */
   transition?: string;
   /** The model spoke the shot's line: the music dips under it. */
@@ -45,12 +48,14 @@ export function appendTakes(
     const following = selected[index + 1];
     const handoff = following?.parentHandoffSeconds;
     const outSeconds =
-      following?.parentId === item.artifactId &&
-      typeof handoff === "number" &&
-      Number.isFinite(handoff) &&
-      handoff > 0
-        ? Math.min(item.seconds, handoff)
-        : item.seconds;
+      typeof item.outSeconds === "number" && Number.isFinite(item.outSeconds) && item.outSeconds > 0
+        ? Math.min(item.seconds, item.outSeconds)
+        : following?.parentId === item.artifactId &&
+            typeof handoff === "number" &&
+            Number.isFinite(handoff) &&
+            handoff > 0
+          ? Math.min(item.seconds, handoff)
+          : item.seconds;
     const sourceDuration = Math.max(1, Math.round(item.seconds * rate));
     const duration = Math.max(1, Math.min(sourceDuration, Math.round(outSeconds * rate)));
     const clip = createEditorClip({

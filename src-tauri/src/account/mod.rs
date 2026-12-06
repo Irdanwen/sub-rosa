@@ -9,6 +9,7 @@ mod files;
 #[cfg(desktop)]
 pub mod headless;
 pub mod login;
+mod note_assets;
 pub mod pairing;
 pub mod publications;
 mod saved_items;
@@ -22,6 +23,7 @@ mod studio_workflows;
 mod summaries;
 pub(crate) use storage::forget_recording;
 pub use storage::StorageStatus;
+pub(crate) use sync_deletions::RECENTLY_DELETED_DAYS;
 pub mod sync;
 mod sync_deletions;
 mod sync_issues;

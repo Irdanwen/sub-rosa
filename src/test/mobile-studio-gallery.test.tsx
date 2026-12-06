@@ -60,7 +60,7 @@ describe("the gallery", () => {
     expect(screen.getAllByRole("button", { name: /A (lighthouse|tram|waltz)/ })).toHaveLength(3);
     await userEvent.click(screen.getByRole("button", { name: "Videos" }));
     expect(screen.getAllByRole("button", { name: /A (lighthouse|tram|waltz)/ })).toHaveLength(1);
-    await userEvent.click(screen.getByRole("button", { name: "Sounds" }));
+    await userEvent.click(screen.getByRole("button", { name: "Audio" }));
     expect(screen.getByRole("button", { name: "A waltz" })).toBeTruthy();
   });
 
@@ -89,14 +89,14 @@ describe("the gallery", () => {
     expect(screen.queryByRole("button", { name: "A lighthouse" })).toBeNull();
   });
 
-  it("files a selection into a new folder", async () => {
+  it("files a selection into a new collection", async () => {
     renderGallery();
     await userEvent.click(screen.getByRole("button", { name: "Select" }));
     await userEvent.click(screen.getByRole("button", { name: "A lighthouse" }));
     await userEvent.click(screen.getByRole("button", { name: "A tram" }));
     expect(screen.getByText("2 selected")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Add to a folder" }));
-    await userEvent.click(await screen.findByRole("button", { name: "New folder" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add to a collection" }));
+    await userEvent.click(await screen.findByRole("button", { name: "New collection" }));
     await userEvent.type(await screen.findByRole("textbox"), "Storyboard");
     await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() =>

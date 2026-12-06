@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { ROSE_MARK_PATH, ROSE_MARK_VIEWBOX } from "./roseMark";
+import { ROSE_MARK_PATH, ROSE_MARK_VIEWBOX, roseMarkPath } from "./roseMark";
 
 // The Sub Rosa rose glyph, in the two sizes the shell uses: a small solid mark
 // for chrome (sidebar, menus) and a larger gradient one for full-screen cards
@@ -8,11 +8,11 @@ import { ROSE_MARK_PATH, ROSE_MARK_VIEWBOX } from "./roseMark";
 // These lived in AccountGate.tsx until OS Accounts was removed. They are brand
 // chrome, not account UI, so they outlived that file.
 
-/** Small solid mark, drawn in currentColor. */
+/** Small solid mark, drawn in currentColor (the six-petal cut at this size). */
 export function BrandMark() {
   return (
     <svg width="26" height="26" viewBox={ROSE_MARK_VIEWBOX} fill="currentColor" aria-hidden>
-      <path d={ROSE_MARK_PATH} />
+      <path d={roseMarkPath(26)} />
     </svg>
   );
 }

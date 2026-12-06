@@ -1,8 +1,8 @@
 /**
  * Every Studio tab mounts, and shows the control it exists for.
  *
- * `StudioScreen.tsx` is three thousand three hundred lines and eleven internal
- * components. Nothing in the suite mounted more than the video form, which
+ * `StudioScreen.tsx` was three thousand three hundred lines and eleven internal
+ * components; it is now the home, and the panels live in a project's screen. Nothing in the suite mounted more than the video form, which
  * meant any change to the file -- and above all splitting it into one file per
  * tab -- had to be verified by opening the app and looking. This is the net
  * under that: it does not assert how a panel looks, only that each one still
@@ -18,6 +18,10 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StudioScreen } from "../components/mobile/screens/StudioScreen";
+import { StudioMediaScreen } from "../components/mobile/screens/studio/StudioMediaScreen";
+import { StudioProjectScreen } from "../components/mobile/screens/studio/StudioProjectScreen";
+
+const nav = { push: () => {}, replace: () => {}, back: () => {} };
 import { seedanceCatalog } from "./fixtures/seedance-catalog";
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
@@ -62,40 +66,41 @@ async function openTab(name: string) {
 }
 
 describe("the mobile studio", () => {
-  it("offers four tabs, and no flows on the phone", async () => {
-    render(<StudioScreen />);
+  it("opens on its home, with its places and no flat tabs, and no flows on the phone", async () => {
+    render(<StudioScreen nav={nav} />);
 
-    for (const name of ["Image", "Video", "Audio", "Gallery"]) {
-      expect(screen.getByRole("tab", { name })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "What are we making?" })).toBeInTheDocument();
+    for (const name of ["Projects", "Apps", "Gallery"]) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
     }
+    expect(screen.queryByRole("tab", { name: "Gallery" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "Flows" })).toBeNull();
   });
 
-  it("opens on the image form with a model to pick", async () => {
-    render(<StudioScreen />);
+  it("opens a project on the image form with a model to pick", async () => {
+    render(<StudioProjectScreen mode="image" nav={nav} />);
 
     expect(await screen.findByRole("button", { name: /^Image model/ })).toBeInTheDocument();
   });
 
   it("renders the video form", async () => {
-    render(<StudioScreen />);
+    render(<StudioProjectScreen mode="image" nav={nav} />);
     await openTab("Video");
 
     expect(await screen.findByRole("button", { name: /^Video model/ })).toBeInTheDocument();
   });
 
   it("renders the audio form with its three kinds of sound", async () => {
-    render(<StudioScreen />);
+    render(<StudioProjectScreen mode="image" nav={nav} />);
     await openTab("Audio");
 
     const modes = await screen.findByRole("tablist", { name: "Audio mode" });
     expect(modes).toBeInTheDocument();
   });
 
-  it("renders the library, and says so when it is empty", async () => {
-    render(<StudioScreen />);
-    await openTab("Gallery");
+  it("renders the gallery, and says so when it is empty", async () => {
+    render(<StudioMediaScreen nav={nav} />);
 
-    expect(screen.getByRole("tab", { name: "Gallery" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("Nothing generated yet")).toBeInTheDocument();
   });
 });

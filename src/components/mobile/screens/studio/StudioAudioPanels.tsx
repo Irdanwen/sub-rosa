@@ -2,6 +2,8 @@ import { t } from "../../../../lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePlayableMediaUrl } from "../../../../lib/artifact-media";
 import { useMediaJob } from "../../../../lib/studio/async-job";
+import { useCreationPlace } from "../../../../lib/studio/creation-place";
+import { beginRenders } from "../../../../lib/studio/media-jobs-live";
 import {
   acceptedDuration,
   estimateCostCredits,
@@ -119,7 +121,6 @@ export function AudioPanel({
   onModeChange,
   onGenerated,
   galleryTracks = [],
-  onWorking,
 }: {
   catalog: MediaCatalog;
   mode: AudioMode;
@@ -128,9 +129,6 @@ export function AudioPanel({
   /** Rendered music, speech and effects: the newest of a kind is what the
    * scene shows before anything is made in the session. */
   galleryTracks?: StudioArtifact[];
-  /** Told when the synchronous narration starts and ends, so the tab can
-   * show it in Recent: that path writes no job row to watch. */
-  onWorking?: (working: boolean) => void;
 }) {
   return (
     <div className="mobile-studio-form">
@@ -160,7 +158,6 @@ export function AudioPanel({
           catalog={catalog}
           onGenerated={onGenerated}
           lastTrack={galleryTracks.find((entry) => entry.kind === "speech")}
-          onWorking={onWorking}
         />
       ) : (
         <SfxPanel
@@ -177,13 +174,14 @@ export function SpeechPanel({
   catalog,
   onGenerated,
   lastTrack,
-  onWorking,
 }: {
   catalog: MediaCatalog;
   onGenerated: () => void;
   lastTrack?: StudioArtifact;
-  onWorking?: (working: boolean) => void;
 }) {
+  // Drawn in a project's screen, a narration made here is filed there; one
+  // that goes through the queue names the project to its row (ADR-0170).
+  const creation = useCreationPlace();
   const models = useMemo(() => speechModels(catalog), [catalog]);
   const [modelId, setModelId] = useState("");
   const model = models.find((entry) => entry.id === modelId) ?? defaultSpeechModel(models);
@@ -263,9 +261,6 @@ export function SpeechPanel({
         }
       : undefined);
   const working = busy || Boolean(jobWaiting);
-  useEffect(() => {
-    onWorking?.(Boolean(wait));
-  }, [wait, onWorking]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -298,6 +293,9 @@ export function SpeechPanel({
     const controller = new AbortController();
     abortRef.current = controller;
     setBusy(true);
+    // A synchronous narration writes no job row: the project's media counts
+    // it from here until it lands or is cancelled.
+    const release = beginRenders(1, creation?.key);
     const etaKey = renderEtaKey("speech", model.id);
     const startedAt = Date.now();
     setSyncWait({
@@ -323,6 +321,7 @@ export function SpeechPanel({
         model: model.id,
         prompt: input,
       });
+      await creation?.file(saved.id);
       rememberRenderMs(etaKey, Date.now() - startedAt);
       setLanded(saved);
       setReveal(true);
@@ -334,6 +333,7 @@ export function SpeechPanel({
         setError(err instanceof Error ? t(err.message) : t("The narration failed."));
       }
     } finally {
+      release();
       setSyncWait(undefined);
       setBusy(false);
     }
@@ -350,6 +350,7 @@ export function SpeechPanel({
     effectiveSpeed,
     format,
     onGenerated,
+    creation,
   ]);
 
   return (

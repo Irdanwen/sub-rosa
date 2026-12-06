@@ -11,6 +11,9 @@ export type BlockPaletteItem = {
    * the shortcut rather than replacing it. */
   hint: string;
   Icon: ComponentType<CentralIconBaseProps>;
+  /** The group heading this entry sits under, when the list is grouped. A
+   * heading is drawn where the section changes. */
+  section?: string;
 };
 
 export type BlockPaletteListProps = {
@@ -40,6 +43,13 @@ export const BlockPaletteList = forwardRef<BlockPaletteListHandle, BlockPaletteL
       setSelected((current) => (current < items.length ? current : 0));
     }, [items.length]);
 
+    // The list is taller than its box now; the highlight must stay in view
+    // as the arrows walk it.
+    useEffect(() => {
+      const options = listRef.current?.querySelectorAll<HTMLElement>("[role=option]");
+      options?.[selected]?.scrollIntoView?.({ block: "nearest" });
+    }, [selected]);
+
     useImperativeHandle(ref, () => ({
       onKeyDown: (event: KeyboardEvent) => {
         if (!items.length) return false;
@@ -65,7 +75,16 @@ export const BlockPaletteList = forwardRef<BlockPaletteListHandle, BlockPaletteL
 
     return (
       <div className="note-block-menu" ref={listRef} role="listbox" aria-label={t("Insert block")}>
-        {items.map((item, index) => (
+        {items.map((item, index) => [
+          item.section && item.section !== items[index - 1]?.section ? (
+            <div
+              key={`section-${item.section}`}
+              className="note-block-menu-section"
+              role="presentation"
+            >
+              {item.section}
+            </div>
+          ) : null,
           <button
             key={item.id}
             type="button"
@@ -79,8 +98,8 @@ export const BlockPaletteList = forwardRef<BlockPaletteListHandle, BlockPaletteL
             <item.Icon size={16} />
             <span className="note-block-menu-label">{item.label}</span>
             <span className="note-block-menu-hint">{item.hint}</span>
-          </button>
-        ))}
+          </button>,
+        ])}
       </div>
     );
   },

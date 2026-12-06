@@ -1,5 +1,6 @@
 import { type HTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { usePortalHost } from "./PortalHost";
 
 const DEFAULT_TIP_WIDTH = 300;
 const TIP_GAP = 6;
@@ -59,6 +60,7 @@ export function HoverTip({
   const hoverTimerRef = useRef<number | null>(null);
   const tooltipId = useId();
   const [position, setPosition] = useState<TipPosition>();
+  const host = usePortalHost();
   const describedBy = [ariaDescribedBy, position ? tooltipId : null].filter(Boolean).join(" ");
 
   function cancelHoverIntent() {
@@ -146,7 +148,7 @@ export function HoverTip({
             >
               {tip}
             </span>,
-            document.body,
+            host,
           )
         : null}
     </span>

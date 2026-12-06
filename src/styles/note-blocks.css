@@ -1,0 +1,535 @@
+/* The note blocks past CommonMark (`note-editor/blocks.ts`).
+ *
+ * Every colour is a token, so each block reads in both themes. A callout's
+ * kind is carried by its tint and its label, never by colour alone: the label
+ * says "Warning" whatever the eye makes of the amber.
+ *
+ * Reading mode is told apart by the editor root's `contenteditable`, because
+ * a node view is not re-rendered when only the editor's editability changes.
+ */
+
+/* ---- Image of the note ------------------------------------------------- */
+
+.note-preview .note-image {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: 100%;
+  margin: 0 auto var(--sp-4);
+  border-radius: var(--r-md);
+}
+
+.note-preview .note-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+}
+
+.note-preview .note-image-missing {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  min-height: 160px;
+  padding: var(--sp-6) var(--sp-4);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.note-preview .note-image-missing svg {
+  width: 22px;
+  height: 22px;
+}
+
+.note-preview .note-image-missing-title {
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+
+.note-preview .note-image-missing-hint {
+  font-size: var(--fs-xs);
+}
+
+.note-preview .note-image[data-selected] img,
+.note-preview .note-image[data-selected] .note-image-missing {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.note-preview .note-image-caption,
+.note-preview .note-image-caption-input {
+  width: 100%;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.note-preview .note-image-caption-input {
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+.note-preview .note-image-caption-input:focus-visible {
+  background: var(--surface-subtle);
+  color: var(--foreground);
+}
+
+/* Writing: the caption is a field. Reading: it is text, or nothing. */
+.note-preview[contenteditable="true"] .note-image-caption,
+.note-preview[contenteditable="false"] .note-image-caption-input {
+  display: none;
+}
+
+/* ---- Callout ----------------------------------------------------------- */
+
+.note-preview .note-callout {
+  --callout-tint: var(--info);
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border-left: 3px solid var(--callout-tint);
+  border-radius: var(--r-sm);
+  background: color-mix(in oklch, var(--callout-tint) 9%, transparent);
+}
+
+.note-preview .note-callout[data-kind="tip"] {
+  --callout-tint: var(--success);
+}
+.note-preview .note-callout[data-kind="important"] {
+  --callout-tint: var(--tint-violet);
+}
+.note-preview .note-callout[data-kind="warning"] {
+  --callout-tint: var(--warning);
+}
+.note-preview .note-callout[data-kind="caution"] {
+  --callout-tint: var(--destructive);
+}
+
+.note-preview .note-callout-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.note-preview .note-callout-label svg {
+  width: 16px;
+  height: 16px;
+  color: var(--callout-tint);
+}
+
+.note-preview[contenteditable="false"] .note-callout-label {
+  cursor: default;
+}
+
+.note-preview .note-callout-body > *:last-child {
+  margin-bottom: 0;
+}
+
+/* ---- Collapsible ------------------------------------------------------- */
+
+.note-preview .note-details {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: var(--sp-1);
+  margin: 0 0 var(--sp-4);
+}
+
+.note-preview .note-details-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: var(--control-xs);
+  height: var(--control-xs);
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-preview .note-details-toggle:hover {
+    background: var(--surface-subtle);
+    color: var(--foreground);
+  }
+}
+
+.note-preview .note-details-toggle svg {
+  width: 16px;
+  height: 16px;
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+.note-preview .note-details[data-open="true"] .note-details-toggle svg {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-preview .note-details-toggle svg {
+    transition: none;
+  }
+}
+
+.note-preview .note-details-summary {
+  margin: 0 0 var(--sp-2);
+  color: var(--foreground);
+  font-weight: var(--fw-medium);
+}
+
+.note-preview .note-details[data-open="false"] .note-details-content > :not(.note-details-summary) {
+  display: none;
+}
+
+.note-preview .note-details-content > *:last-child {
+  margin-bottom: 0;
+}
+
+/* ---- Columns ----------------------------------------------------------- */
+
+.note-preview .note-columns {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: var(--sp-6);
+  margin: 0 0 var(--sp-4);
+}
+
+.note-preview[contenteditable="true"] .note-column {
+  min-height: 2em;
+  padding: var(--sp-1) var(--sp-2);
+  margin: calc(-1 * var(--sp-1)) calc(-1 * var(--sp-2));
+  border-radius: var(--r-sm);
+  outline: 1px dashed var(--border-subtle);
+}
+
+.note-preview .note-column > *:last-child {
+  margin-bottom: 0;
+}
+
+/* A phone is one column wide: columns read one under the other. */
+@media (max-width: 640px) {
+  .note-preview .note-columns {
+    grid-auto-flow: row;
+    gap: var(--sp-4);
+  }
+}
+
+/* ---- Page break -------------------------------------------------------- */
+
+.note-preview .note-page-break {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: var(--sp-6) 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  user-select: none;
+}
+
+.note-preview .note-page-break::before,
+.note-preview .note-page-break::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--border);
+}
+
+.note-preview .note-page-break[data-selected] {
+  color: var(--foreground);
+}
+
+/* ---- Table of contents ------------------------------------------------- */
+
+.note-preview .note-toc {
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+}
+
+.note-preview .note-toc[data-selected] {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.note-preview .note-toc-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+
+.note-preview .note-toc-title svg {
+  width: 14px;
+  height: 14px;
+}
+
+.note-preview .note-toc-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.note-preview .note-toc-list li {
+  margin: 0;
+}
+
+.note-preview .note-toc-list li[data-level="2"] {
+  padding-left: var(--sp-4);
+}
+.note-preview .note-toc-list li[data-level="3"] {
+  padding-left: var(--sp-8);
+}
+
+.note-preview .note-toc-list button {
+  display: block;
+  width: 100%;
+  padding: var(--sp-1) 0;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-preview .note-toc-list button:hover {
+    text-decoration: underline;
+  }
+}
+
+/* ---- Link card --------------------------------------------------------- */
+
+.note-preview .note-link-card {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--card);
+}
+
+.note-preview .note-link-card[data-selected] {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.note-preview .note-link-card-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-md);
+  height: var(--control-md);
+  border-radius: var(--r-sm);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+}
+
+.note-preview .note-link-card-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.note-preview .note-link-card-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.note-preview .note-link-card-host {
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+
+.note-preview .note-link-card-url {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-preview .note-link-card-open {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-preview .note-link-card-open:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    color: var(--foreground);
+  }
+}
+
+.note-preview .note-link-card-open:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.note-preview .note-link-card-open svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* ---- Print ------------------------------------------------------------- */
+
+@media print {
+  .note-preview .note-page-break {
+    break-after: page;
+    margin: 0;
+  }
+  .note-preview .note-page-break > span,
+  .note-preview .note-page-break::before,
+  .note-preview .note-page-break::after,
+  .note-preview .note-details-toggle,
+  .note-preview .note-link-card-open {
+    display: none;
+  }
+  .note-preview .note-details[data-open="false"] .note-details-content > * {
+    display: block;
+  }
+}
+
+/* ---- A picture being made for the note (ADR-0177) ----------------------- */
+
+/* The wait has the picture's shape and its width (a new picture is as wide
+ * as the page), so nothing moves when it lands. */
+.note-preview .note-image-wait {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+
+.note-preview .note-image-failed {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-6) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+.note-preview .note-image-failed > svg {
+  width: 22px;
+  height: 22px;
+  color: var(--warning);
+}
+
+.note-preview .note-image-failed-title {
+  color: var(--foreground);
+  font-weight: var(--fw-medium);
+}
+
+.note-preview .note-image-failed-hint {
+  max-width: 46ch;
+}
+
+.note-preview .note-image-failed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+}
+
+.note-preview .note-image[data-selected] .note-image-wait,
+.note-preview .note-image[data-selected] .note-image-failed {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Offered beside the picture it would replace, and only offered. */
+.note-preview .note-image-offer {
+  display: grid;
+  grid-template-columns: minmax(0, 200px) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-4);
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+
+.note-preview .note-image-offer[data-status="failed"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.note-preview .note-image-offer > img {
+  width: 100%;
+  border-radius: var(--r-sm);
+}
+
+.note-preview .note-image-offer .note-image-failed-actions {
+  justify-content: flex-start;
+}
+
+.note-preview .note-image-offer-body {
+  display: grid;
+  gap: var(--sp-1);
+  color: var(--muted-foreground);
+}
+
+.note-preview .note-image-offer-title {
+  color: var(--foreground);
+  font-weight: var(--fw-medium);
+}
+
+[data-shell="mobile"] .note-preview .note-image-offer {
+  grid-template-columns: minmax(0, 1fr);
+}

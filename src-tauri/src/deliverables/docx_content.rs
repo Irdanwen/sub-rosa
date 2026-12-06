@@ -1,7 +1,7 @@
 //! What the assistant asks a Word document to hold, as the Markdown the Word
-//! writer (`crate::docx`, ADR-0089) already reads. One writer serves the
-//! research report, a note's export and this tool, so a heading, a list or a
-//! table comes out the same whichever asked for it.
+//! writer (`crate::docx`, ADR-0089) already reads, the writer the browser's
+//! port is held to (ADR-0090). A note and a research report have their own,
+//! richer one (`crate::note_document::word`, ADR-0176).
 
 use serde_json::Value;
 

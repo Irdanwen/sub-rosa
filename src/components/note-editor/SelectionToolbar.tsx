@@ -1,5 +1,6 @@
 import { t } from "../../lib/i18n";
 import type { Editor } from "@tiptap/react";
+import { IconAddImage } from "central-icons/IconAddImage";
 import { IconBold } from "central-icons/IconBold";
 import { IconBubbleSparkle } from "central-icons/IconBubbleSparkle";
 import { IconBulletList } from "central-icons/IconBulletList";
@@ -12,23 +13,42 @@ import { IconH3 } from "central-icons/IconH3";
 import { IconHighlight } from "central-icons/IconHighlight";
 import { IconItalic } from "central-icons/IconItalic";
 import { IconNumberedList } from "central-icons/IconNumberedList";
+import { IconPlusMedium } from "central-icons/IconPlusMedium";
 import { IconSparkle } from "central-icons/IconSparkle";
 import { IconStrikeThrough } from "central-icons/IconStrikeThrough";
 import type { CentralIconBaseProps } from "central-icons/CentralIconBase";
-import { type ComponentType, type CSSProperties, useEffect, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type CSSProperties,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { type Anchor, useAnchoredPanel } from "./useAnchoredPanel";
 import type { RewriteKind } from "../../lib/tauri";
 import { askAboutSelection } from "../../lib/ask-selection";
 import { docToMarkdown } from "../../lib/note-markdown";
+import { normalizeHref } from "./links";
+import { passageAtSelection, requestIllustration } from "./noteImageInsert";
+import {
+  DockedBlockTools,
+  DockedImageMenu,
+  DockedInsertMenu,
+  dockedMenuBottom,
+} from "./DockedInsert";
 
 /**
  * The toolbar that follows a selection.
  *
- * It is the whole formatting surface: this app has no ribbon, and adding one
- * would be borrowing a document processor's furniture for something that is
- * closer to a page of paper. What a ribbon buys is discoverability, and the
- * markdown input rules (`# `, `- `, `1. `, `[] `, `> `) plus this toolbar buy
- * the same thing without a permanent band across the top of the note.
+ * By default it is the whole formatting surface: a note is closer to a page
+ * of paper than to a document processor, and the markdown input rules
+ * (`# `, `- `, `1. `, `[] `, `> `) plus this toolbar buy discoverability
+ * without a permanent band across the top of the note. Someone who wants the
+ * band turns on "word processor mode" (`FormattingBar`); this toolbar then
+ * keeps only the rewrite and "Ask Sub Rosa", so nothing is offered twice. On
+ * a phone, docked above the keyboard, it also inserts every block and a
+ * picture from wherever the phone has one: there is no `/` palette there.
  *
  * Everything here is a **toggle over the current selection**, grouped the way
  * the hand reaches for them: what the block is, what kind of list it is, and
@@ -199,6 +219,10 @@ export type SelectionToolbarProps = {
   onFieldOpenChange: (open: boolean) => void;
   /** Start a rewrite of the current selection. The toolbar never applies one. */
   onRewrite: (input: { kind: RewriteKind; targetLanguage?: string; instruction?: string }) => void;
+  /** False while the fixed formatting bar is shown ("word processor mode"):
+   * the bar already has every format and the link, so this keeps only what
+   * the bar has not got, the rewrite and "Ask Sub Rosa". */
+  formatting?: boolean;
 };
 
 /** Height of the docked bar, so the menu can sit on top of it rather than
@@ -216,9 +240,12 @@ export function SelectionToolbar({
   onAfterCommand,
   onFieldOpenChange,
   onRewrite,
+  formatting = true,
 }: SelectionToolbarProps) {
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Docked only: the blocks, and where a new picture comes from.
+  const [dockedMenu, setDockedMenu] = useState<"insert" | "image" | null>(null);
   const [pending, setPending] = useState<(typeof REWRITES)[number] | null>(null);
   const [pendingValue, setPendingValue] = useState("");
   const linkInputRef = useRef<HTMLInputElement>(null);
@@ -226,8 +253,23 @@ export function SelectionToolbar({
   const { ref, style } = useAnchoredPanel(position, !docked);
   const menu = useAnchoredPanel(position, !docked && menuOpen);
   const placement = docked
-    ? { className: "selection-toolbar note-toolbar-docked", style: { bottom: keyboardInset } }
+    ? {
+        // Over the keyboard it needs no room for the home indicator.
+        className: `selection-toolbar note-toolbar-docked${keyboardInset > 0 ? " note-toolbar-over-keyboard" : ""}`,
+        style: { bottom: keyboardInset },
+      }
     : { className: "selection-toolbar", style };
+  const menuBottom = dockedMenuBottom(keyboardInset, DOCKED_BAR_HEIGHT);
+  // Docked, the bar stays up while the caret moves, so it follows every
+  // change itself: which format is on, and the block under the caret.
+  const [, followEditor] = useReducer((tick: number) => tick + 1, 0);
+  useEffect(() => {
+    if (!docked) return;
+    editor.on("transaction", followEditor);
+    return () => {
+      editor.off("transaction", followEditor);
+    };
+  }, [docked, editor]);
 
   useEffect(() => {
     if (!linkRequested) return;
@@ -391,32 +433,84 @@ export function SelectionToolbar({
         style={placement.style}
         onMouseDown={(event) => event.preventDefault()}
       >
-        {GROUPS.map((group, index) => (
-          <ToolbarGroup
-            // The groups are a fixed literal, so the index is a stable identity.
-            key={group[0].id}
-            actions={group}
-            editor={editor}
-            onRun={run}
-            leadingDivider={index > 0}
-            firstIndex={GROUP_FIRST_INDEX[index]}
-          />
-        ))}
-        <span className="divider" aria-hidden style={toolIndex(TRAILING_INDEX)} />
-        <button
-          type="button"
-          data-tool="link"
-          data-active={editor.isActive("link") || undefined}
-          style={toolIndex(TRAILING_INDEX + 1)}
-          onPointerDown={(event) => event.preventDefault()}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setLinkDraft(currentHref(editor))}
-          title={t("Link")}
-          aria-label={t("Link")}
-        >
-          <IconChainLink1 size={16} />
-        </button>
-        <span className="divider" aria-hidden style={toolIndex(TRAILING_INDEX + 2)} />
+        {docked ? (
+          // On a phone this bar is the only way to a block or a picture:
+          // there is no palette above a keyboard. First, under the thumb.
+          <>
+            <button
+              type="button"
+              data-tool="insert"
+              data-active={dockedMenu === "insert" || undefined}
+              style={toolIndex(0)}
+              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setMenuOpen(false);
+                setDockedMenu((open) => (open === "insert" ? null : "insert"));
+              }}
+              title={t("Insert block")}
+              aria-label={t("Insert block")}
+              aria-haspopup="menu"
+              aria-expanded={dockedMenu === "insert"}
+            >
+              <IconPlusMedium size={16} />
+            </button>
+            <button
+              type="button"
+              data-tool="image"
+              data-active={dockedMenu === "image" || undefined}
+              style={toolIndex(0)}
+              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setMenuOpen(false);
+                setDockedMenu((open) => (open === "image" ? null : "image"));
+              }}
+              title={t("Insert an image")}
+              aria-label={t("Insert an image")}
+              aria-haspopup="menu"
+              aria-expanded={dockedMenu === "image"}
+            >
+              <IconAddImage size={16} />
+            </button>
+            <span className="divider" aria-hidden style={toolIndex(0)} />
+            <DockedBlockTools editor={editor} onAfterCommand={onAfterCommand} />
+          </>
+        ) : null}
+        {formatting
+          ? GROUPS.map((group, index) => (
+              <ToolbarGroup
+                // The groups are a fixed literal, so the index is a stable identity.
+                key={group[0].id}
+                actions={group}
+                editor={editor}
+                onRun={run}
+                leadingDivider={index > 0}
+                firstIndex={GROUP_FIRST_INDEX[index]}
+              />
+            ))
+          : null}
+        {formatting ? (
+          <span className="divider" aria-hidden style={toolIndex(TRAILING_INDEX)} />
+        ) : null}
+        {formatting ? (
+          <button
+            type="button"
+            data-tool="link"
+            data-active={editor.isActive("link") || undefined}
+            style={toolIndex(TRAILING_INDEX + 1)}
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setLinkDraft(currentHref(editor))}
+            title={t("Link")}
+            aria-label={t("Link")}
+          >
+            <IconChainLink1 size={16} />
+          </button>
+        ) : null}
+        {formatting ? (
+          <span className="divider" aria-hidden style={toolIndex(TRAILING_INDEX + 2)} />
+        ) : null}
         <button
           type="button"
           className="selection-toolbar-ai"
@@ -425,7 +519,10 @@ export function SelectionToolbar({
           style={toolIndex(TRAILING_INDEX + 3)}
           onPointerDown={(event) => event.preventDefault()}
           onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setMenuOpen((open) => !open)}
+          onClick={() => {
+            setDockedMenu(null);
+            setMenuOpen((open) => !open);
+          }}
           title={t("Rewrite")}
           aria-label={t("Rewrite")}
           aria-expanded={menuOpen}
@@ -448,15 +545,29 @@ export function SelectionToolbar({
           <IconBubbleSparkle size={16} />
         </button>
       </div>
-      {/* A sibling, not a child: the docked toolbar scrolls sideways, and a
+      {/* Siblings, not children: the docked toolbar scrolls sideways, and a
           menu inside a scroll container is a menu with its corner cut off. */}
+      {docked && dockedMenu === "insert" ? (
+        <DockedInsertMenu
+          editor={editor}
+          bottom={menuBottom}
+          onDone={() => {
+            setDockedMenu(null);
+            onAfterCommand();
+          }}
+          onImage={() => setDockedMenu("image")}
+        />
+      ) : null}
+      {docked && dockedMenu === "image" ? (
+        <DockedImageMenu editor={editor} bottom={menuBottom} onDone={() => setDockedMenu(null)} />
+      ) : null}
       {menuOpen ? (
         <div
           ref={menu.ref}
           className={docked ? "rewrite-menu rewrite-menu-docked" : "rewrite-menu"}
           role="menu"
           aria-label={t("Rewrite")}
-          style={docked ? { bottom: keyboardInset + DOCKED_BAR_HEIGHT } : menu.style}
+          style={docked ? { bottom: menuBottom } : menu.style}
           onPointerDown={(event) => event.preventDefault()}
           onMouseDown={(event) => event.preventDefault()}
         >
@@ -474,6 +585,23 @@ export function SelectionToolbar({
               {entry.needsInput ? <span aria-hidden>…</span> : null}
             </button>
           ))}
+          {/* Not a rewrite: it adds a picture after the passage, made from a
+              prompt the person reads first (ADR-0177). */}
+          <span className="rewrite-menu-divider" aria-hidden />
+          <button
+            type="button"
+            role="menuitem"
+            style={{ "--item-index": REWRITES.length } as CSSProperties}
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setMenuOpen(false);
+              const { passage, pos } = passageAtSelection(editor);
+              requestIllustration(editor, { kind: "passage", passage, pos });
+            }}
+          >
+            {t("Illustrate this passage")}
+          </button>
         </div>
       ) : null}
     </>
@@ -528,19 +656,4 @@ function ToolbarGroup({
 function currentHref(editor: Editor): string {
   const href = editor.getAttributes("link").href;
   return typeof href === "string" ? href : "";
-}
-
-/**
- * What a person pastes is `example.com` more often than `https://example.com`.
- * A bare host is given https; anything already carrying a scheme the schema
- * allows is left alone, and anything else is refused rather than written as a
- * link the app would not open.
- */
-function normalizeHref(raw: string): string | null {
-  const value = raw.trim();
-  if (!value) return null;
-  if (/^(https?:\/\/|mailto:)/i.test(value)) return value;
-  if (/^[^\s:]+@[^\s:]+\.[^\s:]+$/.test(value)) return `mailto:${value}`;
-  if (/^[a-z][a-z\d+.-]*:/i.test(value)) return null;
-  return `https://${value}`;
 }

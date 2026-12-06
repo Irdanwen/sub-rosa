@@ -80,7 +80,7 @@ async function openRewrite(view: ReturnType<typeof render>, label: string) {
 }
 
 describe("starting a rewrite", () => {
-  it("offers the kinds, and marks the two that need something typed", async () => {
+  it("offers the kinds, marks the two that need something typed, then a picture", async () => {
     const { view, editable } = renderPreview("hello");
     selectBlock(editable);
     fireEvent.click(await screen.findByLabelText("Rewrite"));
@@ -96,6 +96,8 @@ describe("starting a rewrite", () => {
       "Reorganise",
       "Translate to…",
       "Do something else…",
+      // Not a rewrite: a picture of the passage, set apart (ADR-0177).
+      "Illustrate this passage",
     ]);
   });
 

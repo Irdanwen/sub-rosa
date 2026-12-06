@@ -42,10 +42,8 @@ function TimelineHarness() {
       <ProjectTimeline
         value={value}
         onChange={setValue}
-        onAddMedia={async () =>
-          createEditorClip({ trackId: "picture", name: "Unused", duration: 30 })
-        }
         artifacts={[]}
+        name="Montage"
         onExportArtifact={async () => {}}
         exportDisabled={false}
         onExportStart={() => true}
@@ -58,7 +56,7 @@ function TimelineHarness() {
 describe("montage history", () => {
   it("clears undo history when a take is appended outside the editor", () => {
     render(<TimelineHarness />);
-    fireEvent.click(screen.getByRole("button", { name: "Add title" }));
+    fireEvent.click(screen.getByRole("button", { name: "Text" }));
     expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
 
     fireEvent.click(screen.getByRole("button", { name: "Append outside editor" }));
