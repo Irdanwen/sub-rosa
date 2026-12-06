@@ -7,8 +7,10 @@ import "../styles/studio.css";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { NotePreview } from "../components/note-editor/NotePreview";
-import { WordProcessorToggle } from "../components/note-editor/WordProcessorToggle";
+import { PageViewToggle, WordProcessorToggle } from "../components/note-editor/WordProcessorToggle";
+import { setPageView, setPageZoom, setPaperPreference } from "../lib/note-page/preference";
 import { observeNoteIllustrations } from "../lib/note-illustration";
+import { initTheme } from "../lib/theme";
 
 // A fake backend, so the revision surface can be driven without a sidecar and
 // without a paid call. It speaks enough of the Tauri bridge for `listen` and
@@ -33,7 +35,8 @@ function emit(eventName: string, payload: unknown) {
   // folder next to this file (`note-lab-assets/note-asset/<id>`). An id with
   // no file there shows what a picture still on its way looks like.
   convertFileSrc() {
-    return "/src/dev/note-lab-assets/";
+    // `?assets=` points at another folder of pictures (a comparison corpus).
+    return new URLSearchParams(window.location.search).get("assets") ?? "/src/dev/note-lab-assets/";
   },
   transformCallback(cb: (payload: unknown) => void) {
     const id = nextCallbackId++;
@@ -61,7 +64,12 @@ function emit(eventName: string, payload: unknown) {
       return { id: "3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.jpg", width: 1200, height: 800 };
     }
     if (cmd === "list_artifacts" || cmd === "studio_list_artifacts") return [];
-    if (cmd !== "note_rewrite") throw new Error(`unmocked command: ${cmd}`);
+    if (cmd !== "note_rewrite") {
+      // The phone's note screen asks the app for more than the editor does
+      // (folders, a scan, the account): none of it is what the bench is for.
+      if (window.location.search.includes("shell=phone")) return null;
+      throw new Error(`unmocked command: ${cmd}`);
+    }
 
     const request = args.request as { requestId: string; kind: string; text: string };
     const reply =
@@ -296,12 +304,65 @@ const SEED_FULL = [
   "![Photo prise depuis le téléphone](note-asset:a1b2c3d4-e5f6-5789-8abc-def012345678.jpg){width=50%}",
 ].join("\n");
 
-const SEED = (scene && C3_SEED[scene]) || SEED_FULL;
+// C4b: the page view. `?page=on` turns it on, `&paper=a4|letter`, `&zoom=fit|actual`,
+// `&c4b=long` a note several pages long, with a table and a list across breaks.
+const PARAGRAPH =
+  "Le phare de la pointe est enfin dégagé de ses échafaudages ; la lanterne a été repeinte en rouge et la brume du matin montait de la baie pendant qu'on faisait le tour de la galerie. Les gardiens ont relevé trois fissures sur la façade ouest, à reprendre avant l'hiver.";
+const SEED_LONG = [
+  "# Visite du chantier",
+  "",
+  ...Array.from({ length: 6 }, (_, index) => [`Point ${index + 1}. ${PARAGRAPH}`, ""]).flat(),
+  "## Relevé des fissures",
+  "",
+  "| Façade | Fissure | Longueur | Reprise |",
+  "| --- | --- | --- | --- |",
+  ...Array.from({ length: 14 }, (_, index) => [
+    `| ${["Ouest", "Nord", "Est", "Sud"][index % 4]} | F${index + 1} | ${12 + index * 3} cm | ${index % 2 ? "Hiver" : "Printemps"} |`,
+  ]).flat(),
+  "",
+  ...Array.from({ length: 4 }, (_, index) => [`Suite ${index + 1}. ${PARAGRAPH}`, ""]).flat(),
+  "### À faire avant la prochaine visite",
+  "",
+  ...Array.from({ length: 12 }, (_, index) => [
+    `- Tâche ${index + 1} : vérifier la jointure du panneau ${index + 1} et noter l'état.`,
+  ]).flat(),
+  "",
+  "```sh",
+  ...Array.from(
+    { length: 6 },
+    (_, index) => `relevé --facade ouest --fissure F${index + 1} --photo`,
+  ),
+  "```",
+  "",
+  "<!-- pagebreak -->",
+  "",
+  "## Annexe",
+  "",
+  "![Le carrefour Vernier au coucher du soleil](note-asset:3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.jpg){width=80%}",
+  "",
+  PARAGRAPH,
+].join("\n");
+
+if (params.get("page") === "on") setPageView(true);
+const paperParam = params.get("paper");
+if (paperParam === "a4" || paperParam === "letter") setPaperPreference(paperParam);
+const zoomParam = params.get("zoom");
+if (zoomParam === "fit" || zoomParam === "actual") setPageZoom(zoomParam);
+
+// `?md=` loads a note from the dev server, e.g. the PDF writer's sample note,
+// to set the page view beside the file it printed.
+const mdParam = params.get("md");
+const LOADED = mdParam ? await (await fetch(mdParam)).text() : null;
+
+const SEED =
+  LOADED ??
+  (params.get("c4b") === "long" ? SEED_LONG : null) ??
+  ((scene && C3_SEED[scene]) || SEED_FULL);
 
 function Lab() {
   const [markdown, setMarkdown] = useState(SEED);
   const [saved, setSaved] = useState(SEED);
-  const [reading, setReading] = useState(false);
+  const [reading, setReading] = useState(params.get("read") === "1");
   return (
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", height: "100vh" }}>
       <div style={{ padding: "32px 72px", overflow: "auto" }}>
@@ -310,12 +371,14 @@ function Lab() {
             {reading ? "Back to writing" : "Read"}
           </button>
           <WordProcessorToggle reading={reading} />
+          <PageViewToggle />
         </div>
         <div className="note-body-stack" data-reading={reading || undefined}>
           <NotePreview
             noteId="lab"
             markdown={markdown}
             editable={!reading}
+            pageTitle={params.get("title") ?? "Visite du chantier, jeudi"}
             onChange={(_id, next) => {
               setSaved(next);
               setMarkdown(next);
@@ -341,4 +404,15 @@ function Lab() {
 }
 
 observeNoteIllustrations();
-createRoot(document.getElementById("root") as HTMLElement).render(<Lab />);
+// The theme the app would apply, from `os-june:theme` or the system's.
+initTheme();
+// `?shell=phone&mobile=1`: the phone's own note screen, in its shell, with
+// its sheets (C5). `&seed=blocks` a note with every block a phone shows.
+if (params.get("shell") === "phone") {
+  const { PhoneLab } = await import("./note-lab-phone");
+  createRoot(document.getElementById("root") as HTMLElement).render(
+    <PhoneLab seed={params.get("seed") === "blocks" ? null : SEED} />,
+  );
+} else {
+  createRoot(document.getElementById("root") as HTMLElement).render(<Lab />);
+}

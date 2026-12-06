@@ -140,10 +140,15 @@
   cursor: pointer;
 }
 
-.note-menu-item:hover,
 .note-menu-item:focus-visible {
   outline: none;
   background: color-mix(in oklch, var(--muted) 45%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-menu-item:hover {
+    background: color-mix(in oklch, var(--muted) 45%, transparent);
+  }
 }
 
 .note-menu-item[data-active] {
@@ -346,8 +351,10 @@
   cursor: pointer;
 }
 
-.note-preview .note-image-tools button:hover {
-  color: var(--foreground);
+@media (hover: hover) and (pointer: fine) {
+  .note-preview .note-image-tools button:hover {
+    color: var(--foreground);
+  }
 }
 
 .note-preview .note-image-tools button[data-active] {
@@ -414,4 +421,181 @@
   height: 1px;
   margin: var(--sp-1) var(--sp-2);
   background: var(--border);
+}
+
+/* ---- The phone (lot C5) -------------------------------------------------- */
+
+/* Over the keyboard the docked bar needs no room for the home indicator. */
+.selection-toolbar.note-toolbar-docked.note-toolbar-over-keyboard {
+  padding-bottom: var(--sp-2);
+}
+
+/* The blocks, and a picture's sources, above the docked bar. Tall enough for
+ * the whole catalog to scroll in, never past what the keyboard leaves. */
+.note-docked-menu {
+  position: fixed;
+  right: var(--sp-3);
+  left: var(--sp-3);
+  /* Just over the docked bar it stands on, under any modal. */
+  z-index: calc(var(--z-overlay) + 1);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: min(
+    420px,
+    calc(
+      100dvh -
+      var(--menu-bottom, 0px) -
+      env(safe-area-inset-top, 0px) -
+      var(--sp-12) -
+      var(--sp-8)
+    )
+  );
+  margin-bottom: 6px;
+  padding: var(--sp-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--popover-border);
+  border-radius: var(--r-lg);
+  background: var(--popover);
+  box-shadow: var(--shadow-lg);
+  animation: note-docked-menu-in var(--t-fast) var(--ease-out) backwards;
+}
+
+@keyframes note-docked-menu-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+.note-docked-menu-section {
+  padding: var(--sp-2) var(--sp-3) var(--sp-1);
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+
+.note-docked-menu button {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+  text-align: left;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.note-docked-menu button svg {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+
+.note-docked-menu button:active {
+  background: color-mix(in oklch, var(--brand) 14%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-docked-menu > button:not(:disabled):hover {
+    background: color-mix(in oklch, var(--brand) 14%, transparent);
+  }
+}
+
+.note-docked-menu button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+/* The controls a block draws inside the note are controls, not text: a long
+ * press does not select their label, and a tap is a tap at once. Their small
+ * glyphs keep a thumb-sized target. */
+[data-shell="mobile"]
+  .note-preview
+  :is(.note-details-toggle, .note-toc-list button, .note-link-card-open, .note-image-tools button) {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+[data-shell="mobile"] .note-preview :is(.note-details-toggle, .note-link-card-open) {
+  position: relative;
+}
+
+[data-shell="mobile"] .note-preview :is(.note-details-toggle, .note-link-card-open)::after {
+  position: absolute;
+  inset: -10px;
+  content: "";
+}
+
+/* A table wider than the phone scrolls on its own, and says so: a shadow
+ * stands at the edge that hides more, and goes once that edge is reached. */
+[data-shell="mobile"] .note-preview table {
+  overscroll-behavior-x: contain;
+  background:
+    linear-gradient(to right, var(--background) 40%, transparent) left / 28px 100% no-repeat local,
+    linear-gradient(to left, var(--background) 40%, transparent) right / 28px 100% no-repeat local,
+    radial-gradient(
+      farthest-side at 0 50%,
+      color-mix(in oklch, var(--foreground) 16%, transparent),
+      transparent
+    )
+    left / 12px 100% no-repeat scroll,
+    radial-gradient(
+      farthest-side at 100% 50%,
+      color-mix(in oklch, var(--foreground) 16%, transparent),
+      transparent
+    )
+    right / 12px 100% no-repeat scroll;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-docked-menu {
+    animation-name: fade-in;
+  }
+}
+
+/* Docked, the bar is a solid strip over the keyboard: text scrolling under a
+ * glass strip reads through it, and the glint that greets a selection would
+ * greet every tap into the note. */
+.selection-toolbar.note-toolbar-docked {
+  background:
+    linear-gradient(150deg, color-mix(in oklch, var(--brand) 8%, transparent), transparent 62%),
+    var(--popover);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+.selection-toolbar.note-toolbar-docked::after {
+  display: none;
+}
+
+/* While the bar is up the recorder pill would sit on it (or under the
+ * keyboard, on iOS): it waits until writing stops. */
+.mobile-note-detail:has(.note-toolbar-docked) .editor-footer {
+  visibility: hidden;
+}
+
+/* Every field the note opens is 16px on a finger, or iOS zooms the page in on
+ * focus and leaves it there. The shell's own rule (mobile.css) loses to these
+ * fields' smaller sizes, which are more specific; a table's cells are set the
+ * same, since a cell is where the caret lands. */
+@media (pointer: coarse) {
+  [data-shell="mobile"] .note-preview .note-image-caption-input,
+  [data-shell="mobile"] .note-preview .note-link-card-text input,
+  [data-shell="mobile"] .selection-toolbar input,
+  [data-shell="mobile"] .note-preview :is(td, th) {
+    font-size: max(16px, var(--fs-md));
+  }
 }

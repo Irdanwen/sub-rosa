@@ -17,8 +17,11 @@ import { FormattingBar } from "./FormattingBar";
 import {
   ILLUSTRATION_META,
   type IllustrateRequest,
+  insertImageFiles,
   insertImageFromGallery,
   insertPendingImage,
+  NOTE_IMAGE_TYPES,
+  type PhotoSource,
   landPendingImages,
   setNoteMediaHost,
   swapPendingJob,
@@ -27,6 +30,8 @@ import { registerIllustrationTarget } from "../../lib/note-illustration";
 import { GalleryPicker } from "../studio/GalleryPicker";
 import { InlineNotice } from "../ui/InlineNotice";
 import { useWordProcessor } from "../../lib/note-word-processor";
+import { usePageSettings } from "../../lib/note-page/preference";
+import { PageSheet } from "./page/PageSheet";
 import "../../styles/note-editing.css";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -35,6 +40,9 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 const IllustrateDialog = lazy(() =>
   import("./IllustrateDialog").then((module) => ({ default: module.IllustrateDialog })),
 );
+
+/** The docked bar's height and a breath above it, in px. */
+const DOCKED_BAR_ROOM = 64;
 
 type NotePreviewProps = {
   noteId: string;
@@ -48,6 +56,10 @@ type NotePreviewProps = {
    * document is untouched either way -- this only decides whether a caret can
    * land in it. */
   editable?: boolean;
+  /** Offers the page view (desktop), with this title at the top of the first
+   * page and in the running header. Absent where a note body is shown
+   * outside its own editor. */
+  pageTitle?: string;
 };
 
 export function NotePreview({
@@ -56,6 +68,7 @@ export function NotePreview({
   onChange,
   emptyPlaceholder,
   editable = true,
+  pageTitle,
 }: NotePreviewProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [toolbar, setToolbar] = useState<Anchor | null>(null);
@@ -75,9 +88,19 @@ export function NotePreview({
   // The fixed bar is a desktop surface, and a writing one: a phone has its
   // docked bar, and reading has nothing to format.
   const barShown = wordProcessor && !docked && editable;
+  // The page view is a desktop surface: a sheet fitted to a phone is too small to read.
+  const pageView = usePageSettings().on && pageTitle !== undefined && !docked;
   // Where a gallery picture will land, while the gallery is open.
   const [galleryAt, setGalleryAt] = useState<number | null>(null);
   const [illustrate, setIllustrate] = useState<IllustrateRequest | null>(null);
+  // The phone's photo library and camera. Here rather than in the docked bar:
+  // the system picker blurs the editor, which takes the bar away, and an
+  // input that has gone cannot report what was chosen.
+  const photoInputs = useRef<Record<PhotoSource, HTMLInputElement | null>>({
+    library: null,
+    camera: null,
+  });
+  const photoAt = useRef<number | null>(null);
   // The latest onChange, for writes that do not come from a blur.
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -168,6 +191,10 @@ export function NotePreview({
       openGallery: setGalleryAt,
       noteId,
       openIllustrate: setIllustrate,
+      pickPhoto: (source, pos) => {
+        photoAt.current = pos;
+        photoInputs.current[source]?.click();
+      },
     });
     // A picture made for this note lands here while it is open (ADR-0177).
     const unregister = registerIllustrationTarget(noteId, {
@@ -195,6 +222,22 @@ export function NotePreview({
     const timer = window.setTimeout(() => setMediaNotice(null), 8000);
     return () => window.clearTimeout(timer);
   }, [mediaNotice]);
+
+  // On a phone the docked bar stands over the keyboard, and the layout does not
+  // know either is there (iOS shrinks only the visual viewport): the caret is
+  // kept clear of both, and the note's end can scroll above them.
+  const dockedRoom = docked && editable && focused ? keyboardInset + DOCKED_BAR_ROOM : 0;
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !docked) return;
+    const margin = Math.max(dockedRoom, 5);
+    editor.setOptions({
+      editorProps: {
+        ...editor.options.editorProps,
+        scrollMargin: { top: 5, right: 5, bottom: margin, left: 5 },
+        scrollThreshold: { top: 0, right: 0, bottom: margin, left: 0 },
+      },
+    });
+  }, [editor, docked, dockedRoom]);
 
   // The editor is created once per note, so a mode change after that has to be
   // pushed in rather than waiting for a rebuild -- rebuilding would throw away
@@ -321,7 +364,12 @@ export function NotePreview({
   }, [editor]);
 
   return (
-    <div ref={wrapRef} className="note-preview-wrap" data-word-processor={barShown || undefined}>
+    <div
+      ref={wrapRef}
+      className="note-preview-wrap"
+      data-word-processor={barShown || undefined}
+      style={dockedRoom ? { paddingBottom: dockedRoom } : undefined}
+    >
       {editor && barShown ? (
         <FormattingBar editor={editor} onRequestLink={() => setLinkRequested(true)} />
       ) : null}
@@ -337,10 +385,37 @@ export function NotePreview({
           }
         />
       ) : null}
-      <EditorContent editor={editor} />
+      <PageSheet editor={editor} on={pageView} title={pageTitle ?? ""}>
+        <EditorContent editor={editor} />
+      </PageSheet>
       {editor && !docked && editable ? (
         <BlockHandle editor={editor} containerRef={wrapRef} />
       ) : null}
+      {editor && docked && editable
+        ? (["library", "camera"] as const).map((source) => (
+            <input
+              key={source}
+              ref={(input) => {
+                photoInputs.current[source] = input;
+              }}
+              type="file"
+              // The formats a note keeps, named: a photo library then hands
+              // over a JPEG rather than its own format.
+              accept={NOTE_IMAGE_TYPES.join(",")}
+              capture={source === "camera" ? "environment" : undefined}
+              multiple={source === "library"}
+              hidden
+              aria-label={source === "camera" ? t("Take a photo") : t("Photo library")}
+              data-photo-source={source}
+              onChange={(event) => {
+                const files = Array.from(event.currentTarget.files ?? []);
+                event.currentTarget.value = "";
+                if (files.length) insertImageFiles(editor, files, photoAt.current ?? undefined);
+                photoAt.current = null;
+              }}
+            />
+          ))
+        : null}
       {editor && galleryAt !== null ? (
         <GalleryPicker
           title={t("Insert an image")}

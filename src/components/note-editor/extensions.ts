@@ -39,6 +39,7 @@ import { NoteEditing } from "./noteEditing";
 import { NoteImageInsert } from "./noteImageInsert";
 import { noteBlockExtensions } from "./blocks";
 import { NoteCodeBlock } from "./codeHighlight";
+import { NotePageBreaks } from "./page/pageBreaks";
 
 /** Heading levels the note styles define, and the only ones markdown carries
  * back. Derived from the converter's ceiling rather than restated, so the
@@ -108,6 +109,6 @@ export function noteSchemaExtensions() {
  * offers the blocks a phone needs somewhere the thumb can actually reach.
  */
 export function noteEditorExtensions({ palette }: { palette: boolean }) {
-  const editing = [...noteSchemaExtensions(), NoteEditing, NoteImageInsert];
+  const editing = [...noteSchemaExtensions(), NoteEditing, NoteImageInsert, NotePageBreaks];
   return palette ? [...editing, BlockPalette] : editing;
 }

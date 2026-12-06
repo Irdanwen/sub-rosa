@@ -1,6 +1,10 @@
 /* The window that makes a picture for a note (ADR-0177). It wears the
- * Studio's stage, so the prompt, the model chip and the price read the same
- * here as where pictures are usually made. */
+ * Studio's stage, so the prompt, the model chip and the price are the same
+ * controls here as where pictures are usually made, but not the Studio's
+ * screening room: a note is read in the app's theme, and a near-black sheet
+ * over a light note is a break. The sheet is a stage lent to the app
+ * (`data-stage-room="app"`, stage.css), and so are its menus; the Studio's
+ * stage keeps its dark room in both themes. */
 
 .note-illustrate-backdrop {
   position: fixed;
@@ -60,8 +64,10 @@
   color: var(--screen-foreground);
 }
 
-.note-illustrate-close:hover {
-  background: var(--stage-softer);
+@media (hover: hover) and (pointer: fine) {
+  .note-illustrate-close:hover {
+    background: var(--stage-softer);
+  }
 }
 
 /* The passage the prompt was written from, so the draft can be checked

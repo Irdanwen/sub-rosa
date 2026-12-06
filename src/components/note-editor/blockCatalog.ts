@@ -126,6 +126,21 @@ export function insertBlockNode(editor: Editor, build: (schema: Schema) => Prose
     .run();
 }
 
+/**
+ * The caret to the end of its line when the line has text, so a block made
+ * by a command of its own (a table, a divider) goes under the line instead of
+ * cutting it in two where a thumb happened to land.
+ */
+function toLineEnd(chain: ChainedCommands) {
+  return chain.command(({ tr }) => {
+    const { $from, empty } = tr.selection;
+    if (empty && $from.parent.isTextblock && $from.parent.content.size > 0) {
+      tr.setSelection(TextSelection.create(tr.doc, $from.end()));
+    }
+    return true;
+  });
+}
+
 function columnsNode(schema: Schema, count: number) {
   const { columns, column, paragraph } = schema.nodes;
   return columns.create(
@@ -301,7 +316,9 @@ const LAYOUT: BlockEntry[] = [
     aliases: ["grid", "rows", "spreadsheet"],
     Icon: IconTable,
     insert: (editor) => {
-      editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
+      toLineEnd(editor.chain().focus())
+        .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+        .run();
     },
   },
   {
@@ -330,7 +347,7 @@ const LAYOUT: BlockEntry[] = [
     aliases: ["rule", "separator", "line"],
     Icon: IconDivider,
     insert: (editor) => {
-      editor.chain().focus().setHorizontalRule().run();
+      toLineEnd(editor.chain().focus()).setHorizontalRule().run();
     },
   },
 ];

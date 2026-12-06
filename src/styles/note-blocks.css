@@ -173,9 +173,11 @@
   cursor: pointer;
 }
 
-.note-preview .note-details-toggle:hover {
-  background: var(--surface-subtle);
-  color: var(--foreground);
+@media (hover: hover) and (pointer: fine) {
+  .note-preview .note-details-toggle:hover {
+    background: var(--surface-subtle);
+    color: var(--foreground);
+  }
 }
 
 .note-preview .note-details-toggle svg {
@@ -320,8 +322,10 @@
   cursor: pointer;
 }
 
-.note-preview .note-toc-list button:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .note-preview .note-toc-list button:hover {
+    text-decoration: underline;
+  }
 }
 
 /* ---- Link card --------------------------------------------------------- */
@@ -393,9 +397,11 @@
   cursor: pointer;
 }
 
-.note-preview .note-link-card-open:hover:not(:disabled) {
-  background: var(--surface-subtle);
-  color: var(--foreground);
+@media (hover: hover) and (pointer: fine) {
+  .note-preview .note-link-card-open:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    color: var(--foreground);
+  }
 }
 
 .note-preview .note-link-card-open:disabled {

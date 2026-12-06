@@ -84,11 +84,11 @@ describe("the selection toolbar", () => {
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label"));
 
-    // Docked on a phone, the bar is also where a picture and a callout come
-    // from: there is no palette above a keyboard.
+    // Docked on a phone, the bar is also where blocks and pictures come
+    // from: there is no palette above a keyboard. Both open their own menu.
     expect(labels).toEqual([
+      "Insert block",
       "Insert an image",
-      "Callout",
       "Heading 1",
       "Heading 2",
       "Heading 3",
