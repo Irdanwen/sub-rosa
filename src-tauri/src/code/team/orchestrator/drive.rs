@@ -1583,11 +1583,12 @@ pub async fn start(
             "The team starts from the cards of a mandate the council issued.",
         ));
     }
+    let tree = crate::code::team::parallel::trees::plain_tree(launch.tree);
     let roster = ledger::LoopRow {
         mandate_id: launch.mandate_id.to_string(),
         composition: launch.composition.to_string(),
         seats: launch.seats.to_vec(),
-        tree: launch.tree.to_string(),
+        tree: tree.clone(),
         caps: Default::default(),
         brief: String::new(),
         builder_session: String::new(),
@@ -1610,12 +1611,14 @@ pub async fn start(
         ));
     }
     // Where git cannot take the folder's path, builders in parallel are
-    // refused now, not at the first tree (audit of C7.7, pass 2, B6).
-    if let Some(refused) = crate::code::team::parallel::trees::verbatim_refusal(
-        launch.parallel,
-        launch.tree,
-        cfg!(windows),
-    ) {
+    // refused now, not at the first tree (audit of C7.7, pass 2, B6). The
+    // path is first written plainly where Windows has a plain name for it:
+    // only what is still verbatim, a share, or a tree past the path limit is
+    // refused.
+    let ids: Vec<&str> = cards.iter().map(|card| card.id.as_str()).collect();
+    if let Some(refused) =
+        crate::code::team::parallel::trees::launch_refusal(launch.parallel, &tree, &ids)
+    {
         return Err(refused);
     }
     let quote = budget::quote(launch.seats, cards.len(), prices)?;
@@ -1646,7 +1649,7 @@ pub async fn start(
             mandate_id: launch.mandate_id,
             composition: launch.composition,
             seats: launch.seats,
-            tree: launch.tree,
+            tree: &tree,
             caps: &caps,
             brief: launch.brief,
             parallel: launch.parallel,

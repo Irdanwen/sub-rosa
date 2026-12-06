@@ -42,22 +42,177 @@ pub fn open(folder: &Path, data: &Path) -> Result<Repo, AppError> {
     Repo::open(folder, Some(data))
 }
 
-/// The refusal where Windows spells the folder as a verbatim path.
+/// The loop's folder as the launch records it: canonical, in the app's
+/// spelling ([`crate::code::repo_git::canonical`]), which is plain under
+/// Windows wherever the place has a plain name. Every path the loop gives
+/// git (the folder, a tree's own) is then one git takes; the verbatim
+/// spelling of `std::fs::canonicalize` (`\\?\C:\...`) is not.
+pub fn loop_folder(folder: &Path) -> std::io::Result<String> {
+    Ok(crate::code::repo_git::canonical(folder)?
+        .to_string_lossy()
+        .into_owned())
+}
+
+/// `tree` written plainly where Windows has a plain name for it (lexical,
+/// [`crate::code::repo_git::plain_path`]): a caller that hands the launch a
+/// verbatim spelling still gets a loop whose paths git takes. Unchanged on
+/// other systems, and where only the verbatim spelling names the place.
+#[must_use]
+pub fn plain_tree(tree: &str) -> String {
+    crate::code::repo_git::plain_path(Path::new(tree))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The refusal where Windows can spell the folder only as a verbatim path
+/// (`\\?\C:\...` past 260 characters, or a volume with no drive letter):
+/// git does not take such a path as a working tree or a git folder.
 fn windows_path() -> AppError {
     AppError::new(
         "code_team_windows_path",
-        crate::tr!("Builders in parallel cannot work yet where Windows spells this folder as a verbatim path: start the team with one builder at a time."),
+        crate::tr!("Builders in parallel cannot work in this folder: Windows writes its path only in the long form git does not take (over 260 characters, or a volume with no drive letter). Start the team with one builder at a time, or move the folder to a shorter path."),
     )
 }
 
+/// The refusal of a folder on a network share.
+fn windows_share() -> AppError {
+    AppError::new(
+        "code_team_windows_share",
+        crate::tr!("Builders in parallel cannot work in a folder on a network share: the identity of a folder there is the server's to give, so Sub Rosa cannot prove a task's tree is still the one it made. Start the team with one builder at a time, or work in a folder on this computer."),
+    )
+}
+
+/// The refusal of a tree whose files would pass Windows' 260 characters
+/// where the repository does not let git write longer paths.
+fn windows_long_path(length: usize, limit: usize) -> AppError {
+    AppError::new(
+        "code_team_windows_long_path",
+        crate::tr!(
+            "Builders in parallel cannot work in this folder: a task's tree would hold a path of {length} characters, past the {limit} Windows allows where the repository does not set core.longpaths. Set it (git config core.longpaths true), move the folder to a shorter path, or start the team with one builder at a time.",
+            length = length,
+            limit = limit
+        ),
+    )
+}
+
+/// The longest path Windows opens where git is not told it may write longer
+/// ones (`MAX_PATH`, 260 with its closing null).
+pub const WINDOWS_MAX_PATH: usize = 259;
+
+/// The longest folder Windows makes there (`MAX_PATH` less an 8.3 name).
+pub const WINDOWS_MAX_FOLDER: usize = 247;
+
+/// A folder on a network share: `\\server\share\...` (either slash), or
+/// its verbatim form `\\?\UNC\...`. The device forms (`\\?\`, `\\.\`)
+/// are not shares.
+fn is_share(tree: &str) -> bool {
+    let unix = tree.replace('\\', "/");
+    if let Some(rest) = unix.strip_prefix("//?/") {
+        return rest
+            .get(..4)
+            .is_some_and(|unc| unc.eq_ignore_ascii_case("UNC/"));
+    }
+    unix.starts_with("//") && !unix.starts_with("//./") && unix.len() > 2
+}
+
 /// Builders in parallel are refused at the launch, not at the first tree,
-/// where `tree` is a verbatim path (`\\?\C:\...`) on Windows: git does not
-/// take such a folder, so a loop of one builder is the only one that works
-/// (audit of C7.7, pass 3, B6). `windows` is the system the app runs on,
-/// given so that a test can ask for the other one.
+/// where Windows cannot give git the folder's path (audit of C7.7, pass 3,
+/// B6). `tree` is the folder as the launch records it, plain wherever it can
+/// be ([`plain_tree`]): what is still verbatim has no plain name, and a
+/// share cannot prove a tree is the one made. `windows` is the system the
+/// app runs on, given so that a test can ask for the other one.
 #[must_use]
-pub fn verbatim_refusal(parallel: i64, tree: &str, windows: bool) -> Option<AppError> {
-    (parallel > 0 && windows && tree.starts_with(r"\\?\")).then(windows_path)
+pub fn path_refusal(parallel: i64, tree: &str, windows: bool) -> Option<AppError> {
+    if parallel <= 0 || !windows {
+        return None;
+    }
+    if is_share(tree) {
+        return Some(windows_share());
+    }
+    tree.starts_with(r"\\?\").then(windows_path)
+}
+
+/// Whether a task's tree at a path of `tree_len` characters holds the
+/// repository's longest file (`longest` characters, relative) within what
+/// Windows allows where `core.longpaths` is not set: git would otherwise
+/// make half a tree and stop at "Filename too long". Pure, so every system
+/// runs it.
+#[must_use]
+pub fn long_path_refusal(
+    tree_len: usize,
+    longest: usize,
+    longpaths: bool,
+    windows: bool,
+) -> Option<AppError> {
+    if !windows || longpaths {
+        return None;
+    }
+    if tree_len > WINDOWS_MAX_FOLDER {
+        return Some(windows_long_path(tree_len, WINDOWS_MAX_FOLDER));
+    }
+    let deepest = tree_len + 1 + longest;
+    (deepest > WINDOWS_MAX_PATH).then(|| windows_long_path(deepest, WINDOWS_MAX_PATH))
+}
+
+/// Characters as Windows counts them (UTF-16 units).
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// Whether the repository lets git write paths past 260 characters.
+fn sets_longpaths(repo: &Repo) -> bool {
+    repo.read(&["config", "--type=bool", "--get", "core.longpaths"])
+        .is_ok_and(|out| String::from_utf8_lossy(&out).trim() == "true")
+}
+
+/// The longest file name of `commit`, relative to the repository, or `None`
+/// when git cannot list it (then nothing is refused here: git says why).
+fn longest_name(repo: &Repo, commit: &str) -> Option<usize> {
+    let out = repo
+        .read(&["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit])
+        .ok()?;
+    Some(
+        out.split(|byte| *byte == 0)
+            .map(|name| units(&String::from_utf8_lossy(name)))
+            .max()
+            .unwrap_or(0),
+    )
+}
+
+/// [`long_path_refusal`] for the tree at `tree`, read from the repository
+/// under Windows only: its `core.longpaths` and the longest name of
+/// `commit`. Nothing is asked of git elsewhere.
+fn long_path_check(repo: &Repo, tree: &Path, commit: &str) -> Option<AppError> {
+    if !cfg!(windows) {
+        return None;
+    }
+    if sets_longpaths(repo) {
+        return None;
+    }
+    let longest = longest_name(repo, commit)?;
+    long_path_refusal(units(&tree.to_string_lossy()), longest, false, true)
+}
+
+/// What the launch refuses before anything starts, where builders work in
+/// parallel: a folder git cannot be given ([`path_refusal`]), then, under
+/// Windows, a tree of one of `tasks` that would pass the path limit
+/// ([`long_path_refusal`]). A folder with no repository the app reads is not
+/// refused here: the first tree says why.
+#[must_use]
+pub fn launch_refusal(parallel: i64, tree: &str, tasks: &[&str]) -> Option<AppError> {
+    if let Some(refused) = path_refusal(parallel, tree, cfg!(windows)) {
+        return Some(refused);
+    }
+    if parallel <= 0 || !cfg!(windows) {
+        return None;
+    }
+    let root = Path::new(tree);
+    let deepest = tasks
+        .iter()
+        .filter_map(|task| layout::path_of(root, task))
+        .max_by_key(|path| units(&path.to_string_lossy()))?;
+    let repo = Repo::open(root, None).ok()?;
+    long_path_check(&repo, &deepest, "HEAD")
 }
 
 /// The branch the folder has checked out (`refs/heads/<name>`) and its
@@ -236,6 +391,13 @@ pub async fn ensure(
             "code_team_base_moved",
             "The branch moved since the team started: the pilot decides.",
         ));
+    }
+    // Before the row and before git touches the disk: a tree git could only
+    // make in part is refused by name (Windows, no `core.longpaths`).
+    if let Some(refused) =
+        layout::path_of(&root_path, task).and_then(|tree| long_path_check(&repo, &tree, &head))
+    {
+        return Err(refused);
     }
     exclude_trees(&repo)?;
     ensure_parent(&root_path)?;
