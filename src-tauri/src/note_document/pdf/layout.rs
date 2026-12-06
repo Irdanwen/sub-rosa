@@ -13,21 +13,10 @@ use std::collections::HashMap;
 use super::fonts::Fonts;
 use super::text::{wrap, Font, Line, Style};
 use crate::note_document::assets::{for_pdf, AssetSource, PdfPicture};
+use crate::note_document::geometry::PAGE;
 use crate::note_document::{
     plain, read::js_trim, safe_link, Block, CalloutKind, Cell, CellAlign, Inline, ListItem, Options,
 };
-
-pub const BODY: f32 = 10.5;
-pub const LEADING: f32 = 1.45;
-pub const TEXT: [f32; 3] = [0.122, 0.137, 0.157];
-pub const MUTED: [f32; 3] = [0.420, 0.447, 0.502];
-pub const LINK: [f32; 3] = [0.122, 0.373, 0.678];
-pub const RULE: [f32; 3] = [0.820, 0.835, 0.859];
-pub const CODE_GROUND: [f32; 3] = [0.953, 0.957, 0.965];
-pub const HIGHLIGHT: [f32; 3] = [0.996, 0.941, 0.541];
-const TABLE_TEXT: f32 = 9.5;
-const CELL_PAD: f32 = 5.0;
-const LIST_INDENT: f32 = 18.0;
 
 #[derive(Debug, Clone)]
 pub enum Target {
@@ -263,7 +252,7 @@ impl<'a> Layout<'a> {
         if title.is_empty() {
             return None;
         }
-        let style = Style::plain(Font::Regular, 8.0, MUTED);
+        let style = Style::plain(Font::Regular, PAGE.header.size, PAGE.colours.muted);
         let runs = self.fonts.paragraph(&[(title.to_string(), style)]).runs;
         wrap(&runs, width).into_iter().next()
     }
@@ -301,7 +290,7 @@ impl<'a> Layout<'a> {
                     style.highlight = marks.highlight;
                     if let Some(url) = marks.link.as_deref().and_then(safe_link) {
                         style.link = Some(url.to_string());
-                        style.colour = LINK;
+                        style.colour = PAGE.colours.link;
                     }
                     // A tab or a newline inside a run is a space on paper.
                     let text = text.replace(['\n', '\t'], " ");
@@ -323,7 +312,7 @@ impl<'a> Layout<'a> {
         frame: &Frame,
         centred: Option<f32>,
     ) -> Vec<Item> {
-        let height = size * LEADING;
+        let height = size * PAGE.body.leading;
         lines
             .into_iter()
             .map(|line| {
@@ -360,9 +349,9 @@ impl<'a> Layout<'a> {
 
     fn body_style(frame: &Frame) -> Style {
         if frame.quoted {
-            Style::plain(Font::Italic, BODY, MUTED)
+            Style::plain(Font::Italic, PAGE.body.size, PAGE.colours.muted)
         } else {
-            Style::plain(Font::Regular, BODY, TEXT)
+            Style::plain(Font::Regular, PAGE.body.size, PAGE.colours.text)
         }
     }
 
@@ -373,22 +362,22 @@ impl<'a> Layout<'a> {
             decor: Vec::new(),
             quoted: false,
         };
-        let style = Style::plain(Font::Bold, 22.0, [0.067, 0.094, 0.153]);
+        let style = Style::plain(Font::Bold, PAGE.title.size, PAGE.colours.headings[0]);
         let runs = self.text(title, &style);
         let lines = wrap(&runs, width);
-        out.extend(self.lines(lines, x, 22.0, &frame, None));
-        let mut rule = Item::new(14.0, &[]);
+        out.extend(self.lines(lines, x, PAGE.title.size, &frame, None));
+        let mut rule = Item::new(PAGE.title.rule, &[]);
         rule.draws.push(Draw::Stroke {
             x1: x,
-            y1: 6.0,
+            y1: PAGE.title.rule_at,
             x2: x + width,
-            y2: 6.0,
-            width: 0.75,
-            colour: RULE,
+            y2: PAGE.title.rule_at,
+            width: PAGE.title.rule_width,
+            colour: PAGE.colours.rule,
             dashed: false,
         });
         out.push(rule);
-        out.push(gap(8.0, &[]));
+        out.push(gap(PAGE.title.gap_after, &[]));
     }
 
     pub fn blocks(&mut self, blocks: &[Block], x: f32, width: f32, out: &mut Vec<Item>) {
@@ -412,49 +401,54 @@ impl<'a> Layout<'a> {
         match block {
             Block::Paragraph(content) => {
                 if content.is_empty() {
-                    out.push(gap(BODY * LEADING, &decor));
+                    out.push(gap(PAGE.body.size * PAGE.body.leading, &decor));
                     return;
                 }
                 let base = Self::body_style(frame);
                 self.paragraph(content, &base, frame, out);
-                out.push(gap(6.0, &decor));
+                out.push(gap(PAGE.body.paragraph_gap, &decor));
             }
             Block::Heading(level, content) => self.heading(*level, content, frame, out),
             Block::Code { text, .. } => self.code(text, frame, out),
             Block::Rule => {
-                let mut item = Item::new(16.0, &decor);
+                let mut item = Item::new(PAGE.rule.height, &decor);
                 item.draws.push(Draw::Stroke {
                     x1: frame.x,
-                    y1: 8.0,
+                    y1: PAGE.rule.height / 2.0,
                     x2: frame.x + frame.width,
-                    y2: 8.0,
+                    y2: PAGE.rule.height / 2.0,
                     width: 0.75,
-                    colour: RULE,
+                    colour: PAGE.colours.rule,
                     dashed: false,
                 });
                 out.push(item);
             }
             Block::Quote(children) => {
-                let id = self.decor(frame.x, frame.width, None, Some((RULE, 2.5)));
-                let mut inner = frame.inside(id, 12.0, 0.0);
+                let id = self.decor(
+                    frame.x,
+                    frame.width,
+                    None,
+                    Some((PAGE.colours.rule, PAGE.quote.bar)),
+                );
+                let mut inner = frame.inside(id, PAGE.quote.inset, 0.0);
                 inner.quoted = true;
-                out.push(pad(2.0, &inner.decor));
+                out.push(pad(PAGE.quote.pad, &inner.decor));
                 self.flow(children, &inner, out);
                 trim_gap(out);
-                out.push(pad(2.0, &inner.decor));
-                out.push(gap(8.0, &decor));
+                out.push(pad(PAGE.quote.pad, &inner.decor));
+                out.push(gap(PAGE.quote.gap_after, &decor));
             }
             Block::BulletList(items) | Block::TaskList(items) => {
                 self.list(items, None, frame, 0, out);
-                out.push(gap(4.0, &decor));
+                out.push(gap(PAGE.list.gap_after, &decor));
             }
             Block::OrderedList { start, items } => {
                 self.list(items, Some(*start), frame, 0, out);
-                out.push(gap(4.0, &decor));
+                out.push(gap(PAGE.list.gap_after, &decor));
             }
             Block::Table(rows) => {
                 self.table(rows, frame, out);
-                out.push(gap(10.0, &decor));
+                out.push(gap(PAGE.table.gap_after, &decor));
             }
             Block::Image {
                 asset,
@@ -463,23 +457,34 @@ impl<'a> Layout<'a> {
                 width,
             } => {
                 self.image(asset, !job.is_empty(), alt, *width, frame, out);
-                out.push(gap(8.0, &decor));
+                out.push(gap(PAGE.image.gap_after, &decor));
             }
             Block::Callout(kind, children) => self.callout(*kind, children, frame, out),
             Block::Details(summary, children) => {
-                let style = Style::plain(Font::Bold, BODY, TEXT);
+                let style = Style::plain(Font::Bold, PAGE.body.size, PAGE.colours.text);
                 let runs = self.text(summary, &style);
-                let mut lines = self.lines(wrap(&runs, frame.width), frame.x, BODY, frame, None);
+                let mut lines = self.lines(
+                    wrap(&runs, frame.width),
+                    frame.x,
+                    PAGE.body.size,
+                    frame,
+                    None,
+                );
                 for line in &mut lines {
                     line.keep_with_next = true;
                 }
                 out.extend(lines);
-                out.push(gap(3.0, &decor));
-                let id = self.decor(frame.x + 1.0, frame.width, None, Some((RULE, 1.0)));
-                let inner = frame.inside(id, 12.0, 0.0);
+                out.push(gap(PAGE.details.gap_after_summary, &decor));
+                let id = self.decor(
+                    frame.x + 1.0,
+                    frame.width,
+                    None,
+                    Some((PAGE.colours.rule, PAGE.details.bar)),
+                );
+                let inner = frame.inside(id, PAGE.details.inset, 0.0);
                 self.flow(children, &inner, out);
                 trim_gap(out);
-                out.push(gap(8.0, &decor));
+                out.push(gap(PAGE.details.gap_after, &decor));
             }
             Block::Columns(columns) => self.columns(columns, frame, out),
             Block::PageBreak => {
@@ -490,7 +495,7 @@ impl<'a> Layout<'a> {
             Block::Toc => self.toc(frame, out),
             Block::LinkCard(href) => {
                 self.link_card(href, frame, out);
-                out.push(gap(8.0, &decor));
+                out.push(gap(PAGE.link_card.gap_after, &decor));
             }
         }
     }
@@ -507,24 +512,14 @@ impl<'a> Layout<'a> {
     }
 
     fn heading(&mut self, level: u8, content: &[Inline], frame: &Frame, out: &mut Vec<Item>) {
-        let size = match level {
-            1 => 17.0,
-            2 => 13.5,
-            _ => 11.5,
+        let rank = match level {
+            1 => 0,
+            2 => 1,
+            _ => 2,
         };
-        out.push(gap(
-            match level {
-                1 => 14.0,
-                2 => 10.0,
-                _ => 7.0,
-            },
-            &frame.decor,
-        ));
-        let colour = match level {
-            1 => [0.067, 0.094, 0.153],
-            2 => [0.122, 0.161, 0.216],
-            _ => [0.216, 0.255, 0.32],
-        };
+        let size = PAGE.headings.sizes[rank];
+        out.push(gap(PAGE.headings.gaps_before[rank], &frame.decor));
+        let colour = PAGE.colours.headings[rank];
         let base = Style::plain(Font::Bold, size, colour);
         let runs = self.runs(content, &base);
         let mut items = self.lines(wrap(&runs, frame.width), frame.x, size, frame, None);
@@ -538,18 +533,18 @@ impl<'a> Layout<'a> {
             self.next_heading += 1;
         }
         out.extend(items);
-        let mut after = gap(4.0, &frame.decor);
+        let mut after = gap(PAGE.headings.gap_after, &frame.decor);
         after.keep_with_next = true;
         out.push(after);
     }
 
     fn code(&mut self, text: &str, frame: &Frame, out: &mut Vec<Item>) {
-        let id = self.decor(frame.x, frame.width, Some(CODE_GROUND), None);
-        let inner = frame.inside(id, 8.0, 8.0);
-        let size = 8.6;
-        let mut style = Style::plain(Font::Mono, size, TEXT);
+        let id = self.decor(frame.x, frame.width, Some(PAGE.colours.code_ground), None);
+        let inner = frame.inside(id, PAGE.code.inset, PAGE.code.inset);
+        let size = PAGE.code.size;
+        let mut style = Style::plain(Font::Mono, size, PAGE.colours.text);
         style.keep_spaces = true;
-        let mut opening = pad(6.0, &inner.decor);
+        let mut opening = pad(PAGE.code.pad, &inner.decor);
         opening.keep_with_next = true;
         out.push(opening);
         let first = out.len();
@@ -562,9 +557,9 @@ impl<'a> Layout<'a> {
                 self.lines(lines, inner.x, size, &inner, None)
                     .into_iter()
                     .map(|mut item| {
-                        item.height = size * 1.4;
+                        item.height = size * PAGE.code.line_height;
                         if let Some(Draw::Text { baseline, .. }) = item.draws.first_mut() {
-                            *baseline = size * 1.4 * 0.5 + size * 0.3;
+                            *baseline = size * PAGE.code.line_height * 0.5 + size * 0.3;
                         }
                         item
                     }),
@@ -574,10 +569,11 @@ impl<'a> Layout<'a> {
         // on each side of a page break.
         let count = out.len() - first;
         for (index, line) in out[first..].iter_mut().enumerate() {
-            line.keep_with_next = count <= 8 || index == 0 || index + 2 >= count;
+            line.keep_with_next =
+                count <= PAGE.code.kept_whole_up_to || index == 0 || index + 2 >= count;
         }
-        out.push(pad(6.0, &inner.decor));
-        out.push(gap(8.0, &frame.decor));
+        out.push(pad(PAGE.code.pad, &inner.decor));
+        out.push(gap(PAGE.code.gap_after, &frame.decor));
     }
 
     fn list(
@@ -588,7 +584,7 @@ impl<'a> Layout<'a> {
         depth: usize,
         out: &mut Vec<Item>,
     ) {
-        let inner = frame.indent(LIST_INDENT);
+        let inner = frame.indent(PAGE.list.indent);
         for (index, item) in items.iter().enumerate() {
             let (first, rest) = match item.blocks.split_first() {
                 Some((Block::Paragraph(content), rest)) => (content.as_slice(), rest),
@@ -597,18 +593,18 @@ impl<'a> Layout<'a> {
             let base = Self::body_style(frame);
             let before = out.len();
             if first.is_empty() {
-                let mut empty = Item::new(BODY * LEADING, &frame.decor);
+                let mut empty = Item::new(PAGE.body.size * PAGE.body.leading, &frame.decor);
                 empty.keep_with_next = !rest.is_empty();
                 out.push(empty);
             } else {
                 self.paragraph(first, &base, &inner, out);
             }
-            let size = BODY;
-            let baseline = size * LEADING * 0.5 + size * 0.33;
+            let size = PAGE.body.size;
+            let baseline = size * PAGE.body.leading * 0.5 + size * 0.33;
             let marker = &mut out[before];
             match (item.checked, start) {
                 (Some(checked), _) => marker.draws.push(Draw::Check {
-                    x: frame.x + 4.0,
+                    x: frame.x + PAGE.list.check,
                     y: baseline - size * 0.72,
                     size: size * 0.78,
                     checked,
@@ -619,7 +615,7 @@ impl<'a> Layout<'a> {
                     let style = Style::plain(Font::Regular, size, base.colour);
                     let width = style.font.width(&bytes, size);
                     marker.draws.push(Draw::Text {
-                        x: frame.x + LIST_INDENT - 5.0 - width,
+                        x: frame.x + PAGE.list.indent - 5.0 - width,
                         baseline,
                         line: Line {
                             width,
@@ -635,7 +631,7 @@ impl<'a> Layout<'a> {
                     let glyph = [0x95u8, 0x96, 0xB7][depth % 3];
                     let style = Style::plain(Font::Regular, size, base.colour);
                     marker.draws.push(Draw::Text {
-                        x: frame.x + 6.0,
+                        x: frame.x + PAGE.list.bullet,
                         baseline,
                         line: Line {
                             width: style.font.width(&[glyph], size),
@@ -648,7 +644,7 @@ impl<'a> Layout<'a> {
                     });
                 }
             }
-            out.push(gap(2.5, &frame.decor));
+            out.push(gap(PAGE.list.item_gap, &frame.decor));
             for block in rest {
                 match block {
                     Block::BulletList(nested) | Block::TaskList(nested) => {
@@ -665,7 +661,7 @@ impl<'a> Layout<'a> {
 
     fn cell_lines(&mut self, cell: &Cell, header: bool, width: f32) -> Vec<Line> {
         let font = if header { Font::Bold } else { Font::Regular };
-        let base = Style::plain(font, TABLE_TEXT, TEXT);
+        let base = Style::plain(font, PAGE.table.size, PAGE.colours.text);
         let runs = self.runs(&cell.content, &base);
         wrap(&runs, width)
     }
@@ -673,23 +669,23 @@ impl<'a> Layout<'a> {
     /// Column widths: each column's natural width, shared out across the
     /// frame, and never narrower than its longest word.
     fn column_widths(&mut self, rows: &[Vec<Cell>], columns: usize, width: f32) -> Vec<f32> {
-        let mut natural = vec![24.0f32; columns];
-        let mut least = vec![24.0f32; columns];
+        let mut natural = vec![PAGE.table.cell_min; columns];
+        let mut least = vec![PAGE.table.cell_min; columns];
         for (index, row) in rows.iter().enumerate() {
             let font = if index == 0 {
                 Font::Bold
             } else {
                 Font::Regular
             };
-            let style = Style::plain(font, TABLE_TEXT, TEXT);
+            let style = Style::plain(font, PAGE.table.size, PAGE.colours.text);
             for (column, cell) in row.iter().enumerate().take(columns) {
                 let text = plain(&cell.content);
-                let full = self.measure(&text, &style) + 2.0 * CELL_PAD;
+                let full = self.measure(&text, &style) + 2.0 * PAGE.table.cell_pad;
                 let mut word = 0.0f32;
                 for part in text.split(' ') {
                     word = word.max(self.measure(part, &style));
                 }
-                let word = word + 2.0 * CELL_PAD;
+                let word = word + 2.0 * PAGE.table.cell_pad;
                 natural[column] = natural[column].max(full.min(width));
                 least[column] = least[column].max(word.min(width / columns as f32));
             }
@@ -719,7 +715,9 @@ impl<'a> Layout<'a> {
             return;
         }
         let widths = self.column_widths(rows, columns, frame.width);
-        let height_of = |lines: usize| lines.max(1) as f32 * TABLE_TEXT * LEADING + 2.0 * CELL_PAD;
+        let height_of = |lines: usize| {
+            lines.max(1) as f32 * PAGE.table.size * PAGE.body.leading + 2.0 * PAGE.table.cell_pad
+        };
         let mut header: Option<Box<Item>> = None;
         for (index, row) in rows.iter().enumerate() {
             let is_header = index == 0;
@@ -732,7 +730,7 @@ impl<'a> Layout<'a> {
                 let cell = row.get(column).unwrap_or(&empty);
                 cells.push((
                     cell.align,
-                    self.cell_lines(cell, is_header, width - 2.0 * CELL_PAD),
+                    self.cell_lines(cell, is_header, width - 2.0 * PAGE.table.cell_pad),
                 ));
             }
             let height = cells
@@ -747,26 +745,28 @@ impl<'a> Layout<'a> {
                     y: 0.0,
                     w: frame.width,
                     h: height,
-                    colour: CODE_GROUND,
+                    colour: PAGE.colours.code_ground,
                 });
             }
             let mut x = frame.x;
             for ((align, lines), width) in cells.into_iter().zip(&widths) {
-                let leading = TABLE_TEXT * LEADING;
+                let leading = PAGE.table.size * PAGE.body.leading;
                 for (row_line, line) in lines.into_iter().enumerate() {
-                    let room = width - 2.0 * CELL_PAD;
+                    let room = width - 2.0 * PAGE.table.cell_pad;
                     let offset = match align {
                         CellAlign::Center => (room - line.width).max(0.0) / 2.0,
                         CellAlign::Right => (room - line.width).max(0.0),
                         _ => 0.0,
                     };
-                    let baseline =
-                        CELL_PAD + leading * row_line as f32 + leading * 0.5 + TABLE_TEXT * 0.33;
+                    let baseline = PAGE.table.cell_pad
+                        + leading * row_line as f32
+                        + leading * 0.5
+                        + PAGE.table.size * 0.33;
                     if baseline > height {
                         break;
                     }
                     item.draws.push(Draw::Text {
-                        x: x + CELL_PAD + offset,
+                        x: x + PAGE.table.cell_pad + offset,
                         baseline,
                         line,
                     });
@@ -780,7 +780,7 @@ impl<'a> Layout<'a> {
                 x2,
                 y2,
                 width: 0.5,
-                colour: RULE,
+                colour: PAGE.colours.rule,
                 dashed: false,
             };
             item.draws
@@ -820,10 +820,16 @@ impl<'a> Layout<'a> {
     }
 
     fn caption(&mut self, text: &str, frame: &Frame, out: &mut Vec<Item>) {
-        let style = Style::plain(Font::Italic, 9.0, MUTED);
+        let style = Style::plain(Font::Italic, PAGE.image.caption_size, PAGE.colours.muted);
         let runs = self.text(text, &style);
         let lines = wrap(&runs, frame.width);
-        out.extend(self.lines(lines, frame.x, 9.0, frame, Some(frame.width)));
+        out.extend(self.lines(
+            lines,
+            frame.x,
+            PAGE.image.caption_size,
+            frame,
+            Some(frame.width),
+        ));
     }
 
     fn image(
@@ -837,22 +843,23 @@ impl<'a> Layout<'a> {
     ) {
         let alt = alt.trim();
         let Some(index) = self.picture(asset) else {
-            let mut item = Item::new(56.0, &frame.decor);
+            let (top, bottom) = (PAGE.image.pad, PAGE.image.pad + PAGE.image.missing_height);
+            let mut item = Item::new(bottom + PAGE.image.pad, &frame.decor);
             let dashed = |x1, y1, x2, y2| Draw::Stroke {
                 x1,
                 y1,
                 x2,
                 y2,
                 width: 0.75,
-                colour: RULE,
+                colour: PAGE.colours.rule,
                 dashed: true,
             };
             let (x, w) = (frame.x, frame.width);
             item.draws.extend([
-                dashed(x, 2.0, x + w, 2.0),
-                dashed(x, 54.0, x + w, 54.0),
-                dashed(x, 2.0, x, 54.0),
-                dashed(x + w, 2.0, x + w, 54.0),
+                dashed(x, top, x + w, top),
+                dashed(x, bottom, x + w, bottom),
+                dashed(x, top, x, bottom),
+                dashed(x + w, top, x + w, bottom),
             ]);
             let labels = &self.options.labels;
             let missing = if pending {
@@ -865,7 +872,7 @@ impl<'a> Layout<'a> {
             } else {
                 format!("{alt} ({missing})")
             };
-            let style = Style::plain(Font::Italic, 9.0, MUTED);
+            let style = Style::plain(Font::Italic, 9.0, PAGE.colours.muted);
             let runs = self.text(&label, &style);
             if let Some(line) = wrap(&runs, w - 16.0).into_iter().next() {
                 item.draws.push(Draw::Text {
@@ -878,21 +885,21 @@ impl<'a> Layout<'a> {
             return;
         };
         let picture = &self.pictures[index];
-        let natural = picture.width as f32 * 0.75;
+        let natural = picture.width as f32 * PAGE.image.points_per_pixel;
         let mut w = match width {
             Some(percent) => frame.width * percent as f32 / 100.0,
             None => natural.min(frame.width),
         };
         let mut h = w * picture.height as f32 / picture.width.max(1) as f32;
-        let limit = self.page_height * 0.8;
+        let limit = self.page_height * PAGE.image.page_share;
         if h > limit {
             w *= limit / h;
             h = limit;
         }
-        let mut item = Item::new(h + 4.0, &frame.decor);
+        let mut item = Item::new(h + 2.0 * PAGE.image.pad, &frame.decor);
         item.draws.push(Draw::Picture {
             x: frame.x + (frame.width - w) / 2.0,
-            y: 2.0,
+            y: PAGE.image.pad,
             w,
             h,
             index,
@@ -900,7 +907,7 @@ impl<'a> Layout<'a> {
         item.keep_with_next = !alt.is_empty();
         out.push(item);
         if !alt.is_empty() {
-            out.push(pad(3.0, &frame.decor));
+            out.push(pad(PAGE.image.caption_pad, &frame.decor));
             self.caption(alt, frame, out);
         }
     }
@@ -916,31 +923,37 @@ impl<'a> Layout<'a> {
         let id = self.decor(
             frame.x,
             frame.width,
-            Some(wash(tint, 0.09)),
-            Some((tint, 3.0)),
+            Some(wash(tint, PAGE.callout.wash)),
+            Some((tint, PAGE.callout.bar)),
         );
-        let inner = frame.inside(id, 14.0, 10.0);
-        out.push(pad(8.0, &inner.decor));
+        let inner = frame.inside(id, PAGE.callout.inset_left, PAGE.callout.inset_right);
+        out.push(pad(PAGE.callout.pad, &inner.decor));
         let label = self.options.labels.callout(kind).to_string();
-        let style = Style::plain(Font::Bold, 9.5, tint);
+        let style = Style::plain(Font::Bold, PAGE.callout.label_size, tint);
         let runs = self.text(&label, &style);
-        let mut lines = self.lines(wrap(&runs, inner.width), inner.x, 9.5, &inner, None);
+        let mut lines = self.lines(
+            wrap(&runs, inner.width),
+            inner.x,
+            PAGE.callout.label_size,
+            &inner,
+            None,
+        );
         for line in &mut lines {
             line.keep_with_next = true;
         }
         out.extend(lines);
-        out.push(pad(2.0, &inner.decor));
+        out.push(pad(PAGE.callout.label_gap, &inner.decor));
         self.flow(children, &inner, out);
         trim_gap(out);
-        out.push(pad(8.0, &inner.decor));
-        out.push(gap(10.0, &frame.decor));
+        out.push(pad(PAGE.callout.pad, &inner.decor));
+        out.push(gap(PAGE.callout.gap_after, &frame.decor));
     }
 
     fn columns(&mut self, columns: &[Vec<Block>], frame: &Frame, out: &mut Vec<Item>) {
         if columns.is_empty() {
             return;
         }
-        let gutter = 16.0;
+        let gutter = PAGE.columns.gutter;
         let count = columns.len() as f32;
         let width = ((frame.width - gutter * (count - 1.0)) / count).max(40.0);
         let (heading, missing) = (self.next_heading, self.missing);
@@ -962,7 +975,7 @@ impl<'a> Layout<'a> {
             .iter()
             .map(|items| items.iter().map(|item| item.height).sum::<f32>())
             .fold(0.0, f32::max);
-        if tallest > self.page_height * 0.9 {
+        if tallest > self.page_height * PAGE.columns.stacked_above {
             // Taller than a page: side by side cannot be printed, so the
             // columns follow one another at the full width.
             self.next_heading = heading;
@@ -995,34 +1008,40 @@ impl<'a> Layout<'a> {
             }
         }
         out.push(item);
-        out.push(gap(8.0, &frame.decor));
+        out.push(gap(PAGE.columns.gap_after, &frame.decor));
     }
 
     fn toc(&mut self, frame: &Frame, out: &mut Vec<Item>) {
-        let title = Style::plain(Font::Bold, 13.0, [0.067, 0.094, 0.153]);
+        let title = Style::plain(Font::Bold, PAGE.toc.title_size, PAGE.colours.headings[0]);
         let label = self.options.labels.contents.clone();
         let runs = self.text(&label, &title);
-        let mut lines = self.lines(wrap(&runs, frame.width), frame.x, 13.0, frame, None);
+        let mut lines = self.lines(
+            wrap(&runs, frame.width),
+            frame.x,
+            PAGE.toc.title_size,
+            frame,
+            None,
+        );
         for line in &mut lines {
             line.keep_with_next = true;
         }
         out.extend(lines);
-        out.push(gap(4.0, &frame.decor));
-        let number_room = 28.0;
+        out.push(gap(PAGE.toc.title_gap, &frame.decor));
+        let number_room = PAGE.toc.number_room;
         for (anchor, (level, text)) in self.headings.clone().into_iter().enumerate() {
-            let indent = 14.0 * f32::from(level.saturating_sub(1));
+            let indent = PAGE.toc.indent * f32::from(level.saturating_sub(1));
             let font = if level == 1 {
                 Font::Bold
             } else {
                 Font::Regular
             };
-            let style = Style::plain(font, BODY, TEXT);
+            let style = Style::plain(font, PAGE.body.size, PAGE.colours.text);
             let runs = self.text(&text, &style);
             let width = frame.width - indent - number_room;
             let lines = wrap(&runs, width);
             let count = lines.len();
             let x = frame.x + indent;
-            let mut items = self.lines(lines, x, BODY, frame, None);
+            let mut items = self.lines(lines, x, PAGE.body.size, frame, None);
             for (index, item) in items.iter_mut().enumerate() {
                 item.draws.push(Draw::Link {
                     x,
@@ -1037,20 +1056,23 @@ impl<'a> Layout<'a> {
                         _ => x,
                     };
                     item.draws.push(Draw::PageOf {
-                        from: end + 4.0,
+                        from: end + PAGE.toc.leader_gap,
                         right: frame.x + frame.width,
-                        baseline: item.height * 0.5 + BODY * 0.33,
+                        baseline: item.height * 0.5 + PAGE.body.size * 0.33,
                         anchor,
-                        style: Style::plain(Font::Regular, BODY, MUTED),
+                        style: Style::plain(Font::Regular, PAGE.body.size, PAGE.colours.muted),
                     });
                 } else {
                     item.keep_with_next = true;
                 }
             }
             out.extend(items);
-            out.push(gap(if level == 1 { 3.0 } else { 1.0 }, &frame.decor));
+            out.push(gap(
+                PAGE.toc.entry_gap[usize::from(level != 1)],
+                &frame.decor,
+            ));
         }
-        out.push(gap(10.0, &frame.decor));
+        out.push(gap(PAGE.toc.gap_after, &frame.decor));
     }
 
     fn link_card(&mut self, href: &str, frame: &Frame, out: &mut Vec<Item>) {
@@ -1060,29 +1082,32 @@ impl<'a> Layout<'a> {
             .and_then(|rest| rest.split(['/', '?', '#']).next())
             .unwrap_or(href)
             .to_string();
-        let inner = frame.width - 20.0;
-        let host_runs = self.text(&host, &Style::plain(Font::Bold, 10.0, TEXT));
-        let mut link_style = Style::plain(Font::Regular, 8.5, LINK);
+        let inner = frame.width - 2.0 * PAGE.link_card.pad_x;
+        let host_runs = self.text(
+            &host,
+            &Style::plain(Font::Bold, PAGE.link_card.title_size, PAGE.colours.text),
+        );
+        let mut link_style = Style::plain(Font::Regular, 8.5, PAGE.colours.link);
         link_style.link = Some(href.to_string());
         let url_runs = self.text(href, &link_style);
         let mut lines: Vec<(Line, f32)> = wrap(&host_runs, inner)
             .into_iter()
-            .map(|line| (line, 10.0))
+            .map(|line| (line, PAGE.link_card.title_size))
             .collect();
         lines.extend(wrap(&url_runs, inner).into_iter().map(|line| (line, 8.5)));
-        let mut y = 9.0;
+        let mut y = PAGE.link_card.pad_y;
         let mut item = Item::new(0.0, &frame.decor);
         let mut texts = Vec::new();
         for (line, size) in lines {
-            let height = size * LEADING;
+            let height = size * PAGE.body.leading;
             texts.push(Draw::Text {
-                x: frame.x + 10.0,
+                x: frame.x + PAGE.link_card.pad_x,
                 baseline: y + height * 0.5 + size * 0.33,
                 line,
             });
             y += height;
         }
-        let height = y + 9.0;
+        let height = y + PAGE.link_card.pad_y;
         item.height = height + 2.0;
         item.draws.push(Draw::Fill {
             x: frame.x,
@@ -1108,7 +1133,7 @@ impl<'a> Layout<'a> {
                 x2,
                 y2,
                 width: 0.75,
-                colour: RULE,
+                colour: PAGE.colours.rule,
                 dashed: false,
             });
         }

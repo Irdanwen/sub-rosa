@@ -20,6 +20,7 @@
 
 pub mod assets;
 pub mod export;
+pub mod geometry;
 pub mod pdf;
 pub mod read;
 #[cfg(test)]
@@ -103,11 +104,11 @@ impl CalloutKind {
     /// info, success, violet, warning, destructive), in sRGB.
     pub fn tint(self) -> [f32; 3] {
         match self {
-            CalloutKind::Note => [0.181, 0.420, 0.545],
-            CalloutKind::Tip => [0.122, 0.420, 0.247],
-            CalloutKind::Important => [0.524, 0.409, 0.715],
-            CalloutKind::Warning => [0.541, 0.353, 0.063],
-            CalloutKind::Caution => [0.545, 0.102, 0.102],
+            CalloutKind::Note => geometry::PAGE.colours.callouts.note,
+            CalloutKind::Tip => geometry::PAGE.colours.callouts.tip,
+            CalloutKind::Important => geometry::PAGE.colours.callouts.important,
+            CalloutKind::Warning => geometry::PAGE.colours.callouts.warning,
+            CalloutKind::Caution => geometry::PAGE.colours.callouts.caution,
         }
     }
 }
@@ -228,8 +229,11 @@ impl Paper {
     /// Width and height in points.
     pub fn points(self) -> (f32, f32) {
         match self {
-            Paper::A4 => (595.28, 841.89),
-            Paper::Letter => (612.0, 792.0),
+            Paper::A4 => (geometry::PAGE.papers.a4[0], geometry::PAGE.papers.a4[1]),
+            Paper::Letter => (
+                geometry::PAGE.papers.letter[0],
+                geometry::PAGE.papers.letter[1],
+            ),
         }
     }
 
