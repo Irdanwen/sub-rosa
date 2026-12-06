@@ -17,6 +17,12 @@
 //! only a venv has: in the app as shipped, no runtime was ever found. The
 //! lesson: a test that does not go through the product's real layout
 //! proves nothing for the product.
+//!
+//! The interpreter that runs the app's own scripts beside a runtime (the
+//! built-in MCP servers, the settings changes, the Code tools) is not read
+//! here but by `interpreter.rs` (1.97.4), over the same two layouts: it
+//! also follows a linked command and fails closed in a release. The
+//! `runtime_python_tests` below hold it to the bundle's real tree.
 
 use std::path::{Path, PathBuf};
 
@@ -122,31 +128,6 @@ pub(crate) fn of_command(command: &Path) -> Option<RuntimeLayout> {
     root.join("hermes-agent")
         .is_dir()
         .then(|| launcher(root, command.to_path_buf()))
-}
-
-/// The interpreter that runs `command`'s MCP servers (the runtime's own,
-/// never the `PATH`'s): the layout's, when `command` is a known layout and
-/// its interpreter exists (the bundle's launcher has none beside it, its
-/// Python is `python/current/...`), else one beside the command (a venv, a
-/// developer's checkout). `None` when there is none: the caller falls back.
-pub(crate) fn python_of(command: &Path) -> Option<PathBuf> {
-    if let Some(layout) = of_command(command) {
-        if layout.python.exists() {
-            return Some(layout.python);
-        }
-    }
-    let parent = command
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())?;
-    let candidates = if cfg!(target_os = "windows") {
-        ["python.exe", "python"]
-    } else {
-        ["python3", "python"]
-    };
-    candidates
-        .into_iter()
-        .map(|candidate| parent.join(candidate))
-        .find(|path| path.exists())
 }
 
 /// Where the runtime the app runs now comes from.

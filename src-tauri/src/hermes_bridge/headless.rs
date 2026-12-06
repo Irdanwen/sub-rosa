@@ -614,7 +614,7 @@ pub(crate) async fn start_runtime(
     // CLI's profile and outside the home, in a folder the jail cannot
     // write, so a run cannot rewrite what its runtime spawns next time.
     let mcp_dir = options.data_dir.join(CODE_CLI_DIR).join("mcp");
-    let python = super::hermes_python_command(&command.to_string_lossy());
+    let python = super::hermes_python_command(&command.to_string_lossy())?;
     let code_mcp = crate::code::structure::mcp::write_script(&mcp_dir)
         .map(|script| crate::code::structure::mcp::entry(&python, &script))
         .map_err(|error| AppError::new("hermes_bridge_config_failed", error.to_string()))?;

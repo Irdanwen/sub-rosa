@@ -667,6 +667,10 @@ fn an_editor_sessions_approval_and_write_enter_its_verified_journal() {
             .env("USER", std::env::var_os("USER").unwrap_or_default())
             .env("SUBROSA_DEV_API_KEY", format!("cdm_{}", "0e2e".repeat(8)))
             .env("JUNE_HERMES_COMMAND", &runtime)
+            // The played runtime is a script with no interpreter beside it: since
+            // 1.97.4 the CLI names none rather than the PATH's, so a debug build
+            // is told the one the played servers run on.
+            .env("JUNE_HERMES_PYTHON", "/usr/bin/python3")
             .env("SUBROSA_JUNE_API_BIN", &backend)
             .stdin(Stdio::null());
         if let Some(keep) = std::env::var_os("SUBROSA_ACP_KEEP_SESSION") {
@@ -893,6 +897,10 @@ fn an_editor_session_whose_plugin_never_presented_itself_is_refused() {
             .env("USER", std::env::var_os("USER").unwrap_or_default())
             .env("SUBROSA_DEV_API_KEY", format!("cdm_{}", "0e2e".repeat(8)))
             .env("JUNE_HERMES_COMMAND", &runtime)
+            // The played runtime is a script with no interpreter beside it: since
+            // 1.97.4 the CLI names none rather than the PATH's, so a debug build
+            // is told the one the played servers run on.
+            .env("JUNE_HERMES_PYTHON", "/usr/bin/python3")
             .env("SUBROSA_JUNE_API_BIN", &backend)
             .stdin(Stdio::null());
     };
@@ -1107,6 +1115,10 @@ fn run_on_played_dashboard(name: &str) -> (Option<i32>, String, String, String) 
         .env("USER", std::env::var_os("USER").unwrap_or_default())
         .env("SUBROSA_DEV_API_KEY", format!("cdm_{}", "0e2e".repeat(8)))
         .env("JUNE_HERMES_COMMAND", &runtime)
+        // The played runtime is a script with no interpreter beside it: since
+        // 1.97.4 the CLI names none rather than the PATH's, so a debug build
+        // is told the one the played servers run on.
+        .env("JUNE_HERMES_PYTHON", "/usr/bin/python3")
         .env("SUBROSA_JUNE_API_BIN", &backend)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

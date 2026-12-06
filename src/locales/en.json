@@ -7944,6 +7944,7 @@
   "Your answer is kept by Sub Rosa, never in the folder, and asked again when these files change.": "Your answer is kept by Sub Rosa, never in the folder, and asked again when these files change.",
   "Your answer to the pilot": "Your answer to the pilot",
   "Your apps": "Your apps",
+  "Your assistant's tools cannot run because files they need are missing. Reinstall Sub Rosa, then open it again.": "Your assistant's tools cannot run because files they need are missing. Reinstall Sub Rosa, then open it again.",
   "Your balance is too low to continue.": "Your balance is too low to continue.",
   "Your balance is too low. {action} to continue.": "Your balance is too low. {action} to continue.",
   "Your balance ran out. Your recording is saved locally, so {action} and retry.": "Your balance ran out. Your recording is saved locally, so {action} and retry.",

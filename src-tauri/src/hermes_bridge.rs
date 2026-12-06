@@ -6585,7 +6585,7 @@ fn sync_june_context_mcp(
         .map_err(|error| AppError::new("june_context_mcp_failed", error.to_string()))?;
 
     Ok(JuneContextMcpConfig {
-        command: hermes_python_command(hermes_command),
+        command: hermes_python_command(hermes_command)?,
         script_path,
         database_path: paths.database_path,
         memory_enabled: crate::memory::settings().enabled,
@@ -6615,7 +6615,7 @@ fn sync_june_web_mcp(
         .map_err(|error| AppError::new("june_web_mcp_failed", error.to_string()))?;
 
     Ok(JuneWebMcpConfig {
-        command: hermes_python_command(hermes_command),
+        command: hermes_python_command(hermes_command)?,
         script_path,
         coordinates_path,
     })
@@ -6639,7 +6639,7 @@ fn sync_june_media_mcp(
         .map_err(|error| AppError::new("june_media_mcp_failed", error.to_string()))?;
 
     Ok(JuneMediaMcpConfig {
-        command: hermes_python_command(hermes_command),
+        command: hermes_python_command(hermes_command)?,
         script_path,
         coordinates_path: coordinates_path.to_path_buf(),
     })
@@ -6663,7 +6663,7 @@ fn sync_june_studio_mcp(
         .map_err(|error| AppError::new("june_studio_mcp_failed", error.to_string()))?;
 
     Ok(JuneStudioMcpConfig {
-        command: hermes_python_command(hermes_command),
+        command: hermes_python_command(hermes_command)?,
         script_path,
         coordinates_path: coordinates_path.to_path_buf(),
     })
@@ -6706,19 +6706,10 @@ fn write_june_web_proxy_coordinates(path: &Path, contents: &str) -> std::io::Res
     fs::rename(&tmp_path, path)
 }
 
-fn hermes_python_command(hermes_command: &str) -> String {
-    runtime_layout::python_of(Path::new(hermes_command)).map_or_else(
-        || default_python_command().to_string(),
-        |python| python.to_string_lossy().into_owned(),
-    )
-}
-
-fn default_python_command() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "python"
-    } else {
-        "python3"
-    }
+/// The runtime's own interpreter for `hermes_command` (the bundle's, a
+/// venv's), never the `PATH`'s; fails closed in a release (`interpreter`).
+fn hermes_python_command(hermes_command: &str) -> Result<String, AppError> {
+    interpreter::runtime_python(hermes_command)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7878,6 +7869,7 @@ use builtin_mcp::{
 pub mod guard;
 mod home_prep;
 pub(crate) mod home_split;
+mod interpreter;
 mod jail_reaper;
 // Since the merge with the code plan (ADR-0140, addendum 2026-11-06),
 // `jailed_git` serves the tests' planted repositories only, kept compiled
@@ -9126,37 +9118,6 @@ mod tests {
         );
 
         assert!(config.contains("mcp_servers: {}\n"));
-    }
-
-    #[test]
-    fn hermes_python_command_prefers_the_runtime_venv_python() {
-        let home = tempfile::tempdir().expect("tempdir");
-        let bin = home
-            .path()
-            .join("venv")
-            .join(if cfg!(target_os = "windows") {
-                "Scripts"
-            } else {
-                "bin"
-            });
-        std::fs::create_dir_all(&bin).expect("bin");
-        let hermes = bin.join(if cfg!(target_os = "windows") {
-            "hermes.exe"
-        } else {
-            "hermes"
-        });
-        let python = bin.join(if cfg!(target_os = "windows") {
-            "python.exe"
-        } else {
-            "python"
-        });
-        std::fs::write(&hermes, "").expect("hermes");
-        std::fs::write(&python, "").expect("python");
-
-        assert_eq!(
-            hermes_python_command(&hermes.to_string_lossy()),
-            python.to_string_lossy()
-        );
     }
 
     #[test]

@@ -42,6 +42,9 @@ type ResponseLike = {
 /** The Rust command this adapter calls. */
 export const HERMES_ADMIN_REQUEST_COMMAND = "hermes_admin_request";
 
+/** The code of the app's error when the runtime's own Python is missing. */
+export const RUNTIME_PYTHON_MISSING = "hermes_python_missing";
+
 /**
  * Builds a {@link FetchLike} for one mode that routes through the Rust admin
  * proxy. `mode` selects the runtime explicitly (Rust never falls back to the
@@ -80,6 +83,17 @@ export function createRustAdminFetch(
       const httpError = parseHermesHttpError(toMessage(error));
       if (httpError) {
         return makeResponse(httpError.status, httpError.body, true) as unknown as Response;
+      }
+      // The app cannot run the change at all: the runtime's own Python is
+      // missing (`hermes_bridge/interpreter.rs`). Not a network failure, and
+      // trying again will not help: an answer carrying the code, which
+      // `HermesAdminError` turns into the sentence that says what to do.
+      if (appErrorCode(error) === RUNTIME_PYTHON_MISSING) {
+        return makeResponse(
+          422,
+          JSON.stringify({ code: RUNTIME_PYTHON_MISSING }),
+          true,
+        ) as unknown as Response;
       }
       throw error instanceof Error ? error : new Error(toMessage(error));
     }
@@ -147,6 +161,16 @@ function parseHermesHttpError(message: string): { status: number; body: string }
   const match = /Hermes API returned (\d{3})[^:]*:\s?([\s\S]*)$/.exec(message);
   if (!match) return null;
   return { status: Number(match[1]), body: match[2] ?? "" };
+}
+
+/** The `code` of the app's own error (a Tauri command rejects with
+ * `{ code, message }`), when there is one. */
+function appErrorCode(error: unknown): string | undefined {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string") return code;
+  }
+  return undefined;
 }
 
 function toMessage(error: unknown): string {

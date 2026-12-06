@@ -124,6 +124,28 @@ mod tests {
         assert_eq!(pick_served(&served), None);
     }
 
+    /// 1.97.3's pin (`june_api.rs` there, moved here at the merge so
+    /// `june_api.rs` stays under the size ceiling), over this ordered list:
+    /// its first preference, and every one of them, routes to the Venice
+    /// upstream (Carpe Diem).
+    #[test]
+    fn dictation_cleanup_uses_the_served_nemotron_lightning_model() {
+        assert_eq!(
+            DICTATION_CLEANUP_MODELS[0],
+            "nvidia-nemotron-3-5-lightning-30b-a3b"
+        );
+        assert!(
+            !DICTATION_CLEANUP_MODELS.contains(&"nvidia-nemotron-3-nano-30b-a3b"),
+            "the operator no longer serves nemotron nano: cleanup would fail and paste raw text"
+        );
+        for model in DICTATION_CLEANUP_MODELS {
+            assert!(
+                crate::june_api::model_accepts_venice_api_key(model),
+                "{model}: a cleanup model must route to the Venice upstream (Carpe Diem)"
+            );
+        }
+    }
+
     #[test]
     fn every_preference_is_private_by_construction_of_the_list() {
         // The list is written by hand: three entries, none of the `e2ee`-less

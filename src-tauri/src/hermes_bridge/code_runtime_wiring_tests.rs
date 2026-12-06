@@ -539,7 +539,7 @@ fn the_glue_of_the_running_app_says_what_it_is_held_to_say() {
     );
     held(
         &runtime,
-        "let sandboxed = super::home_split::home_for_mode(app, false)?;\n let command = super::resolve_hermes_command(app, &sandboxed)\n .await?\n .command;\n let python = PathBuf::from(super::hermes_python_command(&command));\n let reader =\n super::sandbox_profile::prepare_code_reader(app, home, &reader_file(session_id))",
+        "let sandboxed = super::home_split::home_for_mode(app, false)?;\n let command = super::resolve_hermes_command(app, &sandboxed)\n .await?\n .command;\n let python = PathBuf::from(super::hermes_python_command(&command)?);\n let reader =\n super::sandbox_profile::prepare_code_reader(app, home, &reader_file(session_id))",
         "a give back returns into the sandboxed home",
     );
     held(

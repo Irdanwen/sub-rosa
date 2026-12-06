@@ -1274,7 +1274,7 @@ async fn start(
     let command = super::resolve_hermes_command(app, &sandboxed)
         .await?
         .command;
-    let python = PathBuf::from(super::hermes_python_command(&command));
+    let python = PathBuf::from(super::hermes_python_command(&command)?);
     super::sandbox_profile::create_private_dir(&home).map_err(|e| failed(e.to_string()))?;
     super::home_prep::prepare(&home)?;
     super::admin_once::sync_bundled_skills(&command, &home).await;
@@ -1714,7 +1714,7 @@ async fn give_back(
         let command = super::resolve_hermes_command(app, &sandboxed)
             .await?
             .command;
-        let python = PathBuf::from(super::hermes_python_command(&command));
+        let python = PathBuf::from(super::hermes_python_command(&command)?);
         let reader =
             super::sandbox_profile::prepare_code_reader(app, home, &reader_file(session_id))
                 .ok_or_else(|| {
