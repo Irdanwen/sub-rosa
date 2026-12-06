@@ -33,7 +33,8 @@ disallowed-methods = [
     { path = "libc::execv", reason = "start it through watched_child" },
     { path = "libc::execve", reason = "start it through watched_child" },
     { path = "libc::execvp", reason = "start it through watched_child" },
-    { path = "libc::execvP", reason = "start it through watched_child" },
+    # `execvP` exists on Apple's libc alone: elsewhere the path names nothing.
+    { path = "libc::execvP", reason = "start it through watched_child", allow-invalid = true },
     { path = "libc::execl", reason = "start it through watched_child" },
     { path = "libc::execle", reason = "start it through watched_child" },
     { path = "libc::execlp", reason = "start it through watched_child" },
