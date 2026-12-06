@@ -74,8 +74,9 @@ describe("the note blocks in the editor", () => {
     const image = (await screen.findByAltText("The north gate")) as HTMLImageElement;
     expect(image.getAttribute("src")).toBe(noteAssetUrl(PICTURE));
     expect(image.getAttribute("src")).toContain(`note-asset/${PICTURE}`);
-    expect(image.style.width).toBe("60%");
-    // The caption keeps the whole line: the width sizes the picture only.
+    // The frame around the picture carries the width (its resize edges sit
+    // on it); the caption keeps the whole line, which a phone needs.
+    expect((image.closest(".note-image-frame") as HTMLElement).style.width).toBe("60%");
     expect((surface.querySelector(".note-image") as HTMLElement).style.width).toBe("");
   });
 

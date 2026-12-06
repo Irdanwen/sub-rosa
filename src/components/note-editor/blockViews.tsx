@@ -23,32 +23,92 @@ import { IconImageAltText } from "central-icons/IconImageAltText";
 import { IconLightBulb } from "central-icons/IconLightBulb";
 import { IconListBullets } from "central-icons/IconListBullets";
 import { IconMegaphone } from "central-icons/IconMegaphone";
-import { type ComponentType, useEffect, useState } from "react";
+import { IconArrowsZoom } from "central-icons/IconArrowsZoom";
+import {
+  type ComponentType,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { safeExternalUrl } from "../../lib/external-link";
 import { t } from "../../lib/i18n";
 import { noteAssetUrl } from "../../lib/note-assets";
-import { CALLOUT_KINDS, type CalloutKind, calloutKind, imageWidth } from "../../lib/note-markdown";
+import {
+  CALLOUT_KINDS,
+  type CalloutKind,
+  calloutKind,
+  imageWidth,
+  isCardAddress,
+} from "../../lib/note-markdown";
 import { openExternalUrl } from "../../lib/tauri";
 import { EmptyState } from "../ui/EmptyState";
+import { normalizeHref } from "./links";
+import { NoteImageViewer } from "./NoteImageViewer";
 import "../../styles/note-blocks.css";
 
 /* ---- Image of the note -------------------------------------------- */
 
-export function NoteImageView({ node, updateAttributes, selected }: NodeViewProps) {
+/** The widths offered as one click. Anything between is a drag of an edge,
+ * written as the whole percentage the file holds (`{width=N%}`). */
+export const IMAGE_WIDTH_PRESETS = [25, 50, 75, 100] as const;
+
+/** 100 % is the picture's own width in the file: no `{width=…}` at all. */
+function widthAttribute(width: number | null) {
+  return width === null || width >= 100 ? null : width;
+}
+
+export function NoteImageView({ node, updateAttributes, selected, editor }: NodeViewProps) {
   const asset = String(node.attrs.asset ?? "");
   const alt = String(node.attrs.alt ?? "");
   const width = imageWidth(node.attrs.width);
   // Keyed by the id, so a node pointed at another picture tries again.
   const [missingAsset, setMissingAsset] = useState<string | null>(null);
   const [caption, setCaption] = useState(alt);
+  // The width under the pointer while an edge is dragged; written once, on
+  // release, so a drag is one step of undo rather than a hundred.
+  const [draft, setDraft] = useState<number | null>(null);
+  const [viewing, setViewing] = useState(false);
+  const figureRef = useRef<HTMLDivElement>(null);
   useEffect(() => setCaption(alt), [alt]);
   const missing = missingAsset === asset;
+  const shown = draft ?? width;
   // The width sizes the picture, not the figure: a caption keeps the whole
   // line to be read and typed on, which a phone needs.
-  const frame = width === null ? undefined : { width: `${width}%` };
+  const frame = shown === null ? undefined : { width: `${shown}%` };
 
   const commitCaption = () => {
     if (caption !== alt) updateAttributes({ alt: caption });
+  };
+
+  /** Drag an edge. The picture stays centred, so it grows by both sides: the
+   * width is twice the pointer's distance from the middle. */
+  const startResize = (event: ReactPointerEvent<HTMLSpanElement>) => {
+    const figure = figureRef.current;
+    if (!figure || !editor.isEditable) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const box = figure.getBoundingClientRect();
+    const middle = box.left + box.width / 2;
+    const widthAt = (x: number) =>
+      imageWidth(((Math.abs(x - middle) * 2) / Math.max(box.width, 1)) * 100) ?? 100;
+    const move = (moved: PointerEvent) => setDraft(widthAt(moved.clientX));
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", cancel);
+      setDraft(null);
+    };
+    const release = (released: PointerEvent) => {
+      stop();
+      updateAttributes({ width: widthAttribute(widthAt(released.clientX)) });
+    };
+    // A drag the system takes back (a gesture, a window change) writes
+    // nothing: the picture keeps the width it had.
+    const cancel = () => stop();
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", cancel);
   };
 
   return (
@@ -57,27 +117,99 @@ export function NoteImageView({ node, updateAttributes, selected }: NodeViewProp
       className="note-image"
       data-selected={selected || undefined}
       data-width={width ?? undefined}
+      data-resizing={draft !== null || undefined}
     >
-      {missing ? (
-        // Honest about where the picture is: on another device, on its way.
-        <div className="note-image-missing" role="img" aria-label={alt || t("Image")} style={frame}>
-          <IconImageAltText aria-hidden="true" />
-          <span className="note-image-missing-title">
-            {t("This image is not on this device yet")}
-          </span>
-          <span className="note-image-missing-hint">
-            {t("It appears here once your devices have synced.")}
-          </span>
+      <div ref={figureRef} className="note-image-row">
+        <div className="note-image-frame" style={frame}>
+          {missing ? (
+            // Honest about where the picture is: on another device, on its way.
+            <div className="note-image-missing" role="img" aria-label={alt || t("Image")}>
+              <IconImageAltText aria-hidden="true" />
+              <span className="note-image-missing-title">
+                {t("This image is not on this device yet")}
+              </span>
+              <span className="note-image-missing-hint">
+                {t("It appears here once your devices have synced.")}
+              </span>
+            </div>
+          ) : (
+            // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard opens the viewer from the image tools
+            <img
+              src={noteAssetUrl(asset)}
+              alt={alt}
+              draggable={false}
+              onError={() => setMissingAsset(asset)}
+              onDoubleClick={() => setViewing(true)}
+              // Reading, a click is a request to look closer: there is no
+              // caret to place.
+              onClick={() => {
+                if (!editor.isEditable) setViewing(true);
+              }}
+            />
+          )}
+          {missing ? null : (
+            <>
+              <span
+                className="note-image-edge"
+                data-side="left"
+                contentEditable={false}
+                aria-hidden="true"
+                onPointerDown={startResize}
+              />
+              <span
+                className="note-image-edge"
+                data-side="right"
+                contentEditable={false}
+                aria-hidden="true"
+                onPointerDown={startResize}
+              />
+            </>
+          )}
+          {draft !== null ? (
+            <span className="note-image-width-readout" contentEditable={false}>
+              {t("{width} %", { width: draft })}
+            </span>
+          ) : null}
         </div>
-      ) : (
-        <img
-          src={noteAssetUrl(asset)}
-          style={frame}
-          alt={alt}
-          draggable={false}
-          onError={() => setMissingAsset(asset)}
-        />
-      )}
+      </div>
+      {selected ? (
+        <div
+          className="note-image-tools"
+          role="toolbar"
+          aria-label={t("Image width")}
+          contentEditable={false}
+          // Keeps the click from moving the selection off the picture.
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {IMAGE_WIDTH_PRESETS.map((preset) => {
+            const active = (width ?? 100) === preset;
+            return (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={active}
+                data-active={active || undefined}
+                onClick={() => updateAttributes({ width: widthAttribute(preset) })}
+              >
+                {t("{width} %", { width: preset })}
+              </button>
+            );
+          })}
+          {missing ? null : (
+            <>
+              <span className="divider" aria-hidden="true" />
+              <button
+                type="button"
+                aria-label={t("View the image")}
+                title={t("View the image")}
+                onClick={() => setViewing(true)}
+              >
+                <IconArrowsZoom aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
       <input
         className="note-image-caption-input"
         value={caption}
@@ -93,13 +225,16 @@ export function NoteImageView({ node, updateAttributes, selected }: NodeViewProp
         }}
       />
       {alt ? <figcaption className="note-image-caption">{alt}</figcaption> : null}
+      {viewing ? (
+        <NoteImageViewer asset={asset} caption={alt} onClose={() => setViewing(false)} />
+      ) : null}
     </NodeViewWrapper>
   );
 }
 
 /* ---- Callout ------------------------------------------------------- */
 
-const CALLOUT_ICONS: Record<CalloutKind, ComponentType<CentralIconBaseProps>> = {
+export const CALLOUT_ICONS: Record<CalloutKind, ComponentType<CentralIconBaseProps>> = {
   note: IconCircleInfo,
   tip: IconLightBulb,
   important: IconMegaphone,
@@ -269,8 +404,14 @@ function hostOf(href: string) {
   }
 }
 
-export function LinkCardView({ node, selected }: NodeViewProps) {
-  const href = String(node.attrs.href ?? "");
+export function LinkCardView(props: NodeViewProps) {
+  const href = String(props.node.attrs.href ?? "");
+  // A card inserted from the palette has no address yet: it asks for one.
+  if (!href) return <LinkCardField {...props} />;
+  return <LinkCard href={href} selected={props.selected} />;
+}
+
+function LinkCard({ href, selected }: { href: string; selected: boolean }) {
   const safe = safeExternalUrl(href);
   return (
     <NodeViewWrapper className="note-link-card" data-selected={selected || undefined}>
@@ -294,6 +435,84 @@ export function LinkCardView({ node, selected }: NodeViewProps) {
       >
         <IconArrowUpRight aria-hidden="true" />
       </button>
+    </NodeViewWrapper>
+  );
+}
+
+/**
+ * The address field of a card that has none. A card is a web address
+ * (`<https://…>`), so anything else is refused here with the reason rather
+ * than written as a card the file would turn back into text. Leaving the
+ * field empty takes the card away: an empty card writes nothing.
+ */
+function LinkCardField({ editor, getPos, deleteNode }: NodeViewProps) {
+  const [draft, setDraft] = useState("");
+  const [refused, setRefused] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const leave = () => {
+    const pos = getPos();
+    if (typeof pos === "number") editor.commands.focus(pos + 1);
+  };
+  const commit = () => {
+    const href = normalizeHref(draft);
+    if (!href || !isCardAddress(href)) {
+      setRefused(true);
+      return;
+    }
+    const pos = getPos();
+    if (typeof pos !== "number") return;
+    editor
+      .chain()
+      .command(({ tr }) => {
+        tr.setNodeAttribute(pos, "href", href);
+        return true;
+      })
+      .focus(pos + 1)
+      .run();
+  };
+
+  return (
+    <NodeViewWrapper className="note-link-card note-link-card-field">
+      <span className="note-link-card-icon" contentEditable={false}>
+        <IconGlobe aria-hidden="true" />
+      </span>
+      <span className="note-link-card-text" contentEditable={false}>
+        <input
+          ref={inputRef}
+          type="url"
+          value={draft}
+          placeholder={t("Paste a web address")}
+          aria-label={t("Link card address")}
+          aria-invalid={refused || undefined}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setRefused(false);
+          }}
+          onBlur={() => {
+            if (!draft.trim()) deleteNode();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commit();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              leave();
+              deleteNode();
+            }
+          }}
+        />
+        {refused ? (
+          <span className="note-link-card-refused" role="alert">
+            {t("A card holds a web address starting with https:// or http://.")}
+          </span>
+        ) : null}
+      </span>
     </NodeViewWrapper>
   );
 }
