@@ -101,6 +101,9 @@ export function StudioProjectScreen({
   );
 
   const [imageMode, setImageMode] = useState<ImageMode>("generate");
+  // Bumped to draw the image panel afresh, so it reads a prompt handed to it
+  // (it takes one only when it mounts).
+  const [imageDraw, setImageDraw] = useState(0);
   const [audioMode, setAudioMode] = useState<AudioMode>("music");
   // A clip continued from a viewer waits here for the video panel.
   const [handoff, setHandoff] = useState<VideoHandoff>();
@@ -113,9 +116,16 @@ export function StudioProjectScreen({
   const viewer = useStudioViewer({
     refresh,
     canRemoveBackground: Boolean(catalog && supportsBackgroundRemoval(catalog)),
-    // Already in the project: the panel changes, the screen stays.
+    // Already in the project: the panel changes, the screen stays, and the
+    // hand-off is taken now, whether or not the mode changes.
     toProject: (next) => {
-      if (next === "image") setImageMode("generate");
+      if (next === "image") {
+        setImageMode("generate");
+        setImageDraw((count) => count + 1);
+      } else {
+        const waiting = takeVideoHandoff();
+        if (waiting) setHandoff(waiting);
+      }
       switchMode(next);
     },
   });
@@ -128,7 +138,11 @@ export function StudioProjectScreen({
     ...queued
       .filter((row) => isStudioOwned(row) && stripKinds.includes(row.kind as ArtifactKind))
       .map((row) => ({ key: row.id })),
-    ...Array.from({ length: synchronous }, (_, index) => ({ key: `now-${index}` })),
+    // A synchronous render is a picture or a narration: it is shown under
+    // the kind it can be, not under every kind.
+    ...(stripKinds.includes("image") || stripKinds.includes("speech")
+      ? Array.from({ length: synchronous }, (_, index) => ({ key: `now-${index}` }))
+      : []),
   ];
 
   const name = project?.name ?? t("Untitled project");
@@ -191,6 +205,7 @@ export function StudioProjectScreen({
             <>
               {mode === "image" ? (
                 <ImagePanel
+                  key={imageDraw}
                   catalog={catalog}
                   mode={imageMode}
                   onModeChange={setImageMode}

@@ -33,23 +33,28 @@ export interface CreationProject {
   document?: ProjectDocument;
 }
 
-/** What a project's synchronous renders are counted under. A known project
- * keeps one name for as long as it exists, so a screen that opens later (the
- * phone's media, pushed over the space) still sees what is on its way. An
- * untitled space has its own until its project is made. */
-export function creationKeyOf(projectId: string | undefined): string {
-  return projectId ? `project:${projectId}` : `untitled:${crypto.randomUUID()}`;
+/** What a project's synchronous renders are counted under: one name for as
+ * long as the project exists, so a screen that opens later (the phone's
+ * media, pushed over the space) still sees what is on its way, and a space
+ * that moves to another project counts that project's renders, not the
+ * first one's. */
+export function projectRenderKey(projectId: string): string {
+  return `project:${projectId}`;
 }
 
 /** What is still rendering for a project: the rows queued for it, and the
- * synchronous renders asked under its key. */
+ * synchronous renders asked under its key, plus those an untitled space
+ * asked before its project was made (`untitledKey`). */
 export function useProjectRenders(
   projectId: string | undefined,
   key: string,
+  untitledKey?: string,
 ): { queued: MediaJob[]; synchronous: number } {
   const rows = useRunningMediaJobs();
   const queued = rows.filter((row) => Boolean(row.projectId) && row.projectId === projectId);
-  const synchronous = useCreationRendersInFlight(key);
+  const own = useCreationRendersInFlight(key);
+  const before = useCreationRendersInFlight(untitledKey ?? key);
+  const synchronous = own + (untitledKey && untitledKey !== key ? before : 0);
   // A queued render that lands leaves the list: the media reloads to show it.
   const queuedIds = queued.map((row) => row.id).join(",");
   const previous = useRef(queuedIds);
@@ -161,6 +166,14 @@ export function useProjectCreation({
     making.current ??= (async () => {
       const saved = await saveProject(newProject(t("Untitled project")), null);
       const made = { id: saved.id, name: saved.name };
+      // Remembered at once, not only when a file is filed into it: a render
+      // that goes through the queue files natively, and the next tile must
+      // open this project rather than make a second untitled one.
+      try {
+        window.localStorage.setItem(LAST_PROJECT_KEY, saved.id);
+      } catch {
+        // Remembering the project is a nicety.
+      }
       current.current = made;
       setProject({ ...made, document: saved.document });
       tell(saved.id, modeRef.current);
@@ -174,7 +187,9 @@ export function useProjectCreation({
     }
   }, [tell]);
 
-  const [key] = useState(() => creationKeyOf(projectId));
+  const [untitledKey] = useState(() => `untitled:${crypto.randomUUID()}`);
+  const counted = project?.id ?? projectId;
+  const key = counted ? projectRenderKey(counted) : untitledKey;
   const place = useMemo<CreationPlace>(
     () => ({
       key,
@@ -204,7 +219,7 @@ export function useProjectCreation({
 
   // What is still rendering for this project: queued renders by their row,
   // synchronous ones by the space that asked.
-  const renders = useProjectRenders(project?.id, key);
+  const renders = useProjectRenders(project?.id, key, untitledKey);
 
   return { project, notice, setNotice, place, ...renders };
 }

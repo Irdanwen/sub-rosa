@@ -171,12 +171,29 @@ export function useMobileNav(initialTab: MobileTab = "agent") {
     });
   }, []);
 
+  /** Opens a Studio screen from another tab: onto the Studio's stack, or in
+   * place of its top when that is already the same kind of screen, so a
+   * hand-off repeated from the chat does not pile up copies. */
+  const showInStudio = useCallback((route: StudioRoute) => {
+    setNav((current) => {
+      const stack = current.stacks.studio;
+      const same = stack.at(-1)?.view === route.view;
+      return {
+        tab: "studio",
+        stacks: {
+          ...current.stacks,
+          studio: same ? [...stack.slice(0, -1), route] : [...stack, route],
+        },
+      };
+    });
+  }, []);
+
   const top = nav.stacks[nav.tab].at(-1);
   const depth = nav.stacks[nav.tab].length;
 
   return useMemo(
-    () => ({ tab: nav.tab, top, depth, switchTab, push, pop, replaceTop }),
-    [nav.tab, top, depth, switchTab, push, pop, replaceTop],
+    () => ({ tab: nav.tab, top, depth, switchTab, push, pop, replaceTop, showInStudio }),
+    [nav.tab, top, depth, switchTab, push, pop, replaceTop, showInStudio],
   );
 }
 

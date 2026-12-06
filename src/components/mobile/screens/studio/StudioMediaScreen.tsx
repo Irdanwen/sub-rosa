@@ -11,7 +11,7 @@ import { STUDIO_MEDIA_CHANGED_EVENT } from "../../../../lib/studio/creation-plac
 import { isStudioOwned, useRunningMediaJobs } from "../../../../lib/studio/media-jobs-live";
 import { getProject } from "../../../../lib/studio/projects";
 import type { StudioArtifact } from "../../../../lib/studio/types";
-import { creationKeyOf, useProjectRenders } from "../../../studio/create/useProjectCreation";
+import { projectRenderKey, useProjectRenders } from "../../../studio/create/useProjectCreation";
 import { fileIntoProject, readLastProject } from "../../../studio/home/home-request";
 import { useMediaCatalog } from "../../../studio/useMediaCatalog";
 import { Spinner } from "../../../ui/Spinner";
@@ -51,8 +51,7 @@ export function StudioMediaScreen({
   // What is on its way here: the project's queued rows and the synchronous
   // renders its screen asked for; in the gallery, every render the Studio
   // queued by hand.
-  const [key] = useState(() => creationKeyOf(projectId));
-  const forProject = useProjectRenders(projectId, key);
+  const forProject = useProjectRenders(projectId, projectId ? projectRenderKey(projectId) : "");
   const rows = useRunningMediaJobs();
   const pending = projectId
     ? [
@@ -66,12 +65,20 @@ export function StudioMediaScreen({
   // The project a file belongs to, else the one last opened, for the panel a
   // clip continued or a prompt reused opens in.
   const toProject = useCallback(
-    (mode: "image" | "video", artifact: StudioArtifact) =>
+    (mode: "image" | "video", artifact: StudioArtifact) => {
+      if (projectId) {
+        // A project's media is pushed over the project's screen: go back to
+        // it, in the mode the hand-off needs, rather than stack a second one.
+        nav.back();
+        nav.replace({ view: "studio-project", mode, projectId });
+        return;
+      }
       nav.push({
         view: "studio-project",
         mode,
-        projectId: projectId ?? artifact.projectIds?.[0] ?? readLastProject() ?? undefined,
-      }),
+        projectId: artifact.projectIds?.[0] ?? readLastProject() ?? undefined,
+      });
+    },
     [nav, projectId],
   );
   const viewer = useStudioViewer({

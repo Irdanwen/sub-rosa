@@ -24,6 +24,7 @@ import { homeEntries } from "../components/studio/home/home-entries";
 import { newProject } from "../lib/studio/projects";
 import type { StudioArtifact } from "../lib/studio/types";
 import { templateWorkflows } from "../lib/studio/workflow/templates";
+import { seedanceCatalog } from "./fixtures/seedance-catalog";
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 const studio = vi.hoisted(() => ({
@@ -32,9 +33,13 @@ const studio = vi.hoisted(() => ({
   generate: vi.fn(),
   save: vi.fn(),
   importFile: vi.fn(),
+  frame: vi.fn(),
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: tauri.invoke,
+  convertFileSrc: (path: string) => path,
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: tauri.listen }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
 vi.mock("../lib/studio/catalog", async (importOriginal) => ({
@@ -53,6 +58,14 @@ vi.mock("../lib/studio/generate-image", async (importOriginal) => ({
 vi.mock("../lib/studio/import-asset", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/studio/import-asset")>()),
   importAssetFile: studio.importFile,
+}));
+vi.mock("../lib/studio/frames", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/studio/frames")>()),
+  extractHandoffFrame: studio.frame,
+}));
+vi.mock("../lib/artifact-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/artifact-media")>()),
+  artifactDataUrl: vi.fn().mockResolvedValue("blob:clip"),
 }));
 vi.mock("../lib/carpe-diem-credits", () => ({ useCarpeDiemCredits: () => null }));
 vi.mock("../lib/studio/client", async (importOriginal) => ({
@@ -152,6 +165,11 @@ beforeEach(() => {
   studio.save.mockReset().mockResolvedValue({ id: "a1", path: "/gallery/a1.png" });
   studio.generate.mockReset().mockResolvedValue([PNG]);
   studio.importFile.mockReset();
+  studio.frame.mockReset().mockResolvedValue({
+    dataUrl: `data:image/png;base64,${PNG}`,
+    timeSeconds: 4,
+    durationSeconds: 5,
+  });
   window.localStorage.clear();
 });
 
@@ -192,7 +210,7 @@ describe("the phone's home", () => {
 
   it("says where the timeline is, and draws it as no control", () => {
     render(<StudioScreen nav={fakeNav()} />);
-    expect(screen.queryByRole("button", { name: "Timeline" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Timeline/ })).toBeNull();
     expect(screen.getByText("Timeline")).toBeTruthy();
     expect(
       screen.getByText("On the computer: a project's clips, sound and titles are cut there."),
@@ -298,6 +316,39 @@ describe("a project's screen", () => {
     });
   });
 
+  it("remembers a project its first queued render made, so the next tile opens it", async () => {
+    let queue: ((body: Record<string, unknown>) => Promise<string>) | undefined;
+    studio.generate.mockImplementation(
+      (_model: string, _body: unknown, _signal: unknown, q: typeof queue) => {
+        queue = q;
+        return new Promise(() => undefined);
+      },
+    );
+    render(<StudioProjectScreen mode="image" nav={fakeNav()} />);
+    await screen.findByRole("button", { name: /^Image model/ });
+    await userEvent.type(screen.getByRole("textbox", { name: "Prompt" }), "a harbour");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(queue).toBeTypeOf("function"));
+    void queue?.({ model: "gpt-image-2", prompt: "a harbour" }).catch(() => undefined);
+    await waitFor(() => expect(window.localStorage.getItem("os-june:studio-project")).toBe("made"));
+    expect(savedProjects).toBe(1);
+  });
+
+  it("continues a clip of its own media in its video panel", async () => {
+    studio.catalog.mockResolvedValue(seedanceCatalog());
+    studio.artifacts.mockResolvedValue([
+      file("clip.mp4", { kind: "video", projectIds: ["p1"], model: "seedance-2-5" }),
+    ]);
+    render(<StudioProjectScreen projectId="p1" mode="video" nav={fakeNav()} />);
+    await screen.findByRole("button", { name: /^Video model/ });
+    const strip = await screen.findByRole("region", { name: "Media" });
+    const cell = strip.querySelector<HTMLButtonElement>(".mobile-studio-cell");
+    if (!cell) throw new Error("no clip in the strip");
+    await userEvent.click(cell);
+    await userEvent.click(await screen.findByRole("button", { name: "Continue this shot" }));
+    expect(await screen.findByText("Continuing clip.mp4 at 4s of 5s.")).toBeTruthy();
+  });
+
   it("says the timeline is on the computer, with no control for it", async () => {
     render(<StudioProjectScreen projectId="p1" mode="image" nav={fakeNav()} />);
     await screen.findByRole("button", { name: /^Image model/ });
@@ -348,6 +399,24 @@ describe("a project's media", () => {
     expect(input.accept).toBe("image/*,video/*,audio/*");
     await userEvent.upload(input, new File(["x"], "harbour.jpg", { type: "image/jpeg" }));
     await waitFor(() => expect(organized).toEqual([{ id: "imported.jpg", projectIds: ["p1"] }]));
+  });
+});
+
+describe("a project's media, handing back", () => {
+  it("goes back to its project's screen in the mode the hand-off needs", async () => {
+    studio.artifacts.mockResolvedValue([file("mine.png", { projectIds: ["p1"] })]);
+    const nav = fakeNav();
+    render(<StudioMediaScreen projectId="p1" nav={nav} />);
+    await userEvent.click(await screen.findByRole("button", { name: "prompt mine.png" }));
+    await userEvent.click(await screen.findByRole("button", { name: "About this item" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Reuse the prompt" }));
+    expect(nav.back).toHaveBeenCalledTimes(1);
+    expect(nav.replace).toHaveBeenCalledWith({
+      view: "studio-project",
+      mode: "image",
+      projectId: "p1",
+    });
+    expect(nav.push).not.toHaveBeenCalled();
   });
 });
 

@@ -1308,8 +1308,7 @@ export function MobileApp() {
               // The prompt waits for the image panel of the last project, or
               // of an untitled one its render makes.
               handOffImagePrompt(prompt);
-              nav.switchTab("studio");
-              nav.push({
+              nav.showInStudio({
                 view: "studio-project",
                 mode: "image",
                 projectId: readLastProject() ?? undefined,
