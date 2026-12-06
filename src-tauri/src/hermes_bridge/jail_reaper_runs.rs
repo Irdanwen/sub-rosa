@@ -42,7 +42,7 @@ pub(super) fn run_started(mark: &str, leader: Option<(u32, (u64, u64))>) {
 }
 
 /// How many entries `RUNS` holds for `mark` (tests only): one at most.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(super) fn entries_of(mark: &str) -> usize {
     RUNS.lock()
         .unwrap_or_else(|e| e.into_inner())

@@ -1603,7 +1603,7 @@ pub(super) fn jail_tmp_named_for_env(name: &str) -> Option<std::path::PathBuf> {
 /// The jail's own temp folder, inside the app's: given to the runtime as its
 /// `TMPDIR`. Made fresh by the app (a link or a file in its place is
 /// removed), private to the account.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(super) fn prepare_jail_tmp() -> std::io::Result<std::path::PathBuf> {
     prepare_jail_tmp_named(JAIL_TMP_NAME)
 }

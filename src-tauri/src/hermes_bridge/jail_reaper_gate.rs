@@ -15,8 +15,9 @@
 //! This module is never mutated: the mutation runs check it with `cmp`
 //! before and after each mutant.
 
-/// Sends `signal` to `pid`. Whether it was delivered.
-#[cfg(unix)]
+/// Sends `signal` to `pid`. Whether it was delivered. Called by the
+/// reaper's sweep, macOS's alone.
+#[cfg(target_os = "macos")]
 pub(super) fn kill(pid: u32, signal: libc::c_int) -> bool {
     #[cfg(test)]
     if !barrier::lets(barrier::Target::Process(pid), signal) {
@@ -38,8 +39,9 @@ pub(super) fn killpg_child(child: &std::process::Child, signal: libc::c_int) -> 
     unsafe { libc::killpg(child.id() as libc::pid_t, signal) == 0 }
 }
 
-/// Sends `signal` to every member of process group `group`.
-#[cfg(unix)]
+/// Sends `signal` to every member of process group `group`. Called by the
+/// reaper's sweep, macOS's alone.
+#[cfg(target_os = "macos")]
 pub(super) fn killpg(group: u32, signal: libc::c_int) -> bool {
     #[cfg(test)]
     if !barrier::lets(barrier::Target::Group(group), signal) {
@@ -55,7 +57,12 @@ pub(super) use barrier::{created_process, created_session};
 #[cfg(all(test, target_os = "macos"))]
 pub(super) use barrier::{attempts, forget_process, forget_session, note_only_here, Target};
 
+// The reaper whose signals the barrier screens (`kill`, `killpg`) runs on
+// macOS alone. Elsewhere on unix the tests still register what they spawn
+// (`created_*`) and `killpg_child` still notes its group, so the barrier is
+// built there unchanged; what screens and reads those notes is macOS's.
 #[cfg(all(test, unix))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod barrier {
     use std::cell::{Cell, RefCell};
     use std::collections::HashSet;
