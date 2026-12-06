@@ -197,6 +197,40 @@ together stay under 2 GiB: the app and the CLI each run a maintenance pass
 when a run starts and ends, which drops the oldest runs' steps first and
 never those of a run a process follows.
 
+A call that changed a nested repository whose branch or commit moved during
+that call is undone by default, and named. `rewind --keep-moved-repos` keeps
+what that call changed instead.
+
+The `timeline` commands repair what a rewind left behind. Each takes
+`--data-dir <folder>`:
+
+```sh
+subrosa-code timeline kept <run_id>                     # the versions a rewind kept aside
+subrosa-code timeline restore-kept <run_id> --kept <id>
+subrosa-code timeline set-aside-journal <run_id>
+subrosa-code timeline confirm-git <run_id>
+subrosa-code timeline discard-git <run_id> <path> [--unknown-origin]
+subrosa-code timeline set-aside-discard <run_id> <id>
+```
+
+- `kept` lists the versions a rewind kept aside in the store: a version it
+  found where it wrote, that nothing else holds.
+- `restore-kept --kept <id>` puts one of them back at its name. What stands
+  there first is kept aside in turn. `--kept` is required.
+- `set-aside-journal` sets aside the record of a stopped rewind that cannot
+  be read, once you kept or deleted the files it set aside. The folder's
+  rewind works again, and those files are recorded as ordinary files.
+- `confirm-git` confirms that the repository at `.git` now (and each nested
+  repository's) is yours, after it was moved, replaced or never verified.
+  The folder's rewind works again.
+- `discard-git <path>` removes a `.git` that appeared during the work and is
+  not yours (a rewind never removes one). It is archived in the timeline
+  first. A `.git` that may have been there before the run is refused unless
+  `--unknown-origin` is given too, as a second confirmation.
+- `set-aside-discard <id>` sets aside the record of a `discard-git` that
+  cannot be read (the id a step names). What it covered becomes an ordinary
+  folder of the timeline, named once.
+
 ## Where things are
 
 Under `<data>/code-cli/`. Everything there is outside the agent's write jail
@@ -341,6 +375,51 @@ the folder was named. A data folder that does not take file locks (a
 network share mounted without locks, for one) is refused at the run's
 launch and by `provenance attach`: the journal could not tell a process
 that follows a run from one that died (ADR-0131, addendum 2026-11-21).
+
+## The wiki (lot C8.3)
+
+`subrosa-code wiki` reads a folder into the code wiki and answers questions
+from it, from a terminal (ADR-0144; the terms are in [CONTEXT.md](../CONTEXT.md),
+"Code wiki"). The wiki stays on the device, sealed with the CLI's keychain
+key, or with a key of the process alone under
+`SUBROSA_CODE_WIKI_EPHEMERAL=1`. Each answer is one JSON line on stdout (or
+in `--out`); diagnostics go to stderr.
+
+```sh
+subrosa-code wiki status --dir <folder>                     # the wiki as it stands, what a reading would cost
+subrosa-code wiki read   --dir <folder> [--model <id>]      # read what changed since the last reading
+subrosa-code wiki ask    --dir <folder> --question "Where are the migrations replayed?"
+subrosa-code wiki ask    --dir <folder> --questions q.jsonl --out answers.jsonl --map both
+subrosa-code wiki forget --dir <folder>                     # forget this key's wiki of the folder
+subrosa-code wiki forget --dir <folder> --others [--yes]    # forget the other keys' wikis of it
+```
+
+Every action takes `--dir` (required) and `--data-dir <folder>`.
+
+- `status` prints the wiki's state, the files a reading would read and their
+  characters, an estimate of its cost and what reading the folder cost so
+  far. It needs no Carpe Diem key, and never asks the keychain for the
+  wiki's: without that key it knows counts only.
+- `read` reads again only the files that changed, and prints the reading
+  (files mapped, pages written again, failures, cost). What it left out (a
+  file of several names, a file that is not text) is said on stderr.
+- `ask` answers `--question <text>`, or each line of `--questions <file>`
+  (JSON lines with `id` and `question`; every other field is carried to the
+  answer's line as it was). It takes exactly one of the two. `--read` reads
+  the folder first. `--map off|on|both` gives the model the repository map:
+  `off` by default, `both` answers each question twice, without then with
+  it, for the measure of ADR-0144. Each line carries `map` and `answer`, or
+  `error` with the failure's code.
+- `forget` removes this key's wiki of the folder and prints `{"forgot": …}`.
+  `forget --others` forgets the wikis of the same folder under other keys:
+  at a terminal it first says how many there are and how much they take,
+  and waits for `yes`; without a terminal it refuses unless `--yes` is
+  given. `--others` goes with `forget` only, `--yes` with `--others` only.
+
+`read` and `ask` need a key: `SUBROSA_DEV_API_KEY`, else the app's. The
+model is `--model <id>`, by default the wiki's own (`e2ee-glm-5-3-flash`).
+The exit code is 0 when the action completed, 1 when it failed, 2 for a
+usage error.
 
 ## What it does not do yet
 

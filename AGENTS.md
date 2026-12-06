@@ -485,6 +485,12 @@ distinct from the `specs/` Spec Kit feature specs.)
 - [note-controls-must-serialize](spec/note-controls-must-serialize.md) — no note-editor control without a markdown representation
 - [modal-focus](spec/modal-focus.md) — every modal surface takes keyboard and focus from `useModalFocus`, never its own Escape or Tab handling
 - [copy-through-t](spec/copy-through-t.md) — every sentence a person can read goes through `t()`; the French catalog is a test, not a promise
+- [shared-commands-in-both-lists](spec/shared-commands-in-both-lists.md) — every shared Tauri command is registered in both `generate_handler!` lists
+- [no-write-path-over-ipc](spec/no-write-path-over-ipc.md) — no command takes a destination path; the native dialog opens in Rust
+- [every-egress-declared](spec/every-egress-declared.md) — one HTTP client factory, every reachable host a declared constant
+- [secrets-are-redacted-types](spec/secrets-are-redacted-types.md) — a credential is a `Redacted<T>`, never in the environment, delivered to the backend on stdin
+- [no-fork-feature-in-june-api](spec/no-fork-feature-in-june-api.md) — fork features keep their prompts and routes in `src-tauri/`
+- [background-work-is-a-row](spec/background-work-is-a-row.md) — long work writes a durable row first and is re-driven by the sweep
 
 ## PR and description conventions
 
