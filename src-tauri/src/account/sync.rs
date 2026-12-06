@@ -1146,6 +1146,10 @@ pub(super) async fn apply(
         && row.get("source_kind").and_then(Value::as_str) == Some("studio")
     {
         "account_studio_files"
+    } else if t.name == "account_file_manifests"
+        && row.get("source_kind").and_then(Value::as_str) == Some("note")
+    {
+        "note_assets"
     } else {
         "audio_artifacts"
     };

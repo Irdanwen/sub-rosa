@@ -8194,6 +8194,10 @@ input:focus-visible,
 
 .editor-content {
   min-height: 0;
+  /* A grid item, sized to its content by default: one table wider than the
+   * column (it scrolls on its own) would widen the whole note past a phone's
+   * screen. */
+  min-width: 0;
 }
 
 .note-body,
@@ -9313,18 +9317,15 @@ input:focus-visible,
   transition: transform var(--t-med) var(--ease-spring);
 }
 
-.selection-toolbar button:hover {
-  background: color-mix(in oklch, var(--brand) 16%, transparent);
-  color: var(--warm-strong);
-}
-
-/* Hover motion only for real pointers. Touch fakes a hover on the first tap
- * and leaves it there until the next one somewhere else, so the lift and the
- * glyph's give would latch — the toolbar would look pressed by nobody. The
- * tint above stays ungated: a stuck colour is a far quieter wrong than a
- * stuck displacement, and on touch the press feedback is :active below. */
+/* Hover only for real pointers. Touch fakes a hover on the first tap and
+ * leaves it there until the next one somewhere else, so the lift and the
+ * glyph's give would latch, and so would the tint: on the phone's docked bar
+ * a tinted button reads as a format that is on. On touch the press feedback
+ * is :active below. */
 @media (hover: hover) and (pointer: fine) {
   .selection-toolbar button:hover {
+    background: color-mix(in oklch, var(--brand) 16%, transparent);
+    color: var(--warm-strong);
     transform: translateY(-1px);
   }
 
@@ -9343,15 +9344,17 @@ input:focus-visible,
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
-@media (prefers-color-scheme: dark) {
+@media (prefers-color-scheme: dark) and (hover: hover) and (pointer: fine) {
   /* Dark glass needs a heavier wash to register through the blur. */
   .selection-toolbar button:hover {
     background: color-mix(in oklch, var(--brand) 36%, transparent);
   }
 }
 
-[data-theme="dark"] .selection-toolbar button:hover {
-  background: color-mix(in oklch, var(--brand) 36%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  [data-theme="dark"] .selection-toolbar button:hover {
+    background: color-mix(in oklch, var(--brand) 36%, transparent);
+  }
 }
 
 .selection-toolbar .divider {
@@ -9400,9 +9403,11 @@ input:focus-visible,
   color: var(--brand);
 }
 
-.selection-toolbar .selection-toolbar-ai:hover {
-  background: color-mix(in oklch, var(--brand) 26%, transparent);
-  color: var(--warm-strong);
+@media (hover: hover) and (pointer: fine) {
+  .selection-toolbar .selection-toolbar-ai:hover {
+    background: color-mix(in oklch, var(--brand) 26%, transparent);
+    color: var(--warm-strong);
+  }
 }
 
 /* The twinkle rides the icon rather than the button, so it never collides with
@@ -9579,11 +9584,14 @@ input:focus-visible,
 }
 
 /* The row slides a little out of the way of the pointer, which is the whole
- * hover affordance a menu of verbs needs. */
-.rewrite-menu button:hover {
-  background: color-mix(in oklch, var(--brand) 14%, transparent);
-  color: var(--warm-strong);
-  padding-left: var(--sp-4);
+ * hover affordance a menu of verbs needs. A pointer's only: on the phone's
+ * docked menu a tap would leave the row slid and tinted. */
+@media (hover: hover) and (pointer: fine) {
+  .rewrite-menu button:hover {
+    background: color-mix(in oklch, var(--brand) 14%, transparent);
+    color: var(--warm-strong);
+    padding-left: var(--sp-4);
+  }
 }
 
 /* Docked, the menu sits above the bar rather than below the caret, so it rises
@@ -9702,9 +9710,11 @@ input:focus-visible,
   cursor: pointer;
 }
 
-.rewrite-panel-close:hover {
-  background: color-mix(in oklch, var(--foreground) 10%, transparent);
-  color: var(--foreground);
+@media (hover: hover) and (pointer: fine) {
+  .rewrite-panel-close:hover {
+    background: color-mix(in oklch, var(--foreground) 10%, transparent);
+    color: var(--foreground);
+  }
 }
 
 .rewrite-panel-body {
@@ -9743,8 +9753,10 @@ input:focus-visible,
   cursor: pointer;
 }
 
-.rewrite-panel-actions button:hover {
-  background: var(--surface-subtle);
+@media (hover: hover) and (pointer: fine) {
+  .rewrite-panel-actions button:hover {
+    background: var(--surface-subtle);
+  }
 }
 
 .rewrite-panel-actions .rewrite-panel-primary {
@@ -9753,8 +9765,10 @@ input:focus-visible,
   color: var(--primary-foreground);
 }
 
-.rewrite-panel-actions .rewrite-panel-primary:hover {
-  background: color-mix(in oklch, var(--primary) 88%, black);
+@media (hover: hover) and (pointer: fine) {
+  .rewrite-panel-actions .rewrite-panel-primary:hover {
+    background: color-mix(in oklch, var(--primary) 88%, black);
+  }
 }
 
 /* The `/` palette. Same popover machinery as the composer's, its own skin:
@@ -9831,9 +9845,11 @@ input:focus-visible,
   font-size: var(--fs-md);
 }
 
-.selection-toolbar-link button:hover {
-  background: color-mix(in oklch, var(--brand) 32%, transparent);
-  color: var(--warm-strong);
+@media (hover: hover) and (pointer: fine) {
+  .selection-toolbar-link button:hover {
+    background: color-mix(in oklch, var(--brand) 32%, transparent);
+    color: var(--warm-strong);
+  }
 }
 
 /* Empty / primary actions ------------------------------------------ */

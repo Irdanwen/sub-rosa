@@ -685,6 +685,12 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
     .await?;
     replay(
         _pool,
+        "110_note_assets.sql",
+        include_str!("../../migrations/110_note_assets.sql"),
+    )
+    .await?;
+    replay(
+        _pool,
         "111_media_job_project.sql",
         include_str!("../../migrations/111_media_job_project.sql"),
     )

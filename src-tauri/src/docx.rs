@@ -14,8 +14,12 @@
 //! - **Everything the model wrote is text.** Every run is escaped, and the
 //!   characters XML 1.0 forbids are dropped, so no reply can break the file.
 //!
-//! Shared by both shells: the deep research report exports through it
-//! (ADR-0089), and any note can.
+//! It writes the assistant's `make_document` files, on both shells. The
+//! browser writes the same files with a TypeScript port held to this one
+//! part by part (ADR-0090, `documents-fixtures.json`), which is why it stays
+//! this small. A note and a deep research report export through
+//! [`crate::note_document::word`] instead (ADR-0176), which reads the note's
+//! whole vocabulary: pictures, callouts, columns, a contents field.
 
 use std::io::{Cursor, Write};
 
