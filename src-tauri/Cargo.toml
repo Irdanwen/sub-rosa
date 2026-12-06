@@ -281,7 +281,7 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 # An independent RFC 9180 implementation the spaces HPKE is opened by.
-hpke = { version = "0.14", default-features = false, features = ["alloc", "x25519", "aes"] }
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "aes"] }
 serde_yaml = "0.9"
 tempfile = "3.14"
 # Captures what `tracing` emits, so "the key is never logged" is a test rather
