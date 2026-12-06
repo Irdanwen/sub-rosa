@@ -1,20 +1,15 @@
-import { t } from "../../lib/i18n";
 import { Extension, type Range } from "@tiptap/react";
 import { PluginKey } from "@tiptap/pm/state";
 import Suggestion from "@tiptap/suggestion";
 import type { Editor } from "@tiptap/react";
-import { IconBulletList } from "central-icons/IconBulletList";
-import { IconChecklist } from "central-icons/IconChecklist";
-import { IconCodeLines } from "central-icons/IconCodeLines";
-import { IconDivider } from "central-icons/IconDivider";
-import { IconH1 } from "central-icons/IconH1";
-import { IconH2 } from "central-icons/IconH2";
-import { IconH3 } from "central-icons/IconH3";
-import { IconLayoutGrid1 } from "central-icons/IconLayoutGrid1";
-import { IconNumberedList } from "central-icons/IconNumberedList";
-import { IconOpenQuote1 } from "central-icons/IconOpenQuote1";
-import { IconText1 } from "central-icons/IconText1";
 import { createSuggestionPopover } from "../agent/composer/suggestionPopover";
+import {
+  applyBlockEntry,
+  type BlockEntry,
+  blockGroupLabel,
+  foldForSearch,
+  searchBlockEntries,
+} from "./blockCatalog";
 import {
   BlockPaletteList,
   type BlockPaletteItem,
@@ -23,7 +18,8 @@ import {
 } from "./BlockPaletteList";
 
 /**
- * The `/` palette, for the blocks a selection toolbar has no good place for.
+ * The `/` palette: every block a note can hold, from the line being typed
+ * (the entries themselves live in `blockCatalog.ts`).
  *
  * The toolbar acts on text you have already written; this acts where the caret
  * is, on a line you have not written yet. That split is why a quote, a rule
@@ -36,123 +32,28 @@ import {
  * already falls back to the caret when there is no composer to find.
  */
 
-const PLUGIN_KEY = new PluginKey("noteBlockPalette");
+/** Exported so the editor's own Escape can tell the palette is open and let
+ * it close first. */
+export const BLOCK_PALETTE_KEY = new PluginKey("noteBlockPalette");
 
-type BlockPaletteEntry = BlockPaletteItem & {
-  /** Words that should also find this entry, beyond its label. */
-  aliases: string[];
-  run: (editor: Editor, range: Range) => void;
-};
+export type BlockPaletteEntry = BlockEntry &
+  BlockPaletteItem & {
+    run: (editor: Editor, range: Range) => void;
+  };
 
-/** Replace the `/query` the user typed, then apply the block. Done as one
- * chain so a single undo takes the whole thing back. */
-function at(range: Range, editor: Editor) {
-  return editor.chain().focus().deleteRange(range);
-}
-
-const ENTRIES: BlockPaletteEntry[] = [
-  {
-    id: "paragraph",
-    label: t("Text"),
-    hint: "",
-    aliases: ["paragraph", "body", "plain"],
-    Icon: IconText1,
-    run: (editor, range) => {
-      at(range, editor).setParagraph().run();
-    },
-  },
-  ...([1, 2, 3] as const).map((level) => ({
-    id: `h${level}`,
-    label: t("Heading {level}", { level }),
-    hint: `${"#".repeat(level)} `,
-    aliases: ["title", "section"],
-    Icon: [IconH1, IconH2, IconH3][level - 1],
-    run: (editor: Editor, range: Range) => {
-      at(range, editor).setHeading({ level }).run();
-    },
-  })),
-  {
-    id: "bulletList",
-    label: t("Bullet list"),
-    hint: "- ",
-    aliases: ["unordered", "points"],
-    Icon: IconBulletList,
-    run: (editor, range) => {
-      at(range, editor).toggleBulletList().run();
-    },
-  },
-  {
-    id: "orderedList",
-    label: t("Numbered list"),
-    hint: "1. ",
-    aliases: ["ordered", "steps"],
-    Icon: IconNumberedList,
-    run: (editor, range) => {
-      at(range, editor).toggleOrderedList().run();
-    },
-  },
-  {
-    id: "taskList",
-    label: t("Task list"),
-    hint: "[] ",
-    aliases: ["todo", "checkbox", "checklist"],
-    Icon: IconChecklist,
-    run: (editor, range) => {
-      at(range, editor).toggleTaskList().run();
-    },
-  },
-  {
-    id: "blockquote",
-    label: t("Quote"),
-    hint: "> ",
-    aliases: ["citation"],
-    Icon: IconOpenQuote1,
-    run: (editor, range) => {
-      at(range, editor).toggleBlockquote().run();
-    },
-  },
-  {
-    id: "codeBlock",
-    label: t("Code block"),
-    hint: "```",
-    aliases: ["snippet", "pre"],
-    Icon: IconCodeLines,
-    run: (editor, range) => {
-      at(range, editor).toggleCodeBlock().run();
-    },
-  },
-  {
-    // Three by three with a header row: markdown has no headerless table, so
-    // the first row is the header from the start rather than by surprise.
-    id: "table",
-    label: t("Table"),
-    hint: "| |",
-    aliases: ["grid", "columns", "rows"],
-    Icon: IconLayoutGrid1,
-    run: (editor, range) => {
-      at(range, editor).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
-    },
-  },
-  {
-    id: "horizontalRule",
-    label: t("Divider"),
-    hint: "---",
-    aliases: ["rule", "separator", "line"],
-    Icon: IconDivider,
-    run: (editor, range) => {
-      at(range, editor).setHorizontalRule().run();
-    },
-  },
-];
-
+/**
+ * The palette's entries for `query`. With nothing typed they come in their
+ * groups, each with its heading; once something is typed they come best
+ * match first, because Enter takes the first one and the best match is the
+ * one meant.
+ */
 export function blockPaletteItems(query: string): BlockPaletteEntry[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return ENTRIES;
-  return ENTRIES.filter(
-    (entry) =>
-      entry.label.toLowerCase().includes(needle) ||
-      entry.aliases.some((alias) => alias.includes(needle)),
-  );
+  const searching = foldForSearch(query) !== "";
+  return searchBlockEntries(query).map((entry) => ({
+    ...entry,
+    section: searching ? undefined : blockGroupLabel(entry.group),
+    run: (editor: Editor, range: Range) => applyBlockEntry(entry, editor, range),
+  }));
 }
 
 export const BlockPalette = Extension.create({
@@ -163,7 +64,7 @@ export const BlockPalette = Extension.create({
       Suggestion({
         editor: this.editor,
         char: "/",
-        pluginKey: PLUGIN_KEY,
+        pluginKey: BLOCK_PALETTE_KEY,
         // Only at the start of an empty-ish line: a slash inside a sentence or
         // a path like `src/lib` must not open a menu.
         startOfLine: true,
@@ -180,7 +81,7 @@ export const BlockPalette = Extension.create({
           BlockPaletteListProps
         >({
           listComponent: BlockPaletteList,
-          pluginKey: PLUGIN_KEY,
+          pluginKey: BLOCK_PALETTE_KEY,
           hostClassName: "note-block-menu-host",
         }),
       }),

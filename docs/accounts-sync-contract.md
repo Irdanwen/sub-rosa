@@ -193,6 +193,14 @@ and execution claims remain local and are not synchronized. No service API or
 routing-kind change is required. Local archives use format 2 to preserve the same
 boundary; new clients still import format 1 archives.
 
+Images of a note ([ADR 0171](adr/0171-a-note-image-is-a-file-the-notes-cite-by-content.md))
+add the `note_assets` table (kind `artifact`: `id`, `file_name`, `format`, `bytes`,
+`created_at`) and native `source_kind: note` manifests. `file_name` is a content id
+(`<uuid>.<png|jpg|webp|gif>`), confined to the `note-assets` folder and capped at
+25 MiB. A received deletion of a record never deletes the file; each device removes
+a picture only when none of its own notes cites it. No service API or routing-kind
+change is required; older clients park `note_assets` revisions as a sync issue.
+
 ## Physical device pairing
 
 1. The requesting device creates a request UUID and a random 32-byte transfer secret. It persists its pending secret in the keyring before the first network request.

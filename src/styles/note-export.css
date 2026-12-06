@@ -1,0 +1,76 @@
+/* The note's export menu (NoteExportMenu.tsx): the formats, the paper, and
+   what came of the last export. */
+
+.note-export-paper {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.note-export-paper legend {
+  float: left;
+  margin-right: auto;
+  padding: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.note-export-paper-option {
+  min-height: 24px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.note-export-paper-option[aria-checked="true"] {
+  border-color: var(--foreground);
+  color: var(--foreground);
+}
+
+.note-export-paper-option:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.note-export-outcome {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.note-export-outcome p {
+  margin: 0;
+}
+
+.note-export-outcome p + p {
+  margin-top: var(--sp-2);
+}
+
+.note-export-outcome [data-tone="warning"],
+.note-export-outcome[data-tone="warning"] {
+  color: var(--warning);
+}
+
+.note-export-outcome[data-tone="destructive"] {
+  color: var(--destructive);
+}
+
+.note-export-word {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

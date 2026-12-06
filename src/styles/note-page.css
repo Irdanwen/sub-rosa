@@ -1,0 +1,855 @@
+/* The page view (ADR-0176's paper, shown while writing) --------------------
+ *
+ * The note set in the PDF writer's type, on the writer's paper, so the lines
+ * wrap and the pages break where the file's will. Every length is a number
+ * of points times `--pt` (one point at the zoom shown), and every number
+ * comes from `src/lib/note-page/geometry.json` through `pageVariables`.
+ *
+ * The sheet is paper in both themes: it shows a printed page, and a printed
+ * page is not dark. The desk around it follows the theme.
+ *
+ * Vertical space is margins inside flex columns, which never collapse: the
+ * writer adds the space after one block to the space before the next, and
+ * so does this.
+ */
+
+.note-page[data-on] {
+  margin: 0 calc(-1 * var(--sp-4));
+  padding: var(--sp-3) var(--sp-4) var(--sp-8);
+  border-radius: var(--r-lg);
+  background: var(--muted);
+}
+
+.note-page-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+
+.note-page-count {
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.note-page[data-on] .note-page-scroll {
+  overflow-x: auto;
+  padding: 2px 0 var(--sp-2);
+}
+
+.note-page[data-on] .note-page-sheet {
+  position: relative;
+  box-sizing: border-box;
+  width: calc(var(--page-width) * var(--pt));
+  margin: 0 auto;
+  padding: calc(var(--page-margin-top) * var(--pt)) calc(var(--page-margin-x) * var(--pt)) 0;
+  /* Paper in both themes: whatever the note's own rules read from the theme
+   * reads the page's colours on the sheet. --body-copy is derived on :root,
+   * so it is set here rather than left to re-derive. */
+  --foreground: var(--page-ink);
+  --body-copy: var(--page-ink);
+  --muted-foreground: var(--page-muted);
+  --border: var(--page-rule-colour);
+  --border-subtle: var(--page-rule-colour);
+  --surface-subtle: var(--page-code-ground);
+  color-scheme: light;
+  background: var(--page-paper);
+  color: var(--page-ink);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--page-ink) 10%, transparent),
+    var(--shadow-sm);
+  font-family: Helvetica, Arial, sans-serif;
+  /* The writer places glyphs by their widths alone. */
+  font-kerning: none;
+  font-feature-settings: normal;
+  letter-spacing: 0;
+}
+
+/* ---- The title and the folios ------------------------------------------- */
+
+.note-page-title {
+  margin-bottom: calc(var(--page-title-gap) * var(--pt));
+  color: var(--page-h1-ink);
+  font-size: calc(var(--page-title-size) * var(--pt));
+  font-weight: 700;
+  line-height: var(--page-leading);
+  overflow-wrap: anywhere;
+}
+
+.note-page-title::after {
+  content: "";
+  display: block;
+  height: calc(var(--page-title-rule) * var(--pt));
+  background:
+    linear-gradient(var(--page-rule-colour), var(--page-rule-colour)) 0
+    calc(var(--page-title-rule-at) * var(--pt)) / 100% calc(0.75 * var(--pt)) no-repeat;
+}
+
+.note-page-folio {
+  position: absolute;
+  right: 0;
+  left: 0;
+  bottom: calc((var(--page-footer-baseline) - 2) * var(--pt));
+  color: var(--page-muted);
+  font-size: calc(var(--page-footer-size) * var(--pt));
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  text-align: center;
+}
+
+.note-page-tail {
+  position: relative;
+  display: block;
+  height: calc(var(--tail) * var(--pt));
+  user-select: none;
+}
+
+/* ---- A break: the rest of the page, the desk, the next page's top ------- */
+
+.note-page-gap {
+  position: relative;
+  display: block;
+  height: calc(var(--gap) * var(--pt));
+  user-select: none;
+}
+
+.note-page-gap-band {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--inset) * var(--pt));
+  display: flex;
+  flex-direction: column;
+  width: calc(var(--page-width) * var(--pt));
+  pointer-events: none;
+}
+
+.note-page-gap-foot,
+.note-page-gap-head {
+  position: relative;
+  display: block;
+  background: var(--page-paper);
+}
+
+.note-page-gap-foot {
+  flex: 1;
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+
+.note-page-gap-desk {
+  display: block;
+  /* Past the sheet's edges too, so the desk reads as one surface. */
+  margin: 0 calc(-1 * var(--sp-4));
+  height: calc(var(--page-gap) * var(--pt));
+  background: var(--muted);
+}
+
+.note-page-gap-head {
+  height: calc(var(--page-margin-top) * var(--pt));
+  box-shadow: 0 -1px 0 color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+
+.note-page-gap-head::after {
+  content: "";
+  position: absolute;
+  right: calc(var(--page-margin-x) * var(--pt));
+  bottom: calc(var(--page-header-rule) * var(--pt));
+  left: calc(var(--page-margin-x) * var(--pt));
+  height: calc(0.5 * var(--pt));
+  background: var(--page-rule-colour);
+}
+
+.note-page-running {
+  position: absolute;
+  right: calc(var(--page-margin-x) * var(--pt));
+  bottom: calc((var(--page-header-baseline) - 2) * var(--pt));
+  left: calc(var(--page-margin-x) * var(--pt));
+  overflow: hidden;
+  color: var(--page-muted);
+  font-size: calc(var(--page-header-size) * var(--pt));
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-page-gap-row,
+.note-page[data-on] .note-page-sheet .note-preview tr.note-page-gap-row > td:first-child {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* ---- The note, in the writer's type -------------------------------------- */
+
+.note-page[data-on] .note-page-sheet .note-preview {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  color: var(--page-ink);
+  caret-color: var(--page-ink);
+  font-family: inherit;
+  font-size: calc(var(--page-body) * var(--pt));
+  line-height: var(--page-leading);
+  letter-spacing: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview :is(p, h1, h2, h3, ul, ol, li, blockquote, pre) {
+  max-width: none;
+  margin: 0;
+  font-family: inherit;
+  letter-spacing: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview > p,
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  :is(
+    .note-callout-body > [data-node-view-content-react],
+    .note-details-content > [data-node-view-content-react],
+    .note-column,
+    blockquote
+  )
+  > p {
+  margin-bottom: calc(var(--page-paragraph-gap) * var(--pt));
+}
+
+/* An empty paragraph is one line of space, with no paragraph gap after it. */
+.note-page[data-on] .note-page-sheet .note-preview > p:has(> br:only-child) {
+  margin-bottom: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview :is(h1, h2, h3) {
+  font-weight: 700;
+  line-height: var(--page-leading);
+  margin-bottom: calc(var(--page-heading-after) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview h1 {
+  margin-top: calc(var(--page-h1-before) * var(--pt));
+  color: var(--page-h1-ink);
+  font-size: calc(var(--page-h1) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview h2 {
+  margin-top: calc(var(--page-h2-before) * var(--pt));
+  color: var(--page-h2-ink);
+  font-size: calc(var(--page-h2) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview h3 {
+  margin-top: calc(var(--page-h3-before) * var(--pt));
+  color: var(--page-h3-ink);
+  font-size: calc(var(--page-h3) * var(--pt));
+}
+
+/* The writer drops a gap that would open a page: the first block has none. */
+.note-page[data-on] .note-page-sheet:not(:has(> .note-page-title)) .note-preview > :first-child {
+  margin-top: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview a {
+  color: var(--page-link);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview mark {
+  background: var(--page-highlight);
+  color: inherit;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview :not(pre) > code {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--page-code-ground);
+  color: inherit;
+  font-family: Courier, "Courier New", monospace;
+  font-size: 0.9em;
+}
+
+/* Lists: the writer's indent, its bullet six points in, a little space
+ * between items, more after the list. A nested list steps by the same
+ * indent from its item's text. */
+.note-page[data-on] .note-page-sheet .note-preview :is(ul, ol):not(.note-toc-list) {
+  display: flex;
+  flex-direction: column;
+  margin-top: 0;
+  margin-left: 0;
+  padding-left: 0;
+  line-height: var(--page-leading);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview ol:not(.note-toc-list) {
+  /* The native marker sits in the list's own padding. */
+  padding-left: calc(var(--page-list-indent) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview > :is(ul, ol),
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  :is(
+    .note-callout-body > [data-node-view-content-react],
+    .note-details-content > [data-node-view-content-react],
+    .note-column,
+    blockquote
+  )
+  > :is(ul, ol) {
+  margin-bottom: calc(var(--page-list-gap) * var(--pt));
+}
+
+/* The writer leaves its item gap after an item's first line of text, so a
+ * nested list follows at the same step, and none after a nested list. */
+.note-page[data-on] .note-page-sheet .note-preview li {
+  margin: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview ul > li {
+  display: block;
+  padding-left: calc(var(--page-list-indent) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview ol:not(.note-toc-list) > li {
+  display: list-item;
+  padding-left: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview ol:not(.note-toc-list) > li::marker {
+  color: var(--page-ink);
+}
+
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  :is(ul, ol):not(.note-toc-list)
+  > li
+  > :first-child:not(.note-page-gap) {
+  margin-top: 0;
+  margin-bottom: calc(var(--page-list-item-gap) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview li > :is(ul, ol) {
+  margin-bottom: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview ul > li::before {
+  top: calc(var(--page-body) * var(--page-leading) / 2 * var(--pt));
+  left: calc(var(--page-list-bullet) * var(--pt));
+  width: calc(var(--page-list-bullet-size) * var(--pt));
+  height: calc(var(--page-list-bullet-size) * var(--pt));
+  background: var(--page-ink);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview ul[data-type="taskList"] > li {
+  display: flex;
+  flex-direction: row;
+  gap: 0;
+  padding-left: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview ul[data-type="taskList"] > li > label {
+  flex: 0 0 calc(var(--page-list-indent) * var(--pt));
+  height: calc(var(--page-body) * var(--page-leading) * var(--pt));
+  padding-left: calc(var(--page-list-check) * var(--pt));
+}
+
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  ul[data-type="taskList"]
+  > li
+  > label
+  input[type="checkbox"] {
+  width: calc(var(--page-list-check-size) * var(--pt));
+  height: calc(var(--page-list-check-size) * var(--pt));
+}
+
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  ul[data-type="taskList"]
+  > li[data-checked="true"]
+  > div {
+  color: var(--page-ink);
+}
+
+/* Code: Courier on its ground, cut where the line runs out of room. */
+.note-page[data-on] .note-page-sheet .note-preview pre {
+  margin-bottom: calc(var(--page-code-gap) * var(--pt));
+  padding: calc(var(--page-code-pad) * var(--pt)) calc(var(--page-code-inset) * var(--pt));
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: var(--page-code-ground);
+  color: var(--page-ink);
+  font-family: Courier, "Courier New", monospace;
+  font-size: calc(var(--page-code) * var(--pt));
+  line-height: var(--page-code-leading);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview pre code {
+  font: inherit;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview blockquote {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: calc(var(--page-quote-gap) * var(--pt));
+  padding: calc(var(--page-quote-pad) * var(--pt)) 0 calc(var(--page-quote-pad) * var(--pt))
+    calc((var(--page-quote-inset) - var(--page-quote-bar)) * var(--pt));
+  border-left: calc(var(--page-quote-bar) * var(--pt)) solid var(--page-rule-colour);
+  color: var(--page-muted);
+  font-style: italic;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview hr {
+  height: calc(var(--page-rule) * var(--pt));
+  margin: 0;
+  border: 0;
+  background:
+    linear-gradient(var(--page-rule-colour), var(--page-rule-colour)) 0 50% / 100%
+    calc(0.75 * var(--pt)) no-repeat;
+}
+
+/* Tables: the writer's size, padding and hairlines. */
+.note-page[data-on] .note-page-sheet .note-preview .tableWrapper {
+  margin: 0 0 calc(var(--page-table-gap) * var(--pt));
+  overflow: visible;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview table {
+  /* The writer shares the whole text width out by each column's text. */
+  display: table;
+  width: 100%;
+  max-width: none;
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 0;
+  /* A break between rows is drawn across the whole sheet. */
+  overflow: visible;
+  font-size: calc(var(--page-table) * var(--pt));
+  line-height: var(--page-leading);
+}
+
+/* Hairlines painted, not laid out: a border would add its width to every
+ * row, which the writer's rules over the cells never do. Each cell draws its
+ * right and bottom edges; the first row and column close the box. */
+.note-page[data-on] .note-page-sheet .note-preview :is(td, th) {
+  --hair: calc(0.5 * var(--pt));
+  min-width: calc(var(--page-cell-min) * var(--pt));
+  padding: calc(var(--page-cell-pad) * var(--pt));
+  border: 0;
+  box-shadow: inset calc(-1 * var(--hair)) calc(-1 * var(--hair)) 0 var(--page-rule-colour);
+  color: var(--page-ink);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview th {
+  background: var(--page-code-ground);
+  font-weight: 700;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview tr:first-child > :is(td, th) {
+  box-shadow:
+    inset calc(-1 * var(--hair)) calc(-1 * var(--hair)) 0 var(--page-rule-colour),
+    inset 0 var(--hair) 0 var(--page-rule-colour);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview tr > :is(td, th):first-child {
+  box-shadow:
+    inset calc(-1 * var(--hair)) calc(-1 * var(--hair)) 0 var(--page-rule-colour),
+    inset var(--hair) 0 0 var(--page-rule-colour);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview tr:first-child > :is(td, th):first-child {
+  box-shadow:
+    inset calc(-1 * var(--hair)) calc(-1 * var(--hair)) 0 var(--page-rule-colour),
+    inset var(--hair) var(--hair) 0 var(--page-rule-colour);
+}
+
+/* Pictures: never taller than most of a page, a hair of room above and
+ * below, the caption under them. */
+.note-page[data-on] .note-page-sheet .note-preview .note-image {
+  position: relative;
+  gap: 0;
+  margin: 0 0 calc(var(--page-image-gap) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-image-row {
+  padding: calc(var(--page-image-pad) * var(--pt)) 0;
+}
+
+/* Taller than the page allows, the picture shrinks inside its box, as the
+ * writer scales it, rather than stretching. */
+.note-page[data-on] .note-page-sheet .note-preview .note-image img {
+  max-height: calc(var(--page-image-max) * var(--pt));
+  border-radius: 0;
+  object-fit: contain;
+}
+
+/* With no width of its own, its printed size (set by the measurer); until the
+ * file has loaded, the variable is unset and the width is the browser's. */
+.note-page[data-on] .note-page-sheet .note-preview .note-image:not([data-width]) img {
+  width: min(calc(var(--natural) * var(--pt)), 100%);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-image-caption,
+.note-page[data-on] .note-page-sheet .note-preview .note-image-caption-input {
+  margin: calc(var(--page-caption-pad) * var(--pt)) 0 0;
+  padding: 0;
+  color: var(--page-muted);
+  font-size: calc(var(--page-caption) * var(--pt));
+  font-style: italic;
+  line-height: var(--page-leading);
+  text-align: center;
+}
+
+/* No caption prints nothing: until it holds words, the field floats over the
+ * picture's foot, shown when the picture is pointed at or the field is in use. */
+.note-page[data-on] .note-page-sheet .note-preview .note-image-caption-input:placeholder-shown {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  opacity: 0;
+  background: color-mix(in srgb, var(--page-paper) 88%, transparent);
+}
+
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  .note-image-caption-input:placeholder-shown:focus {
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-page[data-on]
+    .note-page-sheet
+    .note-preview
+    .note-image:hover
+    .note-image-caption-input:placeholder-shown {
+    opacity: 1;
+  }
+}
+
+/* A picture not on this device: the writer's dashed box, its height. */
+.note-page[data-on] .note-page-sheet .note-preview .note-image-missing {
+  box-sizing: border-box;
+  min-height: 0;
+  height: calc(var(--page-image-missing) * var(--pt));
+  padding: 0 calc(8 * var(--pt));
+  border: calc(0.75 * var(--pt)) dashed var(--page-rule-colour);
+  border-radius: 0;
+  background: none;
+}
+
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  .note-image-missing
+  :is(svg, .note-image-missing-hint) {
+  display: none;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-image-missing-title {
+  color: var(--page-muted);
+  font-size: calc(var(--page-caption) * var(--pt));
+  font-style: italic;
+  font-weight: 400;
+}
+
+/* Callouts: the kind's tint, washed, behind a bar of it. */
+.note-page[data-on] .note-page-sheet .note-preview .note-callout {
+  --callout-ink: var(--page-callout-note);
+  margin: 0 0 calc(var(--page-callout-gap) * var(--pt));
+  padding: calc(var(--page-callout-pad) * var(--pt)) calc(var(--page-callout-right) * var(--pt))
+    calc(var(--page-callout-pad) * var(--pt))
+    calc((var(--page-callout-left) - var(--page-callout-bar)) * var(--pt));
+  border: 0;
+  border-left: calc(var(--page-callout-bar) * var(--pt)) solid var(--callout-ink);
+  border-radius: 0;
+  background: var(--page-callout-note-ground);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-callout[data-kind="tip"] {
+  --callout-ink: var(--page-callout-tip);
+  background: var(--page-callout-tip-ground);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-callout[data-kind="important"] {
+  --callout-ink: var(--page-callout-important);
+  background: var(--page-callout-important-ground);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-callout[data-kind="warning"] {
+  --callout-ink: var(--page-callout-warning);
+  background: var(--page-callout-warning-ground);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-callout[data-kind="caution"] {
+  --callout-ink: var(--page-callout-caution);
+  background: var(--page-callout-caution-ground);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-callout-label {
+  /* A line of its own, not an inline box riding on the strut of one. */
+  display: flex;
+  margin: 0 0 calc(var(--page-callout-label-gap) * var(--pt));
+  color: var(--callout-ink);
+  font-size: calc(var(--page-callout-label) * var(--pt));
+  font-weight: 700;
+  line-height: var(--page-leading);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-callout-label svg {
+  display: none;
+}
+
+/* A container's content is a column too, and its last block leaves no space
+ * inside it: the writer trims the gap before a container closes. */
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  :is(.note-callout-body, .note-details-content)
+  > [data-node-view-content-react] {
+  display: flex;
+  flex-direction: column;
+}
+
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  :is(
+    .note-callout-body > [data-node-view-content-react],
+    .note-details-content > [data-node-view-content-react],
+    .note-column,
+    blockquote
+  )
+  > :last-child,
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  :is(
+    .note-callout-body > [data-node-view-content-react],
+    .note-details-content > [data-node-view-content-react],
+    .note-column,
+    blockquote
+  )
+  > :last-child
+  > :is(.note-image, .note-callout, .note-details, .note-toc, .note-link-card),
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  :is(
+    .note-callout-body > [data-node-view-content-react],
+    .note-details-content > [data-node-view-content-react],
+    .note-column,
+    blockquote
+  )
+  > :is(ul, ol):last-child
+  > li:last-child
+  > :first-child:last-child,
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  :is(
+    .note-callout-body > [data-node-view-content-react],
+    .note-details-content > [data-node-view-content-react],
+    .note-column,
+    blockquote
+  )
+  > :is(ul, ol):last-child
+  > li:last-child
+  > :is(ul, ol):last-child
+  > li:last-child
+  > :first-child:last-child {
+  /* A list closing a container: the writer trims its last gap too. */
+  margin-bottom: 0;
+}
+
+/* A collapsible prints open: the page shows it open, with no toggle, its
+ * content set in past a hairline, as the writer draws it. */
+.note-page[data-on] .note-page-sheet .note-preview .note-details {
+  position: relative;
+  display: block;
+  margin: 0 0 calc(var(--page-details-gap) * var(--pt));
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-details::before {
+  content: "";
+  position: absolute;
+  /* Below the summary's line and its gap. */
+  top: calc((var(--page-body) * var(--page-leading) + var(--page-details-summary-gap)) * var(--pt));
+  bottom: 0;
+  left: calc(var(--page-details-bar) * var(--pt));
+  width: calc(var(--page-details-bar) * var(--pt));
+  background: var(--page-rule-colour);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-details-toggle {
+  display: none;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-details-summary {
+  margin: 0 0 calc(var(--page-details-summary-gap) * var(--pt));
+  font-weight: 700;
+  line-height: var(--page-leading);
+}
+
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  .note-details-content
+  > [data-node-view-content-react]
+  > :not(.note-details-summary) {
+  margin-left: calc(var(--page-details-inset) * var(--pt));
+}
+
+.note-page[data-on]
+  .note-page-sheet
+  .note-preview
+  .note-details[data-open="false"]
+  .note-details-content
+  > [data-node-view-content-react]
+  > :not(.note-details-summary) {
+  display: revert;
+}
+
+/* Columns lose their editing outline: the page is what prints. */
+.note-page[data-on] .note-page-sheet .note-preview .note-column {
+  margin: 0;
+  padding: 0;
+  outline: none;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-columns {
+  gap: calc(var(--page-columns-gutter) * var(--pt));
+  margin: 0 0 calc(var(--page-columns-gap) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc {
+  margin: 0 0 calc(var(--page-toc-gap) * var(--pt));
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-title {
+  margin: 0 0 calc(var(--page-toc-title-gap) * var(--pt));
+  color: var(--page-h1-ink);
+  font-size: calc(var(--page-toc-title) * var(--pt));
+  font-weight: 700;
+  line-height: var(--page-leading);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-title svg {
+  display: none;
+}
+
+/* A column, so an entry's space never collapses into the list's. */
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-list li {
+  margin: 0 0 calc(var(--page-toc-subentry-gap) * var(--pt));
+  padding: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-list li[data-level="1"] {
+  margin-bottom: calc(var(--page-toc-entry-gap) * var(--pt));
+  font-weight: 700;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-list li[data-level="2"] {
+  padding-left: calc(var(--page-toc-indent) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-list li[data-level="3"] {
+  padding-left: calc(2 * var(--page-toc-indent) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-list li.note-page-gap-entry {
+  margin: 0;
+  padding: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-list button {
+  display: flex;
+  align-items: baseline;
+  padding: 0;
+  color: var(--page-ink);
+  font-size: calc(var(--page-body) * var(--pt));
+  font-weight: inherit;
+  line-height: var(--page-leading);
+}
+
+/* The writer wraps an entry short of the number's room, then leads to it. */
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-text {
+  max-width: calc(100% - var(--page-toc-number) * var(--pt));
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-leader {
+  flex: 1;
+  min-width: calc(var(--page-toc-leader-gap) * var(--pt));
+  margin-left: calc(var(--page-toc-leader-gap) * var(--pt));
+  border-bottom: calc(1 * var(--pt)) dotted var(--page-muted);
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-toc-page {
+  padding-left: calc(var(--page-toc-leader-gap) * var(--pt));
+  color: var(--page-muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview .note-link-card {
+  margin: 0 0 calc(var(--page-card-gap) * var(--pt));
+  padding: calc(var(--page-card-pad-y) * var(--pt)) calc(var(--page-card-pad-x) * var(--pt));
+  border-radius: 0;
+}
+
+/* A written break is drawn as the break itself: its marker takes no room. */
+.note-page[data-on] .note-page-sheet .note-preview .note-page-break {
+  height: 0;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* What opens a page has no space above it: the writer drops a gap at a
+ * page's top, so the running header and the first line keep their places. */
+.note-page[data-on] .note-page-sheet .note-preview .note-page-gap + * {
+  margin-top: 0;
+}
+
+/* A column starts at its top: the writer drops the gap before its first
+ * block. */
+.note-page[data-on] .note-page-sheet .note-preview .note-column > :first-child {
+  margin-top: 0;
+}
+
+/* Reading on a sheet: the page wins over the reading face. No rule under a
+ * heading and no opening letter, which the file does not print. */
+.note-page[data-on] .note-page-sheet .note-preview :is(h1, h2) {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.note-page[data-on] .note-page-sheet .note-preview > p:first-of-type::first-letter {
+  float: none;
+  margin: 0;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+}

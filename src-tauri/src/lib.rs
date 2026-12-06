@@ -83,6 +83,8 @@ pub mod memory;
 pub mod menu_bar;
 pub mod moments;
 pub mod note_ai;
+pub mod note_assets;
+pub mod note_document;
 pub mod note_export;
 pub mod note_processing;
 pub mod open_url;
@@ -324,7 +326,6 @@ pub fn run() {
             egress_ledger::egress_ledger,
             archive::import_archive,
             archive::export_archive,
-            note_export::export_note_markdown,
             commands::list_notes_failed_in_transit,
             carpe_diem::settings::carpe_diem_probe_upstream,
             diagnostics::platform_capabilities,
@@ -518,6 +519,9 @@ pub fn run() {
             longform::forget_note_summary,
             note_ai::note_rewrite,
             note_ai::cancel_note_rewrite,
+            note_assets::note_asset_pick_file,
+            note_assets::note_asset_import_bytes,
+            note_assets::note_asset_import_artifact,
             studio_ai::studio_rewrite,
             studio_ai::cancel_studio_rewrite,
             score::score_propose,
@@ -699,7 +703,7 @@ pub fn run() {
             research::research_get,
             research::research_list,
             research::research_delete,
-            research::export::note_export_document,
+            note_document::export::note_export_document,
             study::study_mode,
             study::study_prompt,
             study::study_cards_add,
@@ -1054,6 +1058,9 @@ pub fn run() {
         longform::forget_note_summary,
         note_ai::note_rewrite,
         note_ai::cancel_note_rewrite,
+        note_assets::note_asset_pick_file,
+        note_assets::note_asset_import_bytes,
+        note_assets::note_asset_import_artifact,
         studio_ai::studio_rewrite,
         studio_ai::cancel_studio_rewrite,
         score::score_propose,
@@ -1197,7 +1204,7 @@ pub fn run() {
         research::research_get,
         research::research_list,
         research::research_delete,
-        research::export::note_export_document,
+        note_document::export::note_export_document,
         study::study_mode,
         study::study_prompt,
         study::study_cards_add,
