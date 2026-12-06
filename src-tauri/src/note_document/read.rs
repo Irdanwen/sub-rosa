@@ -307,7 +307,7 @@ fn parse_list(lines: &[&str], from: usize) -> (Block, usize) {
                     ahead += 1;
                 }
                 if ahead < lines.len() && leading_spaces(lines[ahead]) >= marker.content_indent {
-                    item_lines.extend(std::iter::repeat(String::new()).take(ahead - index));
+                    item_lines.extend(std::iter::repeat_n(String::new(), ahead - index));
                     index = ahead;
                     continue;
                 }
