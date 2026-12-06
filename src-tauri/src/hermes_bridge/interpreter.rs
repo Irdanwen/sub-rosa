@@ -374,6 +374,46 @@ mod tests {
         );
     }
 
+    /// The release side of [`OVERRIDE_ENV`], which no test run can execute
+    /// (every test builds with debug assertions on, where honouring it is
+    /// right): the one production call of [`resolve`] lets the build decide,
+    /// nothing else reads the variable, and no release profile turns the
+    /// assertions back on. Read from the source, whitespace removed.
+    #[test]
+    fn a_release_never_honours_the_interpreter_override() {
+        let squeeze = |text: &str| text.split_whitespace().collect::<String>();
+        let source = squeeze(include_str!("interpreter.rs"));
+        let production = source
+            .split("#[cfg(test)]modtests{")
+            .next()
+            .expect("source");
+        assert!(
+            production.contains(
+                "resolve(hermes_command,Platform::HOST,chosen.as_deref(),cfg!(debug_assertions),)"
+            ),
+            "runtime_python lets the build decide"
+        );
+        // The definition and that one call.
+        assert_eq!(production.matches("resolve(").count(), 2);
+        assert_eq!(production.matches("cfg!(debug_assertions)").count(), 1);
+        assert_eq!(production.matches("std::env::var(OVERRIDE_ENV)").count(), 1);
+        assert_eq!(production.matches("env::var").count(), 1);
+        // No other file reads the variable or calls `resolve`.
+        let bridge = squeeze(include_str!("../hermes_bridge.rs"));
+        assert!(!bridge.contains("JUNE_HERMES_PYTHON"));
+        assert!(!bridge.contains("interpreter::resolve"));
+        // A release build keeps its debug assertions off: no profile, flag
+        // or variable of the release build turns them on.
+        let manifest = include_str!("../../Cargo.toml");
+        let workflow = include_str!("../../../.github/workflows/release.yml");
+        for (name, text) in [("Cargo.toml", manifest), ("release.yml", workflow)] {
+            let lower = text.to_ascii_lowercase();
+            for needle in ["debug-assertions", "debug_assertions"] {
+                assert!(!lower.contains(needle), "{name} names {needle}");
+            }
+        }
+    }
+
     /// The layout of a real build, not a fixture: point
     /// `SUBROSA_REAL_HERMES_BUNDLE` at an app's `Resources/native/hermes`
     /// (or a copy of it) and run with `--ignored`.

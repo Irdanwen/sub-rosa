@@ -132,11 +132,33 @@ pub(crate) fn sandbox_available() -> bool {
     }
 }
 
+/// `JUNE_HERMES_COMMAND` as the command line reads it, in every build: its
+/// operator names the runtime of a machine that has no app bundle (a
+/// server's unit or a launchd plist, docs/runbooks/code-server.md), and the
+/// interpreter is then the one that runtime's layout holds
+/// (`interpreter::find`), never `JUNE_HERMES_PYTHON` in a release.
+fn cli_runtime_override() -> Option<String> {
+    std::env::var(super::JUNE_HERMES_COMMAND_ENV).ok()
+}
+
+/// `JUNE_HERMES_COMMAND` as the app reads it: in a debug build only
+/// (ADR-0006, addendum 2026-12-06). A release runs its bundle or its
+/// managed runtime, never a command its environment names: a value set by
+/// `launchctl setenv` would otherwise run under the app's own permissions.
+fn app_runtime_override() -> Option<String> {
+    honoured_by_the_app(cli_runtime_override(), cfg!(debug_assertions))
+}
+
+/// The override `value` when the app honours it (`debug`), else nothing.
+fn honoured_by_the_app(value: Option<String>, debug: bool) -> Option<String> {
+    value.filter(|_| debug)
+}
+
 /// The runtime the app installed under `data_dir`, or the developer override.
 /// The CLI never installs one: a missing or stale runtime is an error that
 /// says how to get one.
 pub(crate) fn runtime_command(data_dir: &Path) -> Result<PathBuf, AppError> {
-    if let Ok(command) = std::env::var(super::JUNE_HERMES_COMMAND_ENV) {
+    if let Some(command) = cli_runtime_override() {
         let command = command.trim();
         if !command.is_empty() {
             return Ok(PathBuf::from(command));
@@ -157,7 +179,7 @@ pub(crate) fn runtime_command(data_dir: &Path) -> Result<PathBuf, AppError> {
 }
 
 /// The runtime the app would run now, as it stands: the developer's
-/// override, the bundled runtime, or the managed one when it is the pinned
+/// override (a debug build only, [`app_runtime_override`]), the bundled runtime, or the managed one when it is the pinned
 /// version, with its layout (`runtime_layout::installed_at`). Never
 /// installs nor updates anything. `resolve_hermes_command` launches it, and
 /// the learned rules ask it (lot C8.5, fifth pass, E1: one resolution for
@@ -166,7 +188,7 @@ pub(crate) fn installed_hermes_runtime(
     app: &tauri::AppHandle,
 ) -> Option<super::runtime_layout::Installed> {
     use tauri::Manager as _;
-    let command = std::env::var(super::JUNE_HERMES_COMMAND_ENV).ok();
+    let command = app_runtime_override();
     let resources = app.path().resource_dir().ok();
     let data = crate::app_paths::app_data_dir(app).ok();
     super::runtime_layout::installed_at(command.as_deref(), resources.as_deref(), data.as_deref())
@@ -547,8 +569,13 @@ pub(crate) fn close_the_environment_from(
 }
 
 /// The pinned runtime's version, read from its source (`__version__` in
-/// `hermes_cli/__init__.py`).
-fn runtime_version(data_dir: &Path, root: Option<&Path>) -> Option<String> {
+/// `hermes_cli/__init__.py`). `override_command` is `JUNE_HERMES_COMMAND` as
+/// the caller may read it ([`cli_runtime_override`], [`app_runtime_override`]).
+fn runtime_version(
+    data_dir: &Path,
+    root: Option<&Path>,
+    override_command: Option<String>,
+) -> Option<String> {
     // The app's install (or the runtime the app resolved), else the bundle
     // the developer override names (`<bundle>/bin/hermes`, the runtime of a
     // server, lot C6.4).
@@ -558,7 +585,7 @@ fn runtime_version(data_dir: &Path, root: Option<&Path>) -> Option<String> {
     )
     .ok()
     .or_else(|| {
-        let command = std::env::var_os(super::JUNE_HERMES_COMMAND_ENV)?;
+        let command = override_command?;
         let bundle = Path::new(&command).parent()?.parent()?;
         std::fs::read_to_string(bundle.join("hermes-agent/hermes_cli/__init__.py")).ok()
     })?;
@@ -575,13 +602,19 @@ fn runtime_version(data_dir: &Path, root: Option<&Path>) -> Option<String> {
 /// asks, the proxy refuses, and the ledger shows it).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn write_update_check(data_dir: &Path, hermes_home: &Path) {
-    write_update_check_of(data_dir, None, hermes_home);
+    // The app's Code mode: the override only as the app reads it.
+    write_update_check_of(data_dir, None, app_runtime_override(), hermes_home);
 }
 
 /// [`write_update_check`] for the runtime at `root` when it is not the one
 /// under the data folder.
-fn write_update_check_of(data_dir: &Path, root: Option<&Path>, hermes_home: &Path) {
-    let Some(version) = runtime_version(data_dir, root) else {
+fn write_update_check_of(
+    data_dir: &Path,
+    root: Option<&Path>,
+    override_command: Option<String>,
+    hermes_home: &Path,
+) {
+    let Some(version) = runtime_version(data_dir, root, override_command) else {
         return;
     };
     let now = std::time::SystemTime::now()
@@ -680,12 +713,19 @@ pub(crate) async fn start_runtime(
     // A fresh update check, so the runtime never asks PyPI (ADR-0127
     // addendum): it reads this file instead for six hours, and a run's
     // runtime lives less.
+    // A runtime the app chose names its root; the command line's own
+    // (no choice) may be the one its operator names.
     write_update_check_of(
         options.data_dir,
         options
             .runtime
             .as_ref()
             .map(|runtime| runtime.root.as_path()),
+        options
+            .runtime
+            .is_none()
+            .then(cli_runtime_override)
+            .flatten(),
         &hermes_home,
     );
 

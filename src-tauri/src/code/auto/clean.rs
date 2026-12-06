@@ -366,7 +366,9 @@ fn has_python_tests(tree: &Path) -> bool {
 /// ecosystem): pytest when the base configures it or holds a Python test,
 /// the `test` script of the base's `package.json` by the manager its
 /// lockfile names, `cargo test` for a base `Cargo.toml`. `python` is the
-/// interpreter: the lent virtual environment's, else the app's `python3`.
+/// interpreter: the lent virtual environment's, else the `python3` of the
+/// `PATH` (the person's own, on purpose: it runs their project's tests,
+/// never one of the app's scripts, which run the runtime's interpreter).
 #[must_use]
 pub fn commands_of(tree: &Path, python: &str) -> Vec<Command> {
     let mut out = Vec::new();

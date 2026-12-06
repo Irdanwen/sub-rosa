@@ -778,3 +778,73 @@ async fn a_runs_proxy_counts_its_own_completions_apart_from_the_rest_of_the_app(
     assert!(all.turns >= 3 && all.cost_usdc_micro >= 162_500, "{all:?}");
     drop(proxy);
 }
+
+/// `JUNE_HERMES_COMMAND` reaches the app in a debug build only (ADR-0006,
+/// addendum 2026-12-06): a release ignores it, the command line keeps it.
+#[test]
+fn the_app_honours_the_runtime_override_in_a_debug_build_only() {
+    let named = Some("/opt/runtime/bin/hermes".to_string());
+    assert_eq!(honoured_by_the_app(named.clone(), true), named);
+    assert_eq!(honoured_by_the_app(named, false), None);
+    assert_eq!(honoured_by_the_app(None, true), None);
+}
+
+/// The other half, read from the source since no test builds a release:
+/// the one read of `JUNE_HERMES_COMMAND` in the whole crate is the command
+/// line's, and every path of the app goes through `app_runtime_override`,
+/// which lets the build decide.
+#[test]
+fn the_runtime_override_is_read_once_and_the_app_lets_the_build_decide() {
+    let squeeze = |text: &str| text.split_whitespace().collect::<String>();
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("source folder").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "tests") {
+                    rust_files(&path, out);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && !path.to_string_lossy().ends_with("tests.rs")
+            {
+                out.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&root, &mut files);
+    assert!(files.len() > 100, "{} files", files.len());
+    let mut reads = Vec::new();
+    for file in &files {
+        let source = squeeze(&std::fs::read_to_string(file).expect("source"));
+        let production = source.split("#[cfg(test)]modtests{").next().unwrap_or("");
+        for (at, _) in production.match_indices("JUNE_HERMES_COMMAND") {
+            let before = &production[..at];
+            let statement = &before[before.rfind([';', '{', '}']).map_or(0, |p| p + 1)..];
+            if statement.contains("var(") || statement.contains("var_os(") {
+                reads.push(file.strip_prefix(&root).unwrap_or(file).to_path_buf());
+            }
+        }
+    }
+    assert_eq!(
+        reads,
+        [Path::new("hermes_bridge").join("headless.rs")],
+        "one read of JUNE_HERMES_COMMAND"
+    );
+    let headless = squeeze(include_str!("../headless.rs"));
+    for expected in [
+        // The read: the command line's.
+        "fncli_runtime_override()->Option<String>{std::env::var(super::JUNE_HERMES_COMMAND_ENV).ok()}",
+        // The app's: the build decides.
+        "fnapp_runtime_override()->Option<String>{honoured_by_the_app(cli_runtime_override(),cfg!(debug_assertions))}",
+        // What the app launches and what the learned rules ask.
+        "letcommand=app_runtime_override();letresources=app.path().resource_dir().ok();",
+        // The app's Code mode update check.
+        "write_update_check_of(data_dir,None,app_runtime_override(),hermes_home);",
+        // A runtime the app chose never reads the variable.
+        ".runtime.is_none().then(cli_runtime_override).flatten(),",
+    ] {
+        assert_eq!(headless.matches(expected).count(), 1, "{expected}");
+    }
+    assert_eq!(headless.matches("cfg!(debug_assertions)").count(), 1);
+}
