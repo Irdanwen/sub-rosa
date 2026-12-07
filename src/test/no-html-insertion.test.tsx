@@ -42,6 +42,14 @@ const ICON_ASSIGNMENTS: Record<string, number> = {
   "../agent-hud.ts": 1,
 };
 
+/// Reads, never insertions: the note's block handle gives a drag the HTML
+/// ProseMirror serialized from the note itself (`serializeForClipboard`), as
+/// ProseMirror's own drag does (main 1.97.5, ADR-0037). Exactly this line.
+const HTML_READS: Record<string, string> = {
+  "../components/note-editor/BlockHandle.tsx":
+    'event.dataTransfer.setData("text/html", dom.innerHTML);',
+};
+
 describe("no title or name is inserted as HTML", () => {
   it("has no HTML sink outside the HUD icons", () => {
     const found: Record<string, string[]> = {};
@@ -50,7 +58,15 @@ describe("no title or name is inserted as HTML", () => {
       const hits = SINKS.filter((sink) => text.includes(sink));
       if (hits.length > 0) found[path] = hits;
     }
-    expect(Object.keys(found).sort()).toEqual(Object.keys(ICON_ASSIGNMENTS).sort());
+    expect(Object.keys(found).sort()).toEqual(
+      [...Object.keys(ICON_ASSIGNMENTS), ...Object.keys(HTML_READS)].sort(),
+    );
+    for (const [path, read] of Object.entries(HTML_READS)) {
+      expect(found[path]).toEqual(["innerHTML"]);
+      const text = sources[path] as string;
+      const lines = text.split("\n").filter((line) => line.includes("innerHTML"));
+      expect(lines.map((line) => line.trim())).toEqual([read]);
+    }
     for (const [path, count] of Object.entries(ICON_ASSIGNMENTS)) {
       expect(found[path]).toEqual(["innerHTML"]);
       const text = sources[path] as string;
