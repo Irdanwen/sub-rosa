@@ -339,7 +339,10 @@ mod on_windows {
 
     /// B4: the builder writes a file whose path is 270 characters (Rust
     /// writes it): the commit of the turn is refused by name with its
-    /// remedy, nothing is committed, and the file stays in the tree.
+    /// remedy, nothing is committed, and the file stays in the tree. The
+    /// walk of the tree names it before git is asked (pass 3), with its
+    /// length and the limit; git's own "Filename too long" is said the same
+    /// way (`git_s_filename_too_long_is_said_by_name_with_its_remedy`).
     #[tokio::test]
     async fn a_path_made_too_long_in_the_turn_is_refused_by_name_and_the_tree_kept() {
         if skip() {
@@ -360,7 +363,7 @@ mod on_windows {
         assert!(
             error.message.contains("core.longpaths")
                 && error.message.contains("Nothing was committed")
-                && error.message.contains("Filename too long"),
+                && error.message.contains(&format!("{name}: 270 > 259")),
             "{error:?}"
         );
         assert_eq!(
