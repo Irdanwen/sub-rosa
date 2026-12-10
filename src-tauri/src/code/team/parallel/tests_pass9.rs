@@ -203,43 +203,58 @@ fn unlink(link: &Path) {
     std::fs::remove_dir(link).unwrap();
 }
 
-/// A link to a folder outside the tree holding a path of more than 300
-/// through it, and a link to the tree itself: the walk follows neither, so
-/// it names nothing and ends; the folder outside is left as it was. On the
-/// systems with symbolic links, a link of 250 is measured as a file (within
-/// 259), never as a folder (past 247).
+/// A link to a folder outside the tree, and a link to the tree itself: the
+/// walk follows neither, so it names nothing and ends, and the folder
+/// outside is left as it was. Through the first link, a folder of 245 holds
+/// a file of 266 (named if the link were followed), while every path the
+/// test itself opens stays short: the tree sits 200 units deep, the folder
+/// outside it near the top of the same temporary folder (under Windows, a
+/// path past 260 read through a junction was not found on the PC, so the
+/// test never relies on one). On the systems with symbolic links, a link of
+/// 250 is measured as a file (within 259), never as a folder (past 247).
 #[test]
 fn the_walk_follows_no_link_and_never_leaves_the_tree() {
     let none = HashSet::new();
-    let outside = tempfile::tempdir().unwrap();
-    let deep = ["o"; 3].map(|letter| letter.repeat(100)).join("/");
-    write(outside.path(), &format!("{deep}/x.rs"), "x\n");
+    let root = tempfile::tempdir().unwrap();
+    let top = units(&root.path().to_string_lossy());
+    // The tree at 200 units: `<root>/<t...>/tree`.
+    let tree = root.path().join("t".repeat(200 - top - 6)).join("tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    let tree = tree.as_path();
+    assert_eq!(units(&tree.to_string_lossy()), 200);
+    let outside = root.path().join("target");
+    let folder = "o".repeat(40);
+    let file = format!("{folder}/{}", "x".repeat(20));
+    write(&outside, &file, "x\n");
 
-    let dir = tempfile::tempdir().unwrap();
-    let tree = dir.path();
     write(tree, "src/a.rs", "a\n");
     let out = tree.join("out");
     let round = tree.join("round");
-    link_to(&out, outside.path());
+    link_to(&out, &outside);
     link_to(&round, tree);
-    assert!(out.join(&deep).join("x.rs").is_file());
-    assert!(units(&format!("{}/out/{deep}", tree.to_string_lossy())) > 300);
+    assert!(out.join(&folder).is_dir());
+    assert_eq!(
+        units(&format!("{}/out/{folder}", tree.to_string_lossy())),
+        245
+    );
+    assert_eq!(
+        units(&format!("{}/out/{file}", tree.to_string_lossy())),
+        266
+    );
 
     assert_eq!(trees::too_long_in_tree(tree, &none, &none), None);
 
     #[cfg(unix)]
     {
-        let base = units(&tree.to_string_lossy());
-        let name = "k".repeat(250 - base - 1);
-        let long = tree.join(&name);
-        link_to(&long, outside.path());
+        let long = tree.join("k".repeat(250 - 200 - 1));
+        link_to(&long, &outside);
         assert_eq!(trees::too_long_in_tree(tree, &none, &none), None);
         unlink(&long);
     }
 
     unlink(&round);
     unlink(&out);
-    assert!(outside.path().join(&deep).join("x.rs").is_file());
+    assert!(outside.join(&file).is_file());
 }
 
 // --- Under Windows, against the real git -------------------------------------------------------
