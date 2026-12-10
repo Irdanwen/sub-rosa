@@ -200,13 +200,33 @@ pub async fn propose(app: &AppHandle, task_id: &str, args: &Value) -> Result<Val
     }
     // The figure the card shows is the one the chat quotes (ADR-0173): by the
     // character for a voice, by the factor for an enlargement.
-    let cost_credits = crate::carpe_diem::chat_media::quote::price(
+    if let Some(sources) = params["gallery_files"].as_array() {
+        let most = model
+            .constraints
+            .as_ref()
+            .and_then(|c| c["maxInputImages"].as_u64())
+            .unwrap_or(3) as usize;
+        if sources.len() > most {
+            return Err(invalid());
+        }
+    }
+    let multiplier = catalog.price_multiplier.unwrap_or(1.0);
+    let catalog_price = crate::carpe_diem::chat_media::quote::price(
         model,
         kind,
-        catalog.price_multiplier.unwrap_or(1.0),
+        multiplier,
         &proposal_input(kind, prompt, &params),
     )
     .credits;
+    // A video is priced by the operator for its exact settings, as the
+    // desktop's quote does; the catalog's "from" price is the fallback.
+    let cost_credits = if kind == "video" {
+        crate::carpe_diem::chat_media::quote_video(&model.id, &params, multiplier)
+            .await
+            .or(catalog_price)
+    } else {
+        catalog_price
+    };
     let repos = crate::commands::repositories(app).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -241,6 +261,9 @@ fn proposal_input(
 async fn permitted(app: &AppHandle, task_id: &str, kind: &str) -> Result<bool, AppError> {
     let repos = crate::commands::repositories(app).await?;
     let Some(snapshot) = super::runtime::snapshot_for_task(&repos.pool, task_id).await? else {
+        // No snapshot is the general chat only when the conversation exists:
+        // a deleted one prepares nothing.
+        repos.get_agent_task(task_id).await.map_err(|_| invalid())?;
         return Ok(true);
     };
     let permission = if matches!(kind, "edit" | "upscale") {
@@ -473,10 +496,14 @@ async fn submit(app: &AppHandle, p: &MediaProposal) -> Result<(), AppError> {
         .and_then(|v| v.strip_prefix(crate::carpe_diem::voices::CLONED_PREFIX))
         .map(str::to_string);
     if let Some(id) = cloned.as_deref() {
-        body["voice"] = json!(
-            crate::carpe_diem::voices::cloned_voice_handle(app.clone(), id.to_string(), None)
-                .await?
-        );
+        // Reminting uploads the kept sample, which is free: a failure here
+        // spent nothing, so the proposal failed rather than went uncertain.
+        match crate::carpe_diem::voices::cloned_voice_handle(app.clone(), id.to_string(), None)
+            .await
+        {
+            Ok(handle) => body["voice"] = json!(handle),
+            Err(error) => return settle(app, &p.id, "failed", Some(&error.message)).await,
+        }
     }
     let (path, _, extension) = route(p, queued_speech);
     let mut response = request(path, body.clone()).await?;
@@ -583,9 +610,13 @@ async fn sources(
     let files = fields.remove("gallery_files").ok_or_else(invalid)?;
     let mut out = Vec::new();
     for name in files.as_array().ok_or_else(invalid)? {
-        let (bytes, extension) =
-            crate::carpe_diem::chat_media::read_gallery(app, name.as_str().unwrap_or_default())
-                .await?;
+        let (bytes, extension) = crate::carpe_diem::chat_media::read_gallery(
+            app,
+            name.as_str().unwrap_or_default(),
+            crate::carpe_diem::chat_media::MAX_SOURCE_IMAGE_BYTES,
+        )
+        .await?;
+        crate::carpe_diem::chat_media::check_source_image(&bytes)?;
         let mime = match extension.as_str() {
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",

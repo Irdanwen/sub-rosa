@@ -7,9 +7,10 @@
 //!
 //! The desktop reaches these as `/v1/media/<route>` on the agent's loopback
 //! proxy; the phone's general chat as the `quote_media` and `media_balance`
-//! tools ([`agent_tool`]). Nothing here spends without the caller having
-//! named the price it agreed to, and nothing here ever offers to change the
-//! payment rail: that is the person's money.
+//! tools ([`agent_tool`]). Every paid request the desktop tools add leaves
+//! through here (`paid`, `speech`, `transcribe`), and none leaves unless the
+//! ceiling the caller names covers the app's own price. Nothing here ever
+//! offers to change the payment rail: that is the person's money.
 
 pub mod quote;
 
@@ -28,6 +29,11 @@ pub const MAX_TRANSCRIPTION_SECONDS: f64 = 600.0;
 const RECENT_IMAGES: usize = 12;
 /// How many models a listing names.
 const LISTED_MODELS: usize = 25;
+/// A source picture the operator takes (about 5 MB, 256 px a side at least).
+pub const MAX_SOURCE_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+pub const MIN_SOURCE_SIDE: u32 = 256;
+/// The most a gallery read answers: a clip to transcribe, not a film.
+const MAX_GALLERY_READ_BYTES: u64 = 32 * 1024 * 1024;
 /// The catalog a quote reads may be this old: prices move daily at most.
 const CATALOG_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -56,7 +62,7 @@ pub async fn proxy_route(app: &AppHandle, path: &str, body: &[u8]) -> Option<(u1
     let route = path.strip_prefix(ROUTE_PREFIX)?;
     if !matches!(
         route,
-        "quote" | "balance" | "speech" | "transcribe" | "voices" | "gallery"
+        "quote" | "balance" | "paid" | "speech" | "transcribe" | "voices" | "gallery"
     ) {
         return None;
     }
@@ -69,8 +75,9 @@ pub async fn proxy_route(app: &AppHandle, path: &str, body: &[u8]) -> Option<(u1
         }
     };
     let answer = match route {
-        "quote" => quote_route(app, &args).await,
+        "quote" => quote_route(app, &args, false).await,
         "balance" => balance().await,
+        "paid" => paid(&args).await,
         "speech" => speech(app, &args).await,
         "transcribe" => transcribe(&args).await,
         "voices" => voices(app).await,
@@ -86,7 +93,7 @@ pub async fn proxy_route(app: &AppHandle, path: &str, body: &[u8]) -> Option<(u1
 /// any other tool back to the loop.
 pub async fn agent_tool(app: &AppHandle, name: &str, args: &Value) -> Option<String> {
     let answer = match name {
-        "quote_media" => quote_route(app, args).await,
+        "quote_media" => quote_route(app, args, true).await,
         "media_balance" => balance().await,
         _ => return None,
     };
@@ -102,15 +109,23 @@ fn invalid(message: &str) -> AppError {
 
 /// `quote_media`: without a model, the models of a kind with their prices
 /// (and, for an edit or an enlargement, the gallery's latest pictures to
-/// choose sources from); with one, the price of that exact request.
-async fn quote_route(app: &AppHandle, args: &Value) -> Result<Value, AppError> {
+/// choose sources from); with one, the price of that exact request. The
+/// phone proposes a video from its prompt only, so it lists only those.
+async fn quote_route(app: &AppHandle, args: &Value, phone: bool) -> Result<Value, AppError> {
     let kind = args["kind"].as_str().unwrap_or_default();
     if !quote::KINDS.contains(&kind) {
         return Err(invalid(
             "kind must be image, edit, upscale, video, music, speech or transcription.",
         ));
     }
-    let catalog = media::recent_media_catalog(CATALOG_MAX_AGE).await?;
+    let mut catalog = media::recent_media_catalog(CATALOG_MAX_AGE).await?;
+    if phone && kind == "video" {
+        catalog.models.retain(|m| {
+            !quote::does(m, "video")
+                || (m.media_type == "video"
+                    && crate::assistants::media_settings::prompt_video(&m.id))
+        });
+    }
     let requested = args["model"].as_str().map(str::trim).unwrap_or_default();
     let transcription_model = crate::providers::transcription_model();
     // A transcription is priced by its length: without one, the per-minute
@@ -171,7 +186,8 @@ async fn quote_route(app: &AppHandle, args: &Value) -> Result<Value, AppError> {
 
 /// The operator's free `/video/quote` for these settings, in credits, the
 /// same reading as `videoQuoteCredits` in `src/lib/studio/video-quote.ts`.
-async fn quote_video(model: &str, args: &Value, multiplier: f64) -> Option<f64> {
+/// The phone's proposal card prices a video with it too.
+pub(crate) async fn quote_video(model: &str, args: &Value, multiplier: f64) -> Option<f64> {
     let lowered = model.to_lowercase();
     if lowered.starts_with("ltx")
         || lowered.contains("video-to-video")
@@ -187,6 +203,11 @@ async fn quote_video(model: &str, args: &Value, multiplier: f64) -> Option<f64> 
         if let Some(value) = args[field].as_str().filter(|v| !v.is_empty()) {
             body[field] = json!(value);
         }
+    }
+    // A length given as a number is seconds: priced as asked, never as the
+    // model's shortest clip.
+    if let Some(seconds) = args["duration"].as_f64().filter(|s| *s > 0.0) {
+        body["duration"] = json!(format!("{}s", seconds.round() as u64));
     }
     if args["audio"] == false {
         body["audio"] = json!(false);
@@ -249,19 +270,29 @@ async fn balance() -> Result<Value, AppError> {
     }))
 }
 
-/// A gallery file name: what the gallery wrote, nothing that walks out of it.
+/// A gallery file name: what the gallery wrote, nothing that walks out of it
+/// (no separator, no drive, no parent).
 pub fn safe_gallery_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 160
-        && !name.contains(['/', '\\'])
+        && !name.contains(['/', '\\', ':'])
         && !name.contains("..")
         && !name.starts_with('.')
 }
 
 /// The bytes of a gallery picture or sound, read by name and confined to
-/// the gallery.
-pub async fn read_gallery(app: &AppHandle, name: &str) -> Result<(Vec<u8>, String), AppError> {
-    let missing = || invalid("That file is not in the gallery. Use a file name the gallery lists.");
+/// the gallery, refused before reading when larger than `max_bytes`.
+pub async fn read_gallery(
+    app: &AppHandle,
+    name: &str,
+    max_bytes: u64,
+) -> Result<(Vec<u8>, String), AppError> {
+    let missing = || {
+        AppError::new(
+            "chat_media_invalid",
+            "That file is not in the gallery. Use a file name the gallery lists.",
+        )
+    };
     if !safe_gallery_name(name) {
         return Err(missing());
     }
@@ -269,6 +300,16 @@ pub async fn read_gallery(app: &AppHandle, name: &str) -> Result<(Vec<u8>, Strin
     let path = dir.join(name);
     if !media::is_within_gallery(&dir, &path) || !path.is_file() {
         return Err(missing());
+    }
+    let size = tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| missing())?
+        .len();
+    if size > max_bytes {
+        return Err(AppError::new(
+            "chat_media_invalid",
+            "That gallery file is too large to use here.",
+        ));
     }
     let extension = path
         .extension()
@@ -279,14 +320,120 @@ pub async fn read_gallery(app: &AppHandle, name: &str) -> Result<(Vec<u8>, Strin
     Ok((bytes, extension))
 }
 
+/// A source picture the operator will take: small enough to send, large
+/// enough to edit. Read from its header, before anything is spent.
+pub fn check_source_image(bytes: &[u8]) -> Result<(), AppError> {
+    if bytes.len() as u64 > MAX_SOURCE_IMAGE_BYTES {
+        return Err(AppError::new(
+            "chat_media_invalid",
+            "That picture is larger than 5 MB. Choose a smaller one.",
+        ));
+    }
+    let size = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok());
+    match size {
+        Some((width, height)) if width.min(height) >= MIN_SOURCE_SIDE => Ok(()),
+        Some(_) => Err(AppError::new(
+            "chat_media_invalid",
+            "That picture is smaller than 256 px on one side. Choose a larger one.",
+        )),
+        None => Err(AppError::new(
+            "chat_media_invalid",
+            "That picture could not be read as PNG, JPEG or WebP.",
+        )),
+    }
+}
+
 async fn gallery_image(app: &AppHandle, args: &Value) -> Result<Value, AppError> {
     let name = args["file_name"].as_str().unwrap_or_default();
-    let (bytes, extension) = read_gallery(app, name).await?;
+    let cap = args["max_bytes"]
+        .as_u64()
+        .unwrap_or(MAX_SOURCE_IMAGE_BYTES)
+        .min(MAX_GALLERY_READ_BYTES);
+    let (bytes, extension) = read_gallery(app, name, cap).await?;
     Ok(json!({
         "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
         "extension": extension,
         "bytes": bytes.len(),
     }))
+}
+
+/// What a paid submission of the desktop tools is: the kind it is priced as,
+/// read from the operator path it goes to. Anything else is not a paid
+/// route of this set, and is refused.
+fn paid_kind(path: &str) -> Option<&'static str> {
+    match path {
+        "/image/edit" | "/image/edit/queue" | "/image/multi-edit" | "/image/multi-edit/queue" => {
+            Some("edit")
+        }
+        "/image/upscale" => Some("upscale"),
+        // A voice of the music queue reads its prompt aloud (ADR-0076).
+        "/audio/music/queue" | "/audio/queue" => Some("speech"),
+        _ => None,
+    }
+}
+
+/// A retouch, a composition, an enlargement or a queued voice, sent only
+/// when `max_credits` covers the app's own price for it. Answers the media
+/// proxy's response as is, or `needs_agreement` with the price.
+async fn paid(args: &Value) -> Result<Value, AppError> {
+    let path = args["path"].as_str().unwrap_or_default();
+    let kind =
+        paid_kind(path).ok_or_else(|| invalid("That is not a paid media route of this set."))?;
+    let body = &args["body"];
+    if !body.is_object() {
+        return Err(invalid("The request has no body."));
+    }
+    let catalog = media::recent_media_catalog(CATALOG_MAX_AGE).await?;
+    let named = body["model"].as_str().unwrap_or_default();
+    let model = if named.is_empty() {
+        quote::default_model(&catalog, kind, "")
+    } else {
+        catalog
+            .models
+            .iter()
+            .find(|m| m.id == named && quote::does(m, kind))
+    }
+    .ok_or_else(|| invalid("That model is not available for this kind of work."))?;
+    let images = body["images"].as_array().map_or(1, Vec::len);
+    if kind == "edit" {
+        let most = model
+            .constraints
+            .as_ref()
+            .and_then(|c| c["maxInputImages"].as_u64())
+            .unwrap_or(3)
+            .min(3) as usize;
+        if images == 0 || images > most {
+            return Err(invalid(&format!(
+                "{} takes at most {most} source image(s). Choose another model or fewer sources.",
+                model.id
+            )));
+        }
+    }
+    let input = quote::QuoteInput {
+        characters: (kind == "speech")
+            .then(|| body["prompt"].as_str().map(|p| p.chars().count()))
+            .flatten(),
+        scale: body["scale"].as_u64(),
+        images: Some(images),
+        ..quote::QuoteInput::default()
+    };
+    let priced = quote::price(model, kind, catalog.price_multiplier.unwrap_or(1.0), &input).credits;
+    if !agreed(args, priced) {
+        return Ok(json!({
+            "status": "needs_agreement",
+            "model": model.id,
+            "credits": priced,
+            "spent": 0,
+            "note": "Nothing was spent. Tell the user this price, and call again with max_credits once they agree.",
+        }));
+    }
+    let response = media::send("POST", path, Some(body)).await?;
+    let mut answer = serde_json::to_value(&response).unwrap_or_else(|_| json!({}));
+    answer["credits"] = json!(priced);
+    Ok(answer)
 }
 
 /// The person's own voices, made with their consent (ADR-0077), by the
@@ -542,7 +689,15 @@ mod tests {
     #[test]
     fn a_gallery_name_cannot_walk_out_of_the_gallery() {
         assert!(safe_gallery_name("8f2c.png"));
-        for bad in ["", "../june.db", "a/b.png", "a\\b.png", ".hidden", "x..png"] {
+        for bad in [
+            "",
+            "../june.db",
+            "a/b.png",
+            "a\\b.png",
+            ".hidden",
+            "x..png",
+            "C:x.png",
+        ] {
             assert!(!safe_gallery_name(bad), "{bad}");
         }
     }
@@ -589,6 +744,38 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn only_this_sets_paid_routes_are_admitted() {
+        assert_eq!(paid_kind("/image/multi-edit/queue"), Some("edit"));
+        assert_eq!(paid_kind("/image/upscale"), Some("upscale"));
+        assert_eq!(paid_kind("/audio/music/queue"), Some("speech"));
+        for other in [
+            "/video/queue",
+            "/image/generate",
+            "/chat/completions",
+            "/audio/speech",
+        ] {
+            assert_eq!(paid_kind(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_source_picture_is_checked_before_anything_is_spent() {
+        let encode = |width: u32, height: u32| {
+            let mut bytes = Vec::new();
+            image::DynamicImage::new_rgb8(width, height)
+                .write_to(
+                    &mut std::io::Cursor::new(&mut bytes),
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+            bytes
+        };
+        assert!(check_source_image(&encode(300, 256)).is_ok());
+        assert!(check_source_image(&encode(300, 100)).is_err());
+        assert!(check_source_image(b"not a picture").is_err());
     }
 
     #[test]

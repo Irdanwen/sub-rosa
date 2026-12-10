@@ -904,12 +904,21 @@ def estimate_image_refine(
 
 
 def generate_image_via_queue(
-    base_url: str, token: str, body: dict[str, Any], operation: str = "generate"
+    base_url: str,
+    token: str,
+    body: dict[str, Any],
+    operation: str = "generate",
+    ceiling: Any = None,
 ) -> tuple[str, str] | dict[str, Any]:
     """Queue an image (`generate`, `edit` or `multi-edit`) and wait for it a
     few minutes. Answers the picture, or a queued result `check_media`
     finishes when it takes longer."""
-    dto = proxy_request(base_url, token, "POST", f"/image/{operation}/queue", body)
+    if operation == "generate":
+        dto = proxy_request(base_url, token, "POST", f"/image/{operation}/queue", body)
+    else:
+        dto = paid_request(base_url, token, f"/image/{operation}/queue", body, ceiling)
+        if dto.get("status") == "needs_agreement":
+            return dto
     if not dto.get("ok"):
         raise RuntimeError(
             upstream_error(dto, "The image failed to queue.") + NOT_RETRIED
@@ -955,7 +964,10 @@ def retrieve_image(
     status = str(payload.get("status") or "").lower()
     if status in ("failed", "error", "cancelled", "canceled"):
         raise RuntimeError(str(payload.get("error") or "The image generation failed."))
-    if not dto.get("ok") and dto.get("status") not in (None, 202):
+    # A busy or failing check (429, 5xx) is not a failed picture: it is paid
+    # for already, so keep waiting and, at worst, hand back its queue_id.
+    code = dto.get("status")
+    if not dto.get("ok") and isinstance(code, int) and 400 <= code < 500 and code not in (408, 409, 425, 429):
         raise RuntimeError(upstream_error(dto, "Checking the image failed."))
     return None
 
@@ -1170,6 +1182,26 @@ def priced(base_url: str, token: str, query: dict[str, Any]) -> dict[str, Any]:
     return call_proxy(base_url, token, "/media/quote", query, REQUEST_TIMEOUT_SECONDS)
 
 
+def paid_request(
+    base_url: str,
+    token: str,
+    path: str,
+    body: dict[str, Any],
+    ceiling: Any,
+    timeout: int = REQUEST_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """A paid submission of this set, through the app's gate: the app prices
+    it itself and sends it only when `ceiling` covers that price. Answers the
+    media proxy's response, or `needs_agreement` with the price."""
+    return call_proxy(
+        base_url,
+        token,
+        "/media/paid",
+        {"path": path, "body": body, "max_credits": ceiling},
+        timeout,
+    )
+
+
 def agreed(arguments: dict[str, Any], credits: Any) -> bool:
     """Whether max_credits covers the price. An unpublished price needs a
     ceiling all the same: the user agreed to spend something."""
@@ -1229,7 +1261,7 @@ def edit_image(base_url: str, token: str, arguments: dict[str, Any]) -> dict[str
     else:
         body["image"] = uris[0]
         operation = "edit"
-    rendered = run_image_operation(base_url, token, operation, body)
+    rendered = run_image_operation(base_url, token, operation, body, arguments.get("max_credits"))
     if isinstance(rendered, dict):
         return rendered
     b64, extension = rendered
@@ -1249,7 +1281,7 @@ def edit_image(base_url: str, token: str, arguments: dict[str, Any]) -> dict[str
 
 
 def run_image_operation(
-    base_url: str, token: str, operation: str, body: dict[str, Any]
+    base_url: str, token: str, operation: str, body: dict[str, Any], ceiling: Any
 ) -> tuple[str, str] | dict[str, Any]:
     """An edit or a multi-image edit, the way the Studio runs them: a light
     edit answers on the spot, a heavy one or a refused sync call queues. The
@@ -1259,15 +1291,19 @@ def run_image_operation(
     model = str(body.get("model") or "")
     queue_first = operation == "multi-edit" or any(m in model.lower() for m in HEAVY_EDIT_MODELS)
     if queue_first and backend == "carpe-diem":
-        return generate_image_via_queue(base_url, token, body, operation)
-    dto = proxy_request(base_url, token, "POST", f"/image/{operation}", body, IMAGE_SYNC_TIMEOUT_SECONDS)
+        return generate_image_via_queue(base_url, token, body, operation, ceiling)
+    dto = paid_request(base_url, token, f"/image/{operation}", body, ceiling, IMAGE_SYNC_TIMEOUT_SECONDS)
+    if dto.get("status") == "needs_agreement":
+        return dto
     raw = dto.get("bodyBase64")
     if dto.get("ok") and isinstance(raw, str) and raw:
         return raw, extension_of(dto.get("contentType"), "png")
     if dto.get("ok"):
         return first_image(dto), "png"
     if wants_async_queue(dto) and backend == "carpe-diem":
-        return generate_image_via_queue(base_url, token, body, operation)
+        # The sync call was refused before rendering: the queue renders the
+        # same request, once (the edge cap's answer is not a charge).
+        return generate_image_via_queue(base_url, token, body, operation, ceiling)
     raise RuntimeError(upstream_error(dto, "The edit failed.") + NOT_RETRIED)
 
 
@@ -1279,9 +1315,16 @@ def upscale_image(base_url: str, token: str, arguments: dict[str, Any]) -> dict[
     quote = priced(base_url, token, {"kind": "upscale", "scale": scale})
     if not agreed(arguments, quote.get("credits")):
         return needs_agreement(quote)
-    dto = proxy_request(
-        base_url, token, "POST", "/image/upscale", {"image": data, "scale": scale}, IMAGE_SYNC_TIMEOUT_SECONDS
+    dto = paid_request(
+        base_url,
+        token,
+        "/image/upscale",
+        {"image": data, "scale": scale},
+        arguments.get("max_credits"),
+        IMAGE_SYNC_TIMEOUT_SECONDS,
     )
+    if dto.get("status") == "needs_agreement":
+        return dto
     raw = dto.get("bodyBase64")
     if not dto.get("ok") or not isinstance(raw, str) or not raw:
         raise RuntimeError(upstream_error(dto, "The enlargement failed.") + NOT_RETRIED)
@@ -1325,7 +1368,11 @@ def make_speech(base_url: str, token: str, arguments: dict[str, Any]) -> dict[st
             body["voice"] = voice
         if isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed > 0:
             body["speed"] = speed
-        dto = proxy_request(base_url, token, "POST", music_paths(base_url, token)["queue"], body)
+        dto = paid_request(
+            base_url, token, music_paths(base_url, token)["queue"], body, arguments.get("max_credits")
+        )
+        if dto.get("status") == "needs_agreement":
+            return dto
         if not dto.get("ok"):
             raise RuntimeError(upstream_error(dto, "The voice failed to queue.") + NOT_RETRIED)
         result = queued_result("speech", queue_id_of(dto.get("json") or {}), model)
@@ -1390,6 +1437,10 @@ def completed(kind: str, model: str, artifact: dict[str, Any]) -> dict[str, Any]
 
 def refuse_link(reference: str) -> None:
     lowered = reference.strip().lower()
+    # A network share (\\server\share, //server/share) would make this
+    # machine sign in to it: not the user's file, never read.
+    if lowered.startswith(("\\\\", "//")):
+        raise ValueError("Sources are files on this computer or gallery pictures, never network shares.")
     if lowered.startswith(("http://", "https://", "data:", "file:", "ftp:")):
         raise ValueError(
             "Sources are the user's own files or gallery pictures, never links: "
@@ -1406,7 +1457,9 @@ def read_source(base_url: str, token: str, reference: str, cap: int) -> tuple[by
         raise ValueError("A source is required.")
     refuse_link(reference)
     if "/" not in reference and "\\" not in reference:
-        answer = call_proxy(base_url, token, "/media/gallery", {"file_name": reference}, SAVE_TIMEOUT_SECONDS)
+        answer = call_proxy(
+            base_url, token, "/media/gallery", {"file_name": reference, "max_bytes": cap}, SAVE_TIMEOUT_SECONDS
+        )
         data = base64.b64decode(str(answer.get("base64") or ""))
         extension = "." + str(answer.get("extension") or "")
     else:

@@ -55,13 +55,16 @@ already reach Carpe Diem through the loopback proxy with the keychain's key.
    start unless `max_credits` covers the quote, and answers
    `needs_agreement` with the price instead: the price is shown before
    anything leaves, and the person's agreement is a number the agent must
-   carry. Speech and transcription check it again in Rust. A request the
+   carry. The app checks it itself: every paid request these tools add
+   leaves through a gate in Rust (`/v1/media/paid` for a retouch, a
+   composition, an enlargement or a queued voice; `speech`; `transcribe`)
+   that prices it again and sends nothing above the ceiling. A request the
    provider refused is reported, never sent again by the tool.
 4. **Inputs are the person's.** A source is an absolute local path (read by
    the script, within what the session may read) or a gallery file name (read
    by the app, confined to the gallery). Links, `data:` and `file:` URIs are
-   refused before any spend, as are pictures under 256 px a side or over
-   5 MB. No key, handle or operator URL reaches the agent: a cloned voice is
+   refused before any spend, as are network shares and pictures under
+   256 px a side or over 5 MB (a gallery file is sized before it is read). No key, handle or operator URL reaches the agent: a cloned voice is
    resolved to its handle in Rust, reminted once when the operator forgot it,
    and only for a voice whose row carries the person's consent and was made
    for the model asked.
@@ -89,7 +92,13 @@ already reach Carpe Diem through the loopback proxy with the keychain's key.
   they chose, with one key; revoking it in Settings stops the chat too.
 - A tool call costs one extra free round trip (the quote) before it spends.
 - An agent that misreads the price cannot overspend it: the ceiling it names
-  is checked against the app's own figure.
+  is checked against the app's own figure. The ceiling is still the agent's
+  word, not the person's: an agent steered by a hostile page or file could
+  name a price nobody agreed to. What bounds that case is what bounded it
+  before (the price stated in the conversation, the balance, the key's own
+  daily cap at Carpe Diem), not this decision. A confirmation the person
+  gives in the app's own interface, as the phone's Generate button is, would
+  close it on the desktop too, and is the obvious next step.
 - A temporary chat refuses the new tools that save into the gallery
   (`edit_image`, `upscale_image`, `make_speech`) like the others;
   `transcribe_audio`, `quote_media` and `media_balance` save nothing.

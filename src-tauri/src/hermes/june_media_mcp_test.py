@@ -78,6 +78,16 @@ class Proxy:
         if path in self.answers:
             answer = self.answers[path]
             return answer(payload) if callable(answer) else json.loads(json.dumps(answer))
+        if path == "/media/paid":
+            # The app's gate: its own price against the ceiling named.
+            ceiling = payload.get("max_credits")
+            price = self.quote.get("credits")
+            if not isinstance(ceiling, (int, float)) or (price is not None and ceiling < price):
+                return {"status": "needs_agreement", "credits": price, "spent": 0}
+            path = "/media/request"
+            if path in self.answers:
+                answer = self.answers[path]
+                return answer(payload) if callable(answer) else json.loads(json.dumps(answer))
         if path == "/media/request":
             return {"status": 200, "ok": True, "bodyBase64": base64.b64encode(b"out").decode(), "contentType": "image/png"}
         if path == "/media/save":
@@ -88,7 +98,12 @@ class Proxy:
         return [path for path, _ in self.calls]
 
     def requests(self) -> list[dict]:
-        return [payload for path, payload in self.calls if path == "/media/request"]
+        """Every operator request: free ones through the proxy, paid ones
+        through the app's gate."""
+        return [payload for path, payload in self.calls if path in ("/media/request", "/media/paid")]
+
+    def paid(self) -> list[dict]:
+        return [payload for path, payload in self.calls if path == "/media/paid"]
 
 
 class MediaToolsTest(unittest.TestCase):
@@ -142,10 +157,10 @@ class MediaToolsTest(unittest.TestCase):
         result = self.call("edit_image", {"prompt": "make it night", "images": [source]})
         self.assertEqual(result["status"], "needs_agreement")
         self.assertEqual(result["credits"], 1.1)
-        self.assertNotIn("/media/request", self.proxy.paths())
+        self.assertEqual(self.proxy.requests(), [])
         result = self.call("edit_image", {"prompt": "make it night", "images": [source], "max_credits": 1.0})
         self.assertEqual(result["status"], "needs_agreement")
-        self.assertNotIn("/media/request", self.proxy.paths())
+        self.assertEqual(self.proxy.requests(), [])
 
     def test_one_source_is_a_plain_edit_and_lands_in_the_gallery(self) -> None:
         self.resolve()
@@ -155,6 +170,7 @@ class MediaToolsTest(unittest.TestCase):
         self.assertEqual(result["file_path"], "/gallery/out.png")
         request = self.proxy.requests()[0]
         self.assertEqual(request["path"], "/image/edit")
+        self.assertEqual(self.proxy.paid()[0]["max_credits"], 1.1)
         self.assertTrue(request["body"]["image"].startswith("data:image/png;base64,"))
         self.assertEqual(request["body"]["model"], "qwen-image-2-1-turbo-edit")
         quote = next(p for path, p in self.proxy.calls if path == "/media/quote")
@@ -204,7 +220,7 @@ class MediaToolsTest(unittest.TestCase):
         self.assertIn("PNG, JPEG or WebP", self.call("edit_image", {"prompt": "x", "images": [text], "max_credits": 5})["error"])
         four = [self.file(f"{n}.png", png(300, 300)) for n in "abcd"]
         self.assertIn("one to three", self.call("edit_image", {"prompt": "x", "images": four, "max_credits": 5})["error"])
-        self.assertNotIn("/media/request", self.proxy.paths())
+        self.assertEqual(self.proxy.requests(), [])
 
     def test_a_gallery_name_is_read_by_the_app(self) -> None:
         self.resolve()
@@ -212,7 +228,54 @@ class MediaToolsTest(unittest.TestCase):
         result = self.call("edit_image", {"prompt": "x", "images": ["8f2c.png"], "max_credits": 2})
         self.assertEqual(result["status"], "completed", result)
         gallery = next(p for path, p in self.proxy.calls if path == "/media/gallery")
-        self.assertEqual(gallery, {"file_name": "8f2c.png"})
+        self.assertEqual(gallery, {"file_name": "8f2c.png", "max_bytes": mcp.MAX_SOURCE_IMAGE_BYTES})
+
+    def test_the_apps_gate_refuses_a_ceiling_the_script_let_through(self) -> None:
+        # The script's own check passes on a stale quote; the app's price is
+        # higher and wins: nothing reaches the operator.
+        self.resolve()
+        source = self.file("photo.png", png(512, 512))
+        original = self.proxy.__call__
+        quotes = iter([{"kind": "edit", "model": "m", "credits": 1.0}])
+        def stale(base_url, token, path, payload, timeout):
+            if path == "/media/quote":
+                self.proxy.calls.append((path, payload))
+                self.proxy.quote = {"kind": "edit", "model": "m", "credits": 9.0}
+                return next(quotes)
+            return original(base_url, token, path, payload, timeout)
+        mcp.call_proxy = stale
+        result = self.call("edit_image", {"prompt": "x", "images": [source], "max_credits": 1.0})
+        self.assertEqual(result["status"], "needs_agreement")
+        self.assertEqual(self.proxy.paths().count("/media/request"), 0)
+
+    def test_a_busy_check_does_not_lose_a_paid_picture(self) -> None:
+        self.resolve()
+        mcp.IMAGE_QUEUE_POLL_SECONDS = 0
+        attempts = mcp.IMAGE_QUEUE_MAX_ATTEMPTS
+        mcp.IMAGE_QUEUE_MAX_ATTEMPTS = 3
+        try:
+            sources = [self.file("a.png", png(300, 300)), self.file("b.png", png(300, 300))]
+            answers = iter([
+                {"status": 200, "ok": True, "json": {"queue_id": "q9"}},
+                {"status": 502, "ok": False, "json": {"error": "Bad gateway"}},
+                {"status": 429, "ok": False, "json": {"error": "Slow down"}},
+                {"status": 200, "ok": True, "json": {"status": "PROCESSING"}},
+            ])
+            self.proxy.answers["/media/request"] = lambda payload: next(answers)
+            result = self.call("edit_image", {"prompt": "x", "images": sources, "max_credits": 2})
+            self.assertEqual(result["status"], "queued", result)
+            self.assertEqual(result["queue_id"], "q9")
+            self.assertEqual(result["operation"], "multi-edit")
+            self.assertIn("do not start it again", result["note"])
+        finally:
+            mcp.IMAGE_QUEUE_MAX_ATTEMPTS = attempts
+
+    def test_a_network_share_is_never_read(self) -> None:
+        self.resolve()
+        for share in ("\\\\server\\share\\a.png", "//server/share/a.png"):
+            result = self.call("edit_image", {"prompt": "x", "images": [share], "max_credits": 5})
+            self.assertIn("network shares", result["error"], share)
+        self.assertEqual(self.proxy.calls, [])
 
     # -- upscale_image ---------------------------------------------------------
 
@@ -243,7 +306,7 @@ class MediaToolsTest(unittest.TestCase):
         self.assertEqual(speech["max_credits"], 0.02)
         save = next(p for path, p in self.proxy.calls if path == "/media/save")
         self.assertEqual(save["generation"]["kind"], "speech")
-        self.assertNotIn("/media/request", self.proxy.paths())
+        self.assertEqual(self.proxy.requests(), [])
 
     def test_a_voice_of_the_music_queue_is_queued_and_checked_as_speech(self) -> None:
         self.resolve()
@@ -252,7 +315,7 @@ class MediaToolsTest(unittest.TestCase):
         result = self.call("make_speech", {"text": "Bonjour", "model": "elevenlabs-tts-v4", "voice": "Rachel", "max_credits": 0.1})
         self.assertEqual(result["status"], "queued")
         self.assertEqual(result["kind"], "speech")
-        self.assertEqual(self.proxy.requests()[0]["path"], "/audio/music/queue")
+        self.assertEqual(self.proxy.paid()[0]["path"], "/audio/music/queue")
         self.assertIn("cloned", self.call("make_speech", {"text": "x", "model": "elevenlabs-tts-v4", "voice": "cloned:a", "max_credits": 1})["error"])
 
     def test_speech_without_agreement_spends_nothing(self) -> None:

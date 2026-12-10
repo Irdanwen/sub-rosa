@@ -313,7 +313,7 @@ pub async fn require_consented(app: &AppHandle, id: &str, model: &str) -> Result
     if made_for != model {
         return Err(AppError::new(
             "cloned_voice_invalid",
-            format!("This voice speaks only with {made_for}. Use that model."),
+            "This voice was made for another voice model. Choose the model it was made for.",
         ));
     }
     Ok(())

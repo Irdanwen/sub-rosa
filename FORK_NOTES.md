@@ -3161,10 +3161,12 @@ Réglages, jamais avec le MCP hébergé (seconde clé, seconde connexion).
 
 - `src-tauri/src/carpe_diem/chat_media/` : `quote.rs` (un seul calcul de prix
   pour le bureau et le téléphone, mêmes règles que `estimateCostCredits`,
-  arrondi vers le haut), `mod.rs` (routes `/v1/media/quote`, `balance`,
+  arrondi vers le haut), `mod.rs` (routes `/v1/media/quote`, `balance`, `paid`,
   `speech`, `transcribe`, `voices`, `gallery` ; outils agent-lite
-  `quote_media` et `media_balance` ; plafond `max_credits` revérifié pour la
-  voix et la transcription ; poignée de voix clonée gardée en Rust).
+  `quote_media` et `media_balance` ; plafond `max_credits` revérifié en Rust
+  pour toute requête payante ajoutée : `paid` pour retouche, composition,
+  agrandissement et voix en file, `speech`, `transcribe` ; poignée de voix
+  clonée gardée en Rust).
 - `src-tauri/src/hermes/june_media_mcp_test.py` : la suite du MCP (proxy
   enregistreur, aucun réseau), lancée par `cargo test`
   (`the_media_mcp_suite_passes`) ou à la main avec `python3 -I`.
