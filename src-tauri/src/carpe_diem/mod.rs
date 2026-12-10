@@ -15,6 +15,7 @@ mod artifact_format;
 pub mod billing;
 pub mod branding;
 pub mod cache_stats;
+pub mod chat_media;
 pub mod issue_reports;
 pub mod issued;
 pub mod jobs;

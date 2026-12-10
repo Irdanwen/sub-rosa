@@ -376,9 +376,21 @@ from the gallery or from Photos, so the face adds no synchronised field.
 _Avoid_: profile picture, colour setting (there is none to set).
 
 **Generation proposal**:
-The parameters an assistant prepares for an image, edit, upscale, video, music
-or spoken-audio generation. A local durable record, consumed once only by the
-person's explicit Generate action. Synchronised history never authorises spending.
+The parameters an assistant, or the phone's general chat, prepares for an
+image, edit (one to three sources), upscale, video, music or spoken-audio
+generation. A local durable record, consumed once only by the person's
+explicit Generate action. Synchronised history never authorises spending.
+The general chat names its sources by gallery file name, an assistant by its
+references (ADR-0173).
+
+**Media quote**:
+The price, in credits, of one media request before it is made: computed by
+the app from its catalog (or the operator's video quote, or a clip's decoded
+length) and shown before anything is spent. A chat tool that spends runs
+only when the agent passes a **spending ceiling** (`max_credits`) that covers
+it; otherwise it answers with the quote and spends nothing (ADR-0173).
+_Avoid_: estimate (the quote is what the person agrees to), credit price
+(that is a model's rate per unit; a quote prices one request).
 
 **Automation address**:
 A `subrosa://…` destination shown to the user so a Shortcut can open it.

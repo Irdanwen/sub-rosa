@@ -298,13 +298,19 @@ mod tests {
                 ("mcp_june_media_generate_image", "ordinary"),
                 ("mcp_june_media_list_media_models", "temp-1"),
                 ("mcp_june_media_generate_video", ""),
+                // ADR-0173: what the chat's media set saves, and what it only reads.
+                ("mcp__june_media__edit_image", "temp-1"),
+                ("mcp_june_media_upscale_image", "temp-1"),
+                ("mcp__june_media__make_speech", "temp-1-child"),
+                ("mcp__june_media__quote_media", "temp-1"),
+                ("mcp__june_media__media_balance", "temp-1"),
             ],
         );
         assert_eq!(
             verdicts,
             [
                 "block", "block", "block", "allow", "allow", "allow", "block", "block", "block",
-                "block", "allow", "allow", "block"
+                "block", "allow", "allow", "block", "block", "block", "block", "allow", "allow"
             ]
         );
 

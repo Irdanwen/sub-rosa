@@ -7,7 +7,7 @@ use tauri::AppHandle;
 pub mod draft;
 pub(crate) mod general;
 pub mod media;
-mod media_settings;
+pub(crate) mod media_settings;
 mod references;
 pub mod runtime;
 pub use references::*;

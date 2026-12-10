@@ -57,8 +57,11 @@ fn family(kind: &str) -> Option<&'static str> {
 }
 
 /// Only data settings can enter the persisted request. No endpoint, credential,
-/// arbitrary image URL, output path or tool argument is accepted here.
-fn parameters(kind: &str, input: &Value) -> Result<Value, AppError> {
+/// arbitrary image URL, output path or tool argument is accepted here. An
+/// assistant names its sources among its references; the general chat
+/// (ADR-0173) among the gallery's own file names, one to three for an edit
+/// (two or more is a multi-image edit) and one for an enlargement.
+fn parameters(kind: &str, input: &Value, general: bool) -> Result<Value, AppError> {
     let mut out = serde_json::Map::new();
     if !input.is_null() && !input.is_object() {
         return Err(invalid());
@@ -92,9 +95,24 @@ fn parameters(kind: &str, input: &Value) -> Result<Value, AppError> {
                     .as_str()
                     .is_some_and(|v| !v.is_empty() && v.len() <= 100),
                 ("speech", "speed") => value.as_f64().is_some_and(|v| (0.25..=4.0).contains(&v)),
-                ("edit" | "upscale", "reference_id") => value
-                    .as_str()
-                    .is_some_and(|v| uuid::Uuid::parse_str(v).is_ok()),
+                ("edit" | "upscale", "reference_id") => {
+                    !general
+                        && value
+                            .as_str()
+                            .is_some_and(|v| uuid::Uuid::parse_str(v).is_ok())
+                }
+                ("edit" | "upscale", "gallery_files") => {
+                    let most = if kind == "edit" { 3 } else { 1 };
+                    general
+                        && value.as_array().is_some_and(|files| {
+                            (1..=most).contains(&files.len())
+                                && files.iter().all(|f| {
+                                    f.as_str().is_some_and(
+                                        crate::carpe_diem::chat_media::safe_gallery_name,
+                                    )
+                                })
+                        })
+                }
                 ("upscale", "scale") => value.as_u64().is_some_and(|v| (2..=4).contains(&v)),
                 _ => false,
             };
@@ -104,7 +122,9 @@ fn parameters(kind: &str, input: &Value) -> Result<Value, AppError> {
             out.insert(key.clone(), value.clone());
         }
     }
-    if matches!(kind, "edit" | "upscale") && !out.contains_key("reference_id") {
+    if matches!(kind, "edit" | "upscale")
+        && out.contains_key("reference_id") == out.contains_key("gallery_files")
+    {
         return Err(invalid());
     }
     Ok(Value::Object(out))
@@ -148,20 +168,12 @@ fn select_model<'a>(
 pub async fn propose(app: &AppHandle, task_id: &str, args: &Value) -> Result<Value, AppError> {
     let kind = args["kind"].as_str().ok_or_else(invalid)?;
     family(kind).ok_or_else(invalid)?;
-    let definition = super::runtime::session_definition(app, task_id).await?;
-    let permission = if matches!(kind, "edit" | "upscale") {
-        "image"
-    } else {
-        kind
-    };
-    if !definition.tools.iter().any(|tool| tool == permission) {
-        return Err(invalid());
-    }
+    let general = permitted(app, task_id, kind).await?;
     let prompt = args["prompt"].as_str().unwrap_or("").trim();
     if (prompt.is_empty() && kind != "upscale") || prompt.len() > 5000 {
         return Err(invalid());
     }
-    let mut params = parameters(kind, &args["parameters"])?;
+    let mut params = parameters(kind, &args["parameters"], general)?;
     let catalog = media::carpe_diem_media_catalog().await?;
     let model = select_model(&catalog.models, kind, args["model"].as_str().unwrap_or(""))?;
     super::media_settings::prepare(kind, &model.id, model.constraints.as_ref(), &mut params)?;
@@ -172,23 +184,87 @@ pub async fn propose(app: &AppHandle, task_id: &str, args: &Value) -> Result<Val
             .as_ref()
             .is_some_and(|c| c["supports_custom_voice_id"] == true);
         if let Some(voice) = params["voice"].as_str() {
-            if !custom && !model.voices.is_empty() && !model.voices.iter().any(|v| v == voice) {
+            // The person's own voice, made with their consent for this model
+            // (ADR-0077); resolved to a handle only when they press Generate.
+            if let Some(id) = voice.strip_prefix(crate::carpe_diem::voices::CLONED_PREFIX) {
+                crate::carpe_diem::voices::require_consented(app, id, &model.id).await?;
+            } else if !custom
+                && !model.voices.is_empty()
+                && !model.voices.iter().any(|v| v == voice)
+            {
                 return Err(invalid());
             }
         } else if let Some(voice) = model.voices.first() {
             params["voice"] = json!(voice);
         }
     }
+    // The figure the card shows is the one the chat quotes (ADR-0173): by the
+    // character for a voice, by the factor for an enlargement.
+    let cost_credits = crate::carpe_diem::chat_media::quote::price(
+        model,
+        kind,
+        catalog.price_multiplier.unwrap_or(1.0),
+        &proposal_input(kind, prompt, &params),
+    )
+    .credits;
     let repos = crate::commands::repositories(app).await?;
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     query("INSERT INTO assistant_media (id,task_id,kind,model,prompt,parameters,backend,cost_credits,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(task_id).bind(kind).bind(&model.id).bind(prompt).bind(params.to_string())
-        .bind(&catalog.backend).bind(model.cost_credits).bind(&now).bind(&now).execute(&repos.pool).await?;
+        .bind(&catalog.backend).bind(cost_credits).bind(&now).bind(&now).execute(&repos.pool).await?;
     let _ = app.emit(EVENT, &id);
     Ok(
         json!({"proposal_id":id,"status":"proposed","message":"Show this proposal. Only the user's Generate button can start it.","block":format!("```subrosa:media\n{}\n```", json!({"v":1,"proposalId":id}))}),
     )
+}
+
+/// What a proposal is priced on: the characters a voice reads, a track's
+/// length, an enlargement's factor, the number of sources of an edit.
+fn proposal_input(
+    kind: &str,
+    prompt: &str,
+    params: &Value,
+) -> crate::carpe_diem::chat_media::quote::QuoteInput {
+    crate::carpe_diem::chat_media::quote::QuoteInput {
+        characters: (kind == "speech").then(|| prompt.chars().count()),
+        duration_seconds: params["duration_seconds"].as_f64(),
+        scale: params["scale"].as_u64(),
+        images: params["gallery_files"].as_array().map(Vec::len),
+    }
+}
+
+/// Whether this conversation may prepare `kind`. A custom assistant needs the
+/// permission in its definition; the general chat holds them all (ADR-0173),
+/// since nothing is spent before the person presses Generate. `Ok(true)`
+/// means the general chat.
+async fn permitted(app: &AppHandle, task_id: &str, kind: &str) -> Result<bool, AppError> {
+    let repos = crate::commands::repositories(app).await?;
+    let Some(snapshot) = super::runtime::snapshot_for_task(&repos.pool, task_id).await? else {
+        return Ok(true);
+    };
+    let permission = if matches!(kind, "edit" | "upscale") {
+        "image"
+    } else {
+        kind
+    };
+    if !snapshot
+        .definition
+        .tools
+        .iter()
+        .any(|tool| tool == permission)
+    {
+        return Err(invalid());
+    }
+    Ok(false)
+}
+
+/// The edit that composes two or three sources goes to the multi-image route.
+fn multi_edit(p: &MediaProposal) -> bool {
+    p.kind == "edit"
+        && p.parameters["gallery_files"]
+            .as_array()
+            .is_some_and(|files| files.len() >= 2)
 }
 
 fn row(r: sqlx_sqlite::SqliteRow) -> MediaProposal {
@@ -273,15 +349,7 @@ pub async fn assistant_media_execute(
     // permissions stable until the durable paid submission is admitted.
     let _turn_claim = crate::agent_lite::TurnClaim::try_hold(&proposal.task_id)
         .ok_or_else(|| AppError::new("agent_lite_running", "This chat is already running."))?;
-    let definition = super::runtime::session_definition(&app, &proposal.task_id).await?;
-    let permission = if matches!(proposal.kind.as_str(), "edit" | "upscale") {
-        "image"
-    } else {
-        &proposal.kind
-    };
-    if !definition.tools.iter().any(|tool| tool == permission) {
-        return Err(invalid());
-    }
+    permitted(&app, &proposal.task_id, &proposal.kind).await?;
     let repos = crate::commands::repositories(&app).await?;
     let inserted = live().insert(id.clone());
     if !inserted {
@@ -335,6 +403,12 @@ fn route(p: &MediaProposal, queued_speech: bool) -> (&'static str, &'static str,
             ("/audio/music/queue", "/audio/music/retrieve", "mp3")
         }
         "speech" if queued_speech => ("/audio/queue", "/audio/retrieve", "mp3"),
+        "edit" if multi_edit(p) && p.backend == "venice" => ("/image/multi-edit", "", "png"),
+        "edit" if multi_edit(p) => (
+            "/image/multi-edit/queue",
+            "/image/multi-edit/retrieve",
+            "png",
+        ),
         "image" if p.backend == "venice" => ("/image/generate", "", "png"),
         "edit" if p.backend == "venice" => ("/image/edit", "", "png"),
         "image" => ("/image/generate/queue", "/image/generate/retrieve", "png"),
@@ -376,27 +450,49 @@ async fn submit(app: &AppHandle, p: &MediaProposal) -> Result<(), AppError> {
         body["format"] = json!("png");
     }
     if matches!(p.kind.as_str(), "edit" | "upscale") {
-        let reference = body["reference_id"]
-            .as_str()
-            .ok_or_else(invalid)?
-            .to_string();
-        body.as_object_mut()
-            .ok_or_else(invalid)?
-            .remove("reference_id");
-        let data = snapshot_image(app, &p.task_id, &reference).await?;
-        body["image"] = json!(if p.kind == "upscale" {
-            data.split_once(',')
-                .map_or(data.as_str(), |(_, b)| b)
-                .to_string()
+        // A source that cannot be read fails here, before anything is sent:
+        // nothing was spent, so the proposal failed rather than went uncertain.
+        let sources = match sources(app, p, &mut body).await {
+            Ok(sources) => sources,
+            Err(error) => return settle(app, &p.id, "failed", Some(&error.message)).await,
+        };
+        if p.kind == "upscale" {
+            let data = sources.first().ok_or_else(invalid)?;
+            body["image"] = json!(data.split_once(',').map_or(data.as_str(), |(_, b)| b));
+            if body.get("scale").is_none() {
+                body["scale"] = json!(2);
+            }
+        } else if multi_edit(p) {
+            body["images"] = json!(sources);
         } else {
-            data
-        });
-        if p.kind == "upscale" && body.get("scale").is_none() {
-            body["scale"] = json!(2);
+            body["image"] = json!(sources.first().ok_or_else(invalid)?);
         }
     }
+    let cloned = body["voice"]
+        .as_str()
+        .and_then(|v| v.strip_prefix(crate::carpe_diem::voices::CLONED_PREFIX))
+        .map(str::to_string);
+    if let Some(id) = cloned.as_deref() {
+        body["voice"] = json!(
+            crate::carpe_diem::voices::cloned_voice_handle(app.clone(), id.to_string(), None)
+                .await?
+        );
+    }
     let (path, _, extension) = route(p, queued_speech);
-    let response = request(path, body).await?;
+    let mut response = request(path, body.clone()).await?;
+    // A handle the operator forgot (restart, retired key) is reminted once.
+    if let Some(id) = cloned.filter(|_| {
+        response.status == 404
+            && response
+                .json
+                .as_ref()
+                .is_some_and(|j| j.to_string().contains("VOICE_EXPIRED"))
+    }) {
+        body["voice"] = json!(
+            crate::carpe_diem::voices::cloned_voice_handle(app.clone(), id, Some(true)).await?
+        );
+        response = request(path, body).await?;
+    }
     if !response.ok {
         // A transport/server failure cannot prove the provider did not bill.
         let status = if (400..500).contains(&response.status) {
@@ -469,6 +565,44 @@ fn chat_generation(p: &MediaProposal) -> Value {
         "costCredits": p.cost_credits,
         "origin": crate::image_refine::chat_origin(Some(&p.task_id)),
     })
+}
+
+/// The proposal's source images as data URIs: an assistant's reference, or
+/// the general chat's gallery files, read by name inside the gallery.
+async fn sources(
+    app: &AppHandle,
+    p: &MediaProposal,
+    body: &mut Value,
+) -> Result<Vec<String>, AppError> {
+    use base64::Engine;
+    let fields = body.as_object_mut().ok_or_else(invalid)?;
+    if let Some(reference) = fields.remove("reference_id") {
+        let reference = reference.as_str().ok_or_else(invalid)?.to_string();
+        return Ok(vec![snapshot_image(app, &p.task_id, &reference).await?]);
+    }
+    let files = fields.remove("gallery_files").ok_or_else(invalid)?;
+    let mut out = Vec::new();
+    for name in files.as_array().ok_or_else(invalid)? {
+        let (bytes, extension) =
+            crate::carpe_diem::chat_media::read_gallery(app, name.as_str().unwrap_or_default())
+                .await?;
+        let mime = match extension.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            _ => {
+                return Err(AppError::new(
+                    "assistant_media_invalid",
+                    "Choose a PNG, JPEG or WebP picture from the gallery.",
+                ))
+            }
+        };
+        out.push(format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ));
+    }
+    Ok(out)
 }
 
 async fn snapshot_image(
@@ -647,11 +781,79 @@ mod tests {
             json!({"path":"/video/queue"}),
             json!({"width":999999}),
         ] {
-            assert!(parameters("image", &p).is_err());
+            assert!(parameters("image", &p, false).is_err());
         }
-        assert!(parameters("image", &json!({"width":1024,"height":1024})).is_ok());
-        assert!(parameters("speech", &json!({"speed":0})).is_err());
-        assert!(parameters("edit", &json!({})).is_err());
+        assert!(parameters("image", &json!({"width":1024,"height":1024}), false).is_ok());
+        assert!(parameters("speech", &json!({"speed":0}), false).is_err());
+        assert!(parameters("edit", &json!({}), false).is_err());
+    }
+
+    /// ADR-0173: the general chat names gallery files, an assistant its
+    /// references, and neither may borrow the other's, or a path.
+    #[test]
+    fn sources_are_gallery_names_in_the_general_chat_and_references_elsewhere() {
+        let reference = json!({"reference_id": uuid::Uuid::new_v4().to_string()});
+        assert!(parameters("edit", &reference, false).is_ok());
+        assert!(parameters("edit", &reference, true).is_err());
+        let one = json!({"gallery_files": ["a.png"]});
+        let three = json!({"gallery_files": ["a.png", "b.jpg", "c.webp"]});
+        assert!(parameters("edit", &one, true).is_ok());
+        assert!(parameters("edit", &three, true).is_ok());
+        assert!(parameters("edit", &one, false).is_err());
+        assert!(parameters("upscale", &one, true).is_ok());
+        assert!(parameters("upscale", &three, true).is_err());
+        for bad in [
+            json!({"gallery_files": []}),
+            json!({"gallery_files": ["a.png", "b.png", "c.png", "d.png"]}),
+            json!({"gallery_files": ["../june.db"]}),
+            json!({"gallery_files": ["/Users/x/secret.png"]}),
+            json!({"gallery_files": "a.png"}),
+            json!({"gallery_files": ["a.png"], "reference_id": uuid::Uuid::new_v4().to_string()}),
+        ] {
+            assert!(parameters("edit", &bad, true).is_err(), "{bad}");
+        }
+    }
+
+    fn proposal(kind: &str, parameters: Value) -> MediaProposal {
+        MediaProposal {
+            id: "p".into(),
+            task_id: "t".into(),
+            kind: kind.into(),
+            model: "m".into(),
+            prompt: "p".into(),
+            parameters,
+            cost_credits: None,
+            status: "proposed".into(),
+            queue_id: None,
+            artifact_file_name: None,
+            error: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            backend: "carpe-diem".into(),
+        }
+    }
+
+    #[test]
+    fn two_or_three_sources_go_to_the_multi_image_edit() {
+        let one = proposal("edit", json!({"gallery_files": ["a.png"]}));
+        let two = proposal("edit", json!({"gallery_files": ["a.png", "b.png"]}));
+        assert_eq!(route(&one, false).0, "/image/edit/queue");
+        assert_eq!(
+            route(&two, false),
+            (
+                "/image/multi-edit/queue",
+                "/image/multi-edit/retrieve",
+                "png"
+            )
+        );
+    }
+
+    #[test]
+    fn a_voice_is_priced_by_what_it_reads() {
+        let input = proposal_input("speech", "Bonjour à tous", &json!({}));
+        assert_eq!(input.characters, Some(14));
+        let input = proposal_input("upscale", "", &json!({"scale": 4}));
+        assert_eq!(input.scale, Some(4));
     }
     #[tokio::test]
     async fn paid_claim_is_single_use_and_survives_reopening() {

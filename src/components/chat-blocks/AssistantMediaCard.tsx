@@ -51,6 +51,7 @@ function settingLabel(key: string) {
     speed: t("Speed"),
     scale: t("Scale"),
     reference_id: t("Image reference"),
+    gallery_files: t("Source images"),
     lyrics_prompt: t("Lyrics"),
     force_instrumental: t("Instrumental"),
     lyrics_optimizer: t("Write the lyrics for me"),
@@ -240,11 +241,15 @@ function MediaCard({ id, initial }: { id: string; initial?: AssistantMediaPropos
                     <dd>
                       {key === "reference_id"
                         ? t("Selected image")
-                        : typeof value === "boolean"
-                          ? value
-                            ? t("Yes")
-                            : t("No")
-                          : String(value)}
+                        : key === "voice" && String(value).startsWith("cloned:")
+                          ? t("Your own voice")
+                          : Array.isArray(value)
+                            ? value.map(String).join(", ")
+                            : typeof value === "boolean"
+                              ? value
+                                ? t("Yes")
+                                : t("No")
+                              : String(value)}
                     </dd>
                   </div>
                 ))}
