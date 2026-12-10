@@ -89,14 +89,17 @@ fn the_walk_of_a_tree_names_the_first_path_git_could_not_list() {
     // `.git` itself: never gone into.
     let dir = tempfile::tempdir().unwrap();
     let tree = dir.path();
-    let in_git = sized(tree, ".git/", 'g', 300);
+    // 270, past 259 on every system. At 300, the one name `sized` makes
+    // passes its bound (a Linux name holds 255 bytes) under a short
+    // temporary folder such as the NUC's `/tmp/srb-run.*/.tmp*`.
+    let in_git = sized(tree, ".git/", 'g', 270);
     write(tree, &in_git, "x\n");
     assert_eq!(trees::too_long_in_tree(tree, &none), None);
     // A folder whose `.git` is a file that leads nowhere is no repository:
     // git goes into it (Mac 2.50 and the PC's 2.56, audit of pass 3, M1),
     // so the walk measures what it holds.
     write(tree, "vendor/lib/.git", "gitdir: elsewhere\n");
-    let inside = sized(tree, "vendor/lib/", 'v', 300);
+    let inside = sized(tree, "vendor/lib/", 'v', 270);
     write(tree, &inside, "x\n");
     assert_eq!(
         trees::too_long_in_tree(tree, &none).map(|found| found.name),
