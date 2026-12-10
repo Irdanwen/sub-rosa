@@ -10,11 +10,11 @@ use std::path::Path;
 
 use super::trees;
 
-fn units(text: &str) -> usize {
+pub(super) fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-fn write(dir: &Path, name: &str, text: &str) {
+pub(super) fn write(dir: &Path, name: &str, text: &str) {
     let path = dir.join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -39,7 +39,7 @@ fn make_dir(tree: &Path, name: &str) {
 /// included), under `head`, made of `letter`, cut into folders of at most
 /// 81 letters so that no single name passes 255 bytes (an accented letter
 /// is two).
-fn spread(tree: &Path, head: &str, letter: char, length: usize) -> String {
+pub(super) fn spread(tree: &Path, head: &str, letter: char, length: usize) -> String {
     let mut left = length - units(&tree.to_string_lossy()) - 1 - units(head);
     assert!(left > 4, "tree {}", tree.display());
     let mut parts = Vec::new();
@@ -68,13 +68,13 @@ fn an_accented_name_is_measured_in_utf16_units_at_its_edges() {
     let whole = format!("{}/{file}", tree.to_string_lossy());
     assert_eq!(units(&whole), 259);
     assert!(whole.len() > 300, "{}", whole.len());
-    assert_eq!(trees::too_long_in_tree(tree, &none), None);
+    assert_eq!(trees::too_long_in_tree(tree, &none, &HashSet::new()), None);
 
     let dir = tempfile::tempdir().unwrap();
     let tree = dir.path();
     let folder = spread(tree, "src/", 'é', 248);
     write(tree, &format!("{folder}/f"), "x\n");
-    let found = trees::too_long_in_tree(tree, &none).expect("the folder at 248");
+    let found = trees::too_long_in_tree(tree, &none, &HashSet::new()).expect("the folder at 248");
     assert_eq!(found.name, format!("{folder}/"));
     assert_eq!((found.length, found.limit), (248, 247));
 }
@@ -100,7 +100,7 @@ fn only_the_entry_named_exactly_dot_git_is_left_out_of_the_walk() {
         let parent = spread(tree, "vendor/", 'v', 248 - 1 - units(look));
         let name = format!("{parent}/{look}");
         make_dir(tree, &name);
-        let found = trees::too_long_in_tree(tree, &none);
+        let found = trees::too_long_in_tree(tree, &none, &HashSet::new());
         if left_out {
             assert_eq!(found, None, "{look:?}");
         } else {
@@ -135,7 +135,7 @@ fn a_folder_holding_a_dot_git_is_measured_inside() {
         write(tree, "vendor/lib/short.txt", "x\n");
         let inside = spread(tree, "vendor/lib/", 'v', 300);
         write(tree, &inside, "x\n");
-        let found = trees::too_long_in_tree(tree, &none).expect(shape);
+        let found = trees::too_long_in_tree(tree, &none, &HashSet::new()).expect(shape);
         assert!(found.name.starts_with("vendor/lib/v"), "{shape}: {found:?}");
         assert!(found.length > found.limit, "{shape}: {found:?}");
     }

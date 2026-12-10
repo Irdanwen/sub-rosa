@@ -178,16 +178,22 @@ pub struct TooLong {
 /// Never gone into: the entry named exactly `.git` (the only one git skips
 /// everywhere; a name that only looks like it, by its case, an invisible
 /// character or a trailing dot, is measured) and what `ignored` names (git's
-/// ignored names, a folder ending in `/`). A folder holding a `.git` is gone
-/// into: git goes into one whose `.git` is no repository (a file that leads
-/// nowhere, an empty folder), and a real repository nested in the tree is
-/// measured too, the cautious side (audit of pass 3, M1). Unreadable
-/// folders are left to git. Runs on every system, so that it is tested
-/// everywhere.
+/// ignored names, a folder ending in `/`). A folder `submodules` names (what
+/// the index holds as a submodule, a folder ending in `/`) is measured but
+/// never gone into: git records only its link and commits nothing it holds,
+/// whatever it holds or ignores (audit of pass 4, low 1). Any other folder
+/// holding a `.git` is gone into: git goes into one whose `.git` is no
+/// repository (a file that leads nowhere, an empty folder), and a real
+/// repository the index does not hold is measured too, the cautious side
+/// (audit of pass 3, M1). A link, a junction under Windows, is measured as a
+/// file and never followed, so the walk stays in the tree (audit of pass 4,
+/// low 2). Unreadable folders are left to git. Runs on every system, so that
+/// it is tested everywhere.
 #[must_use]
 pub fn too_long_in_tree(
     tree: &Path,
     ignored: &std::collections::HashSet<String>,
+    submodules: &std::collections::HashSet<String>,
 ) -> Option<TooLong> {
     let base = units(&tree.to_string_lossy());
     let mut pending = vec![(tree.to_path_buf(), String::new())];
@@ -222,7 +228,7 @@ pub fn too_long_in_tree(
                     limit,
                 });
             }
-            if folder {
+            if folder && !submodules.contains(&listed) {
                 pending.push((entry.path(), listed));
             }
         }
@@ -251,11 +257,31 @@ fn ignored_names(repo: &Repo) -> std::collections::HashSet<String> {
     .unwrap_or_default()
 }
 
+/// What the index of the tree at `repo` holds as a submodule (mode
+/// `160000`, `ls-files --stage`), each as `name/`: read from git, never
+/// guessed from a `.git` on the disk (a `.git` the index does not hold as a
+/// submodule is no reason to leave a folder out). Empty when git cannot list
+/// it: then every folder is gone into, the cautious side.
+pub(super) fn submodule_names(repo: &Repo) -> std::collections::HashSet<String> {
+    repo.read(&["ls-files", "-z", "--stage"])
+        .map(|out| {
+            out.split(|byte| *byte == 0)
+                .filter_map(|record| {
+                    let tab = record.iter().position(|byte| *byte == b'\t')?;
+                    let (meta, name) = (&record[..tab], &record[tab + 1..]);
+                    (meta.starts_with(b"160000 ") && !name.is_empty())
+                        .then(|| format!("{}/", String::from_utf8_lossy(name)))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// [`too_long_in_tree`] for a commit of the turn, under Windows where the
 /// repository does not set `core.longpaths`: the refusal by name, before
 /// anything is staged.
-fn made_too_long(repo: &Repo, tree: &Path) -> Option<AppError> {
-    let found = too_long_in_tree(tree, &ignored_names(repo))?;
+pub(super) fn made_too_long(repo: &Repo, tree: &Path) -> Option<AppError> {
+    let found = too_long_in_tree(tree, &ignored_names(repo), &submodule_names(repo))?;
     Some(held_back(&format!(
         "{}: {} > {}",
         found.name, found.length, found.limit

@@ -45,7 +45,7 @@ fn the_walk_of_a_tree_names_the_first_path_git_could_not_list() {
     let folder = sized(tree, "src/", 'q', 247);
     let file = format!("{folder}/{}", "f".repeat(259 - 247 - 1));
     write(tree, &file, "x\n");
-    assert_eq!(trees::too_long_in_tree(tree, &none), None);
+    assert_eq!(trees::too_long_in_tree(tree, &none, &HashSet::new()), None);
 
     // One more letter in the file: named, at 260 past 259.
     let dir = tempfile::tempdir().unwrap();
@@ -54,7 +54,7 @@ fn the_walk_of_a_tree_names_the_first_path_git_could_not_list() {
     let file = format!("{folder}/{}", "f".repeat(260 - 247 - 1));
     write(tree, &file, "x\n");
     assert_eq!(
-        trees::too_long_in_tree(tree, &none),
+        trees::too_long_in_tree(tree, &none, &HashSet::new()),
         Some(trees::TooLong {
             name: file,
             length: 260,
@@ -68,21 +68,24 @@ fn the_walk_of_a_tree_names_the_first_path_git_could_not_list() {
     let folder = sized(tree, "src/", 'q', 248);
     write(tree, &format!("{folder}/f"), "x\n");
     write(tree, "src/a.rs", "a\n");
-    let found = trees::too_long_in_tree(tree, &none).expect("the folder at 248");
+    let found = trees::too_long_in_tree(tree, &none, &HashSet::new()).expect("the folder at 248");
     assert_eq!(found.name, format!("{folder}/"));
     assert_eq!((found.length, found.limit), (248, 247));
 
     // The same folder, ignored by git: not gone into, not named.
     let ignored: HashSet<String> = [format!("{folder}/")].into_iter().collect();
-    assert_eq!(trees::too_long_in_tree(tree, &ignored), None);
+    assert_eq!(
+        trees::too_long_in_tree(tree, &ignored, &HashSet::new()),
+        None
+    );
     // An ignored file past 259 is not named either.
     let long_file = sized(tree, "src/", 'l', 270);
     write(tree, &long_file, "x\n");
     let mut both = ignored.clone();
     both.insert(long_file.clone());
-    assert_eq!(trees::too_long_in_tree(tree, &both), None);
+    assert_eq!(trees::too_long_in_tree(tree, &both, &HashSet::new()), None);
     assert_eq!(
-        trees::too_long_in_tree(tree, &ignored).map(|found| found.name),
+        trees::too_long_in_tree(tree, &ignored, &HashSet::new()).map(|found| found.name),
         Some(long_file)
     );
 
@@ -94,7 +97,7 @@ fn the_walk_of_a_tree_names_the_first_path_git_could_not_list() {
     // temporary folder such as the NUC's `/tmp/srb-run.*/.tmp*`.
     let in_git = sized(tree, ".git/", 'g', 270);
     write(tree, &in_git, "x\n");
-    assert_eq!(trees::too_long_in_tree(tree, &none), None);
+    assert_eq!(trees::too_long_in_tree(tree, &none, &HashSet::new()), None);
     // A folder whose `.git` is a file that leads nowhere is no repository:
     // git goes into it (Mac 2.50 and the PC's 2.56, audit of pass 3, M1),
     // so the walk measures what it holds.
@@ -102,7 +105,7 @@ fn the_walk_of_a_tree_names_the_first_path_git_could_not_list() {
     let inside = sized(tree, "vendor/lib/", 'v', 270);
     write(tree, &inside, "x\n");
     assert_eq!(
-        trees::too_long_in_tree(tree, &none).map(|found| found.name),
+        trees::too_long_in_tree(tree, &none, &HashSet::new()).map(|found| found.name),
         Some(inside)
     );
 }
