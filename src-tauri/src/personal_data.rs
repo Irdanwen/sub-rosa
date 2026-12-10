@@ -56,6 +56,10 @@ async fn answer(pool: &SqlitePool, path: &str, args: &Value) -> Option<Result<Va
 /// else is not found. A computer has no health store, so its health summary
 /// is what a phone sent with the person's consent, and nothing else.
 pub async fn proxy_route(app: &AppHandle, path: &str, body: &[u8]) -> (u16, Value) {
+    // The chat's media set (ADR-0173) answers its own `/v1/media/*` routes.
+    if let Some(answer) = crate::carpe_diem::chat_media::proxy_route(app, path, body).await {
+        return answer;
+    }
     let not_found = (404, json!({ "error": { "message": "Not found" } }));
     if !path.starts_with("/v1/health/") && !path.starts_with("/v1/finance/") {
         return not_found;

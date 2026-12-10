@@ -290,6 +290,35 @@ async fn pool(app: &AppHandle) -> Result<sqlx_sqlite::SqlitePool, AppError> {
     Ok(crate::commands::repositories(app).await?.pool)
 }
 
+/// How a speech request names a cloned voice (`clonedVoiceRef` in
+/// `src/lib/studio/cloned-voices.ts`).
+pub const CLONED_PREFIX: &str = "cloned:";
+
+/// A chat may speak with a cloned voice only when its row exists, carries the
+/// person's consent, and was made for `model` (ADR-0077, ADR-0173).
+pub async fn require_consented(app: &AppHandle, id: &str, model: &str) -> Result<(), AppError> {
+    let row = query("SELECT model, consented_at FROM cloned_voices WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&pool(app).await?)
+        .await?
+        .ok_or_else(|| AppError::new("cloned_voice_invalid", "This voice no longer exists."))?;
+    let consented: Option<String> = row.get("consented_at");
+    if consented.as_deref().map_or(true, str::is_empty) {
+        return Err(AppError::new(
+            "cloned_voice_invalid",
+            "This voice has no recorded consent. Make it again in the Studio.",
+        ));
+    }
+    let made_for: String = row.get("model");
+    if made_for != model {
+        return Err(AppError::new(
+            "cloned_voice_invalid",
+            "This voice was made for another voice model. Choose the model it was made for.",
+        ));
+    }
+    Ok(())
+}
+
 fn dto(row: &sqlx_sqlite::SqliteRow) -> ClonedVoiceDto {
     ClonedVoiceDto {
         id: row.get("id"),

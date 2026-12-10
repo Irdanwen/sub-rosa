@@ -59,7 +59,7 @@ WRITE_TOOLS = frozenset({"memory", "skill_manage"})
 # The media tools that save into the gallery, under the name the runtime
 # gives an MCP tool (`mcp_<server>_<tool>`, or `mcp__<server>__<tool>`).
 GALLERY_TOOLS = re.compile(
-    r"mcp_{1,2}june_media_{1,2}(generate_image|generate_video|generate_music|check_media|make_document)"
+    r"mcp_{1,2}june_media_{1,2}(generate_image|generate_video|generate_music|check_media|make_document|edit_image|upscale_image|make_speech)"
 )
 # Tools that read the person's memory, or their other conversations.
 MEMORY_READ_SUFFIXES = ("search_user_memories",)

@@ -1,5 +1,6 @@
 //! What a turn gains beyond its own tools: the person's connectors and skill
-//! packs (ADR-0092), and their health and finances (ADR-0099). Kept apart
+//! packs (ADR-0092), their health and finances (ADR-0099), and the Carpe
+//! Diem media set as proposals (ADR-0173). Kept apart
 //! from the loop so `mod.rs` only asks two questions: what to add before the
 //! first completion, and whether a tool call belongs here.
 
@@ -35,6 +36,19 @@ pub(super) async fn prepare(
     skills.apply(tools);
     // Health and finances, read only, when there is something to read (ADR-0099).
     crate::personal_data::offer(&repos.pool, tools).await;
+    // The Carpe Diem media set, as proposals (ADR-0173). A scheduled run
+    // offers it only when its assignment allows each tool (ADR-0091).
+    tools.extend(
+        super::tool_defs::general_media_tools()
+            .into_iter()
+            .filter(|tool| {
+                let name = tool
+                    .pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                crate::assignments::lite::scoped_allows(name) != Some(false)
+            }),
+    );
     TurnExtensions {
         skills,
         connectors_note,
@@ -64,6 +78,9 @@ pub(super) async fn dispatch(
         return Some(crate::skill_packs::agent::load(&repos.pool, args).await);
     }
     if let Some(answer) = crate::personal_data::dispatch(&repos.pool, name, args).await {
+        return Some(answer);
+    }
+    if let Some(answer) = crate::carpe_diem::chat_media::agent_tool(app, name, args).await {
         return Some(answer);
     }
     crate::connectors::agent::dispatch(app, &repos.pool, task_id, name, args).await

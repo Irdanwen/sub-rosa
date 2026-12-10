@@ -3151,3 +3151,42 @@ Tout est côté fork, rien dans `june-api/`.
   `NoteDetailScreen.tsx` (feuille Exporter sur téléphone),
   `src/styles/note-export.css`. `src/lib/note-pdf.ts` (impression webview)
   est supprimé.
+
+## Les outils Carpe Diem dans le chat (2026-12-10, ADR-0173)
+
+Le chat fait ce que Carpe Diem vend, avec la clé du trousseau et le rail de
+Réglages, jamais avec le MCP hébergé (seconde clé, seconde connexion).
+
+### Fichiers ajoutés
+
+- `src-tauri/src/carpe_diem/chat_media/` : `quote.rs` (un seul calcul de prix
+  pour le bureau et le téléphone, mêmes règles que `estimateCostCredits`,
+  arrondi vers le haut), `mod.rs` (routes `/v1/media/quote`, `balance`, `paid`,
+  `speech`, `transcribe`, `voices`, `gallery` ; outils agent-lite
+  `quote_media` et `media_balance` ; plafond `max_credits` revérifié en Rust
+  pour toute requête payante ajoutée : `paid` pour retouche, composition,
+  agrandissement et voix en file, `speech`, `transcribe` ; poignée de voix
+  clonée gardée en Rust).
+- `src-tauri/src/hermes/june_media_mcp_test.py` : la suite du MCP (proxy
+  enregistreur, aucun réseau), lancée par `cargo test`
+  (`the_media_mcp_suite_passes`) ou à la main avec `python3 -I`.
+
+### Fichiers modifiés
+
+| Fichier | Changement | Re-merge |
+|---|---|---|
+| `src-tauri/src/hermes/june_media_mcp.py` | `edit_image`, `upscale_image`, `make_speech`, `transcribe_audio`, `quote_media`, `media_balance` ; `check_media` image/voix ; file d'image qui rend la main au lieu d'échouer ; `estimate_image_refine` alias une version | Réappliquer |
+| `src-tauri/src/personal_data.rs` | la dernière route du proxy passe d'abord par `chat_media::proxy_route` | 3 lignes |
+| `src-tauri/src/hermes/subrosa_guard.py` (+ test `hermes_bridge/guard.rs`) | chat temporaire : `edit_image`, `upscale_image`, `make_speech` refusés | 1 ligne de regex |
+| `src-tauri/src/assistants/media.rs` | propositions du chat général : sources de galerie (1 à 3, multi-retouche), voix clonée consentie, prix du devis partagé | Réappliquer |
+| `src-tauri/src/assistants/mod.rs` | `media_settings` en `pub(crate)` | 1 ligne |
+| `src-tauri/src/carpe_diem/voices.rs` | `CLONED_PREFIX`, `require_consented` | Ajout |
+| `src-tauri/src/agent_lite/tool_defs.rs`, `extensions.rs` | `general_media_tools()` offerts au chat général (pas `mod.rs`) | Ajout |
+| `src/components/chat-blocks/AssistantMediaCard.tsx` | sources et « Votre propre voix » lisibles | Ajout |
+
+### Pièges
+
+- `mod.rs` d'agent-lite intercepte `list_media_models` sans assistant : le
+  chat général liste les modèles par `quote_media` sans modèle.
+- Après la 1.98.0 : déplacer les routes dans le `match` de `hermes_bridge.rs`
+  et ajouter la règle de dépense à la SOUL (texte dans le rapport D5).

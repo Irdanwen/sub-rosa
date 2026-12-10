@@ -298,3 +298,63 @@ pub(super) fn tool_definitions(memory_enabled: bool) -> serde_json::Value {
     }
     serde_json::Value::Array(tools)
 }
+
+/// The rule every paid media tool states, on both shells (ADR-0173): the
+/// desktop SOUL carries it too.
+pub(crate) const SPEND_RULE: &str = "Every spend shows its price first and waits for the user's agreement. A request the provider refused cost nothing; never resend it on your own.";
+
+/// The general chat's Carpe Diem media set (ADR-0173): the desktop's tools,
+/// as proposals. Nothing here spends: `propose_media` prepares a card the
+/// person launches, `quote_media` and `media_balance` only read. A custom
+/// assistant keeps its own pair, offered by the loop from its permissions.
+pub(crate) fn general_media_tools() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "quote_media",
+                "description": format!("Price media work before proposing it; spends nothing. With only kind, lists the models of that kind, cheapest first, each with its price (and, for edit or upscale, the user's latest gallery pictures to use as sources). With a model, the exact price of that request: give text for speech, duration_seconds for music, scale for upscale, the number of images for edit, duration/resolution/aspect_ratio for video. {SPEND_RULE}"),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["image", "edit", "upscale", "video", "music", "speech"] },
+                        "model": { "type": "string" },
+                        "text": { "type": "string", "description": "What a voice will read (speech)." },
+                        "duration_seconds": { "type": "number" },
+                        "scale": { "type": "integer", "minimum": 2, "maximum": 4 },
+                        "images": { "type": "integer", "minimum": 1, "maximum": 3 },
+                        "duration": { "type": "string" },
+                        "resolution": { "type": "string" },
+                        "aspect_ratio": { "type": "string" }
+                    },
+                    "required": ["kind"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "media_balance",
+                "description": "The user's Carpe Diem balance in credits (100 credits = 1 US dollar) and the payment rail in use. Read only. Never suggest switching the rail or topping up: that is the user's decision, in Settings.",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "propose_media",
+                "description": format!("Prepare a media generation for the user to launch: a card with its price and a Generate button. Nothing runs and nothing is spent until they press it. First call quote_media and use a returned model id. kind edit retouches one gallery picture, or composes two or three into one; upscale enlarges one (scale 2 to 4). Sources are gallery file names, from quote_media's recent_images, never paths or links. speech reads the prompt aloud (voice: one of the model's voices, or the user's own cloned voice as cloned:<id> on the model it was made for). parameters supports: image width/height (256-2048, multiples of 64), seed, aspect_ratio; video duration/resolution/aspect_ratio; music duration_seconds, force_instrumental, lyrics_prompt, lyrics_optimizer, loop; speech voice, speed; edit gallery_files (1 to 3); upscale gallery_files (1), scale. Copy the returned subrosa:media block verbatim into your reply, and never claim the generation has started. {SPEND_RULE}"),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "type": "string", "enum": ["image", "edit", "upscale", "video", "music", "speech"] },
+                        "model": { "type": "string" },
+                        "prompt": { "type": "string" },
+                        "parameters": { "type": "object" }
+                    },
+                    "required": ["kind", "model", "prompt"]
+                }
+            }
+        }),
+    ]
+}

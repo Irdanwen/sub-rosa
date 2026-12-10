@@ -57,6 +57,20 @@ describe("assistant media consent", () => {
     });
     await waitFor(() => expect(screen.queryByRole("button", { name: "Generate" })).toBeNull());
   });
+  it("a general chat's edit names its gallery sources and the person's own voice", async () => {
+    invoke.mockResolvedValue({
+      ...proposal,
+      kind: "edit",
+      parameters: { gallery_files: ["a.png", "b.webp"], voice: "cloned:abc" },
+      cost_credits: 1.1,
+    });
+    render(<AssistantMediaCard id={id} />);
+    expect(await screen.findByText("a.png, b.webp")).toBeTruthy();
+    expect(screen.getByText("Source images")).toBeTruthy();
+    expect(screen.getByText("Your own voice")).toBeTruthy();
+    expect(screen.queryByText("cloned:abc")).toBeNull();
+    expect(screen.getByText("Estimated price: 1.1 credits")).toBeTruthy();
+  });
   it("an uncertain submission offers no retry that could buy twice", async () => {
     invoke.mockResolvedValue({ ...proposal, status: "uncertain" });
     render(<AssistantMediaCard id={id} />);
