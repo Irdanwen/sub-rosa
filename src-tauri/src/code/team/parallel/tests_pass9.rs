@@ -171,27 +171,43 @@ async fn a_submodule_is_read_from_the_index_and_a_false_dot_git_still_measured()
 
 // --- Low 2: a link, a junction under Windows, is never followed --------------------------------
 
-/// A link at `link` to the folder `target`: a symbolic link, or under
-/// Windows a junction (`mklink /J`, which needs no privilege, as pnpm makes
-/// them). Either is a link to the walk: never a folder.
-fn link_to(link: &Path, target: &Path) {
+/// A symbolic link at `link` to the folder `target`; under Windows it needs
+/// the developer mode or the privilege (the PC's builder has it), `false`
+/// when refused there.
+fn symlink(link: &Path, target: &Path) -> bool {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "mklink /J: {} {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        if let Err(error) = std::os::windows::fs::symlink_dir(target, link) {
+            eprintln!("no symbolic link here: {error}");
+            return false;
+        }
     }
+    assert_a_link(link);
+    true
+}
+
+/// A junction at `link` to the folder `target` (`mklink /J`, which needs no
+/// privilege, as pnpm makes them).
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let out = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "mklink /J: {} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_a_link(link);
+}
+
+fn assert_a_link(link: &Path) {
     let kind = std::fs::symlink_metadata(link).unwrap().file_type();
     assert!(kind.is_symlink(), "{} is no link: {kind:?}", link.display());
 }
@@ -203,15 +219,19 @@ fn unlink(link: &Path) {
     std::fs::remove_dir(link).unwrap();
 }
 
-/// A link to a folder outside the tree, and a link to the tree itself: the
-/// walk follows neither, so it names nothing and ends, and the folder
-/// outside is left as it was. Through the first link, a folder of 245 holds
-/// a file of 266 (named if the link were followed), while every path the
-/// test itself opens stays short: the tree sits 200 units deep, the folder
-/// outside it near the top of the same temporary folder (under Windows, a
-/// path past 260 read through a junction was not found on the PC, so the
-/// test never relies on one). On the systems with symbolic links, a link of
-/// 250 is measured as a file (within 259), never as a folder (past 247).
+/// Links to a folder outside the tree, and a link to the tree itself: the
+/// walk follows none, so it names nothing and ends, and the folder outside
+/// is left as it was. On Unix they are symbolic links. Under Windows the
+/// folder outside is reached by a junction and by a symbolic link, and the
+/// tree by a junction: the PC's builder may not cross a junction a user made
+/// (`ERROR_UNTRUSTED_MOUNT_POINT`, 448, which uv met there too), so a walk
+/// that followed one would find nothing behind it, and the symbolic link is
+/// what proves the walk does not follow. Through a link, a folder of 245
+/// holds a file of 266, named if the link were followed, while every path
+/// the test itself opens stays short: the tree sits 200 units deep, the
+/// folder outside near the top of the same temporary folder. On Unix, a
+/// link of 250 is measured as a file (within 259), never as a folder (past
+/// 247).
 #[test]
 fn the_walk_follows_no_link_and_never_leaves_the_tree() {
     let none = HashSet::new();
@@ -226,34 +246,57 @@ fn the_walk_follows_no_link_and_never_leaves_the_tree() {
     let folder = "o".repeat(40);
     let file = format!("{folder}/{}", "x".repeat(20));
     write(&outside, &file, "x\n");
-
     write(tree, "src/a.rs", "a\n");
-    let out = tree.join("out");
-    let round = tree.join("round");
-    link_to(&out, &outside);
-    link_to(&round, tree);
-    assert!(out.join(&folder).is_dir());
     assert_eq!(
-        units(&format!("{}/out/{folder}", tree.to_string_lossy())),
+        units(&format!("{}/sym/{folder}", tree.to_string_lossy())),
         245
     );
     assert_eq!(
-        units(&format!("{}/out/{file}", tree.to_string_lossy())),
+        units(&format!("{}/sym/{file}", tree.to_string_lossy())),
         266
     );
+
+    let mut links = Vec::new();
+    let sym = tree.join("sym");
+    let made = symlink(&sym, &outside);
+    assert!(made || cfg!(windows));
+    if made {
+        assert!(sym.join(&folder).is_dir());
+        links.push(sym);
+    }
+    #[cfg(unix)]
+    {
+        let round = tree.join("round");
+        assert!(symlink(&round, tree));
+        links.push(round);
+    }
+    #[cfg(windows)]
+    {
+        let out = tree.join("out");
+        junction(&out, &outside);
+        match std::fs::metadata(out.join(&folder)) {
+            Ok(meta) => assert!(meta.is_dir()),
+            Err(error) => assert_eq!(error.raw_os_error(), Some(448), "{error}"),
+        }
+        links.push(out);
+        let round = tree.join("round");
+        junction(&round, tree);
+        links.push(round);
+    }
 
     assert_eq!(trees::too_long_in_tree(tree, &none, &none), None);
 
     #[cfg(unix)]
     {
         let long = tree.join("k".repeat(250 - 200 - 1));
-        link_to(&long, &outside);
+        assert!(symlink(&long, &outside));
         assert_eq!(trees::too_long_in_tree(tree, &none, &none), None);
         unlink(&long);
     }
 
-    unlink(&round);
-    unlink(&out);
+    for link in &links {
+        unlink(link);
+    }
     assert!(outside.join(&file).is_file());
 }
 
