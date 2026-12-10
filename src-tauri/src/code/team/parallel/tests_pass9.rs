@@ -1,0 +1,281 @@
+//! The two lows left by the audit of the Windows lot of C7.7, pass 4
+//! (2026-12-10): the walk of a tree does not go into what the index holds as
+//! a submodule (mode `160000`), where git commits nothing but the link, read
+//! from git and never guessed from a `.git` on the disk (low 1); and it
+//! never follows a link, a junction under Windows, so it never leaves the
+//! tree (low 2). Each with a mutant it kills, on every system.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use super::rows::TreeRow;
+use super::tests_pass8::{spread, units, write};
+use super::tests_support::{bench, card, card_ids, sh, skip, Bench};
+use super::trees;
+
+fn set(names: &[&str]) -> HashSet<String> {
+    names.iter().map(|name| (*name).to_string()).collect()
+}
+
+// --- Low 1: a submodule of the index is measured, not gone into --------------------------------
+
+/// `vendor/lib/` named as a submodule is not gone into: the path of 300
+/// under it is not named, though it is named once the set is empty. The
+/// folder itself is still measured (git makes it), and a folder next to it
+/// holding a `.git` the set does not name is gone into.
+#[test]
+fn a_folder_the_index_holds_as_a_submodule_is_measured_but_not_gone_into() {
+    let none = HashSet::new();
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path();
+    write(tree, "vendor/lib/.git", "gitdir: ../../.git/modules/lib\n");
+    let inside = spread(tree, "vendor/lib/", 'n', 300);
+    write(tree, &inside, "x\n");
+
+    let submodule = set(&["vendor/lib/"]);
+    assert_eq!(trees::too_long_in_tree(tree, &none, &submodule), None);
+    let found = trees::too_long_in_tree(tree, &none, &none).expect("gone into");
+    assert!(found.name.starts_with("vendor/lib/n"), "{found:?}");
+
+    write(
+        tree,
+        "vendor/fake/.git",
+        "gitdir: ../../.git/modules/fake\n",
+    );
+    let fake = spread(tree, "vendor/fake/", 'f', 300);
+    write(tree, &fake, "x\n");
+    let found = trees::too_long_in_tree(tree, &none, &submodule).expect("the fake");
+    assert!(found.name.starts_with("vendor/fake/f"), "{found:?}");
+
+    // A submodule whose own folder is past 247 is named all the same.
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path();
+    let long = spread(tree, "vendor/", 'l', 248);
+    write(tree, &format!("{long}/.git"), "gitdir: elsewhere\n");
+    let found = trees::too_long_in_tree(tree, &none, &set(&[&format!("{long}/")]));
+    assert_eq!(
+        found,
+        Some(trees::TooLong {
+            name: format!("{long}/"),
+            length: 248,
+            limit: 247
+        })
+    );
+}
+
+/// A source repository outside the project, ignoring `node_modules/` and
+/// `target/`, to be a submodule or a clone.
+fn source_repo(base: &Path) -> PathBuf {
+    let src = base.join("libsrc");
+    std::fs::create_dir_all(&src).unwrap();
+    sh(&src, &["init", "-q", "-b", "main"]);
+    write(&src, ".gitignore", "node_modules/\ntarget/\n");
+    write(&src, "index.js", "module.exports = 1;\n");
+    sh(&src, &["add", "-A"]);
+    sh(
+        &src,
+        &[
+            "-c",
+            "user.email=lib@example.org",
+            "-c",
+            "user.name=Lib",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "lib",
+        ],
+    );
+    src
+}
+
+/// A bench whose base holds `vendor/lib` as a submodule, and the tree of
+/// its one task with that submodule initialised in it (`git worktree add`
+/// does not), as a builder may do. The source repository lives in `outside`.
+async fn with_a_submodule(outside: &Path) -> (Bench, TreeRow, String) {
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let task = card_ids(&b.pool, &b.mandate).await.remove(0);
+    let src = source_repo(outside).to_string_lossy().replace('\\', "/");
+    sh(
+        &b.root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &src,
+            "vendor/lib",
+        ],
+    );
+    sh(&b.root, &["commit", "-q", "-m", "a submodule"]);
+    let t = trees::ensure(&b.pool, &b.data, &b.mandate, &task)
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    sh(
+        &t.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "-q",
+        ],
+    );
+    assert!(t.path().join("vendor/lib/index.js").is_file());
+    (b, t, src)
+}
+
+/// Against the real git, on every system: the submodule is read from the
+/// index, and a deep folder it ignores does not hold the turn back; a `.git`
+/// the index does not hold as a submodule (a file that leads nowhere, then
+/// a real clone) is measured, and the path of 300 under it named.
+#[tokio::test]
+async fn a_submodule_is_read_from_the_index_and_a_false_dot_git_still_measured() {
+    if skip() {
+        return;
+    }
+    let outside = tempfile::tempdir().unwrap();
+    let (b, t, src) = with_a_submodule(outside.path()).await;
+    let path = t.path();
+    let repo = trees::open(&path, &b.data).unwrap();
+    assert_eq!(trees::submodule_names(&repo), set(&["vendor/lib/"]));
+
+    let deep = spread(&path, "vendor/lib/node_modules/", 'n', 300);
+    write(&path, &format!("{deep}/index.js"), "1\n");
+    assert_eq!(sh(&path.join("vendor/lib"), &["status", "--porcelain"]), "");
+    assert!(
+        trees::made_too_long(&repo, &path).is_none(),
+        "{:?}",
+        trees::made_too_long(&repo, &path)
+    );
+
+    write(&path, "vendor/fake/.git", "gitdir: nowhere\n");
+    let fake = spread(&path, "vendor/fake/", 'f', 300);
+    write(&path, &format!("{fake}/x.rs"), "x\n");
+    let error = trees::made_too_long(&repo, &path).expect("the false .git is measured");
+    assert_eq!(error.code, trees::LONG_PATH);
+    assert!(error.message.contains("vendor/fake/f"), "{error:?}");
+    std::fs::remove_dir_all(path.join("vendor/fake")).unwrap();
+    assert!(trees::made_too_long(&repo, &path).is_none());
+
+    sh(&path, &["clone", "-q", &src, "tools/x"]);
+    let target = spread(&path, "tools/x/target/", 't', 300);
+    write(&path, &format!("{target}/out.o"), "o\n");
+    let error = trees::made_too_long(&repo, &path).expect("the clone is measured");
+    assert!(error.message.contains("tools/x/target/t"), "{error:?}");
+    assert_eq!(trees::submodule_names(&repo), set(&["vendor/lib/"]));
+}
+
+// --- Low 2: a link, a junction under Windows, is never followed --------------------------------
+
+/// A link at `link` to the folder `target`: a symbolic link, or under
+/// Windows a junction (`mklink /J`, which needs no privilege, as pnpm makes
+/// them). Either is a link to the walk: never a folder.
+fn link_to(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "mklink /J: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let kind = std::fs::symlink_metadata(link).unwrap().file_type();
+    assert!(kind.is_symlink(), "{} is no link: {kind:?}", link.display());
+}
+
+fn unlink(link: &Path) {
+    #[cfg(unix)]
+    std::fs::remove_file(link).unwrap();
+    #[cfg(windows)]
+    std::fs::remove_dir(link).unwrap();
+}
+
+/// A link to a folder outside the tree holding a path of more than 300
+/// through it, and a link to the tree itself: the walk follows neither, so
+/// it names nothing and ends; the folder outside is left as it was. On the
+/// systems with symbolic links, a link of 250 is measured as a file (within
+/// 259), never as a folder (past 247).
+#[test]
+fn the_walk_follows_no_link_and_never_leaves_the_tree() {
+    let none = HashSet::new();
+    let outside = tempfile::tempdir().unwrap();
+    let deep = ["o"; 3].map(|letter| letter.repeat(100)).join("/");
+    write(outside.path(), &format!("{deep}/x.rs"), "x\n");
+
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path();
+    write(tree, "src/a.rs", "a\n");
+    let out = tree.join("out");
+    let round = tree.join("round");
+    link_to(&out, outside.path());
+    link_to(&round, tree);
+    assert!(out.join(&deep).join("x.rs").is_file());
+    assert!(units(&format!("{}/out/{deep}", tree.to_string_lossy())) > 300);
+
+    assert_eq!(trees::too_long_in_tree(tree, &none, &none), None);
+
+    #[cfg(unix)]
+    {
+        let base = units(&tree.to_string_lossy());
+        let name = "k".repeat(250 - base - 1);
+        let long = tree.join(&name);
+        link_to(&long, outside.path());
+        assert_eq!(trees::too_long_in_tree(tree, &none, &none), None);
+        unlink(&long);
+    }
+
+    unlink(&round);
+    unlink(&out);
+    assert!(outside.path().join(&deep).join("x.rs").is_file());
+}
+
+// --- Under Windows, against the real git -------------------------------------------------------
+
+#[cfg(windows)]
+mod on_windows {
+    use super::super::tests_pass8::{spread, write};
+    use super::super::tests_support::{sh, skip};
+    use super::super::trees;
+    use super::with_a_submodule;
+
+    /// The audit's case (pass 4, low 1): a submodule initialised in the
+    /// tree, holding a folder of 262 it ignores itself, beside a change of
+    /// `src/a.rs`. Git commits `src/a.rs` alone and never anything under the
+    /// submodule: so does the turn, where it was refused before.
+    #[tokio::test]
+    async fn a_submodule_holding_a_deep_folder_it_ignores_does_not_hold_the_turn_back() {
+        if skip() {
+            return;
+        }
+        let outside = tempfile::tempdir().unwrap();
+        let (b, t, _) = with_a_submodule(outside.path()).await;
+        let path = t.path();
+        write(&path, "src/a.rs", "pub fn a() -> u32 { 42 }\n");
+        let deep = spread(&path, "vendor/lib/node_modules/", 'n', 262);
+        write(&path, &format!("{deep}/index.js"), "1\n");
+
+        let commit = trees::commit_work(&b.data, &t, "the turn's work")
+            .unwrap_or_else(|error| panic!("{error:?}"))
+            .expect("a commit");
+        let names = sh(&path, &["show", "--name-only", "--format=", &commit]);
+        assert_eq!(names, "src/a.rs");
+        assert_eq!(
+            sh(&b.root, &["rev-parse", &format!("refs/heads/{}", t.branch)]),
+            commit
+        );
+        assert!(path.join(&deep).join("index.js").is_file());
+    }
+}
