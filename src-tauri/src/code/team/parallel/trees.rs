@@ -132,13 +132,27 @@ pub fn too_long_in_turn(error: AppError, windows: bool) -> AppError {
     not_committed(&error.message)
 }
 
-/// The refusal of a commit of the turn for a path past the limit, `why`
-/// saying which (git's words, or the name the walk measured).
+/// The refusal of a commit of the turn git failed for a path past the
+/// limit, `why` in git's words.
 fn not_committed(why: &str) -> AppError {
     AppError::new(
         LONG_PATH,
         crate::tr!(
             "Git could not commit this task's work: it wrote a path longer than Windows allows where the repository does not set core.longpaths ({why}). Nothing was committed and the tree is kept: set it (git config core.longpaths true) or shorten the path in the tree, then let the task go on.",
+            why = why
+        ),
+    )
+}
+
+/// The refusal of a commit of the turn the walk held back, `why` naming the
+/// path and its length: Sub Rosa's caution, not a failure of git (git may
+/// still list and commit a folder of 248, but could not make it again as a
+/// tree; past that it leaves the folder out of its status in silence).
+fn held_back(why: &str) -> AppError {
+    AppError::new(
+        LONG_PATH,
+        crate::tr!(
+            "Sub Rosa did not commit this task's work, to keep it whole: the tree holds a path longer than Windows allows where the repository does not set core.longpaths ({why}), which git may leave out of a commit and cannot make again in a tree. Nothing was committed and the tree is kept: set core.longpaths (git config core.longpaths true) or shorten the path in the tree, then let the task go on.",
             why = why
         ),
     )
@@ -161,10 +175,15 @@ pub struct TooLong {
 /// not open directory" and lists nothing under it, so a commit of what it
 /// listed would drop the rest in silence (audit of the Windows pass, pass 2,
 /// M1). Walked here, through the standard library, which opens long paths.
-/// Never gone into: a `.git` entry, a folder holding one (a repository of
-/// its own, which git does not go into either), and what `ignored` names
-/// (git's ignored names, a folder ending in `/`). Unreadable folders are
-/// left to git. Runs on every system, so that it is tested everywhere.
+/// Never gone into: the entry named exactly `.git` (the only one git skips
+/// everywhere; a name that only looks like it, by its case, an invisible
+/// character or a trailing dot, is measured) and what `ignored` names (git's
+/// ignored names, a folder ending in `/`). A folder holding a `.git` is gone
+/// into: git goes into one whose `.git` is no repository (a file that leads
+/// nowhere, an empty folder), and a real repository nested in the tree is
+/// measured too, the cautious side (audit of pass 3, M1). Unreadable
+/// folders are left to git. Runs on every system, so that it is tested
+/// everywhere.
 #[must_use]
 pub fn too_long_in_tree(
     tree: &Path,
@@ -178,7 +197,7 @@ pub fn too_long_in_tree(
         };
         for entry in entries.flatten() {
             let leaf = entry.file_name().to_string_lossy().into_owned();
-            if crate::code::git_names::is_dotgit(&leaf) {
+            if leaf == ".git" {
                 continue;
             }
             let name = format!("{prefix}{leaf}");
@@ -203,9 +222,8 @@ pub fn too_long_in_tree(
                     limit,
                 });
             }
-            let path = entry.path();
-            if folder && !path.join(".git").exists() {
-                pending.push((path, listed));
+            if folder {
+                pending.push((entry.path(), listed));
             }
         }
     }
@@ -238,7 +256,7 @@ fn ignored_names(repo: &Repo) -> std::collections::HashSet<String> {
 /// anything is staged.
 fn made_too_long(repo: &Repo, tree: &Path) -> Option<AppError> {
     let found = too_long_in_tree(tree, &ignored_names(repo))?;
-    Some(not_committed(&format!(
+    Some(held_back(&format!(
         "{}: {} > {}",
         found.name, found.length, found.limit
     )))

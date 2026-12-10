@@ -510,6 +510,7 @@
   "Sub Rosa could not read or write the rules it learns from your reviews.",
   "Sub Rosa could not set up your browser to reach it.",
   "Sub Rosa could not verify this task's checks: {lines}.",
+  "Sub Rosa did not commit this task's work, to keep it whole: the tree holds a path longer than Windows allows where the repository does not set core.longpaths ({why}), which git may leave out of a commit and cannot make again in a tree. Nothing was committed and the tree is kept: set core.longpaths (git config core.longpaths true) or shorten the path in the tree, then let the task go on.",
   "Sub Rosa does not copy this paragraph as it is. Write the rule in your own words with Edit, then accept it.",
   "Sub Rosa does not know which weights this model runs on, so no team seat may run on it.",
   "Sub Rosa flagged text this session read as trying to steer the agent ({flags}). This request may come from it: approve it only if you asked for this yourself.",
