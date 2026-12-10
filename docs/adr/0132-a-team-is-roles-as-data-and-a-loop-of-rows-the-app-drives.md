@@ -1207,10 +1207,32 @@ listed by git, and the commit held part of the turn's work in silence.
 
 - **Only the entry named exactly `.git` is left out**, the one git leaves
   out everywhere. A name that only looks like it is measured. A folder
-  holding a `.git` is gone into, whatever that `.git` is; a real repository
-  nested in the tree is measured too, the cautious side (git would not
-  commit its files, and such a tree is refused already as a path the
-  repository does not list as changed).
+  holding a `.git` is gone into, whatever that `.git` is, unless the index
+  holds that folder as a submodule (below); a real repository nested in the
+  tree and not held so (a clone the builder made) is measured too, the
+  cautious side (git would not commit its files, and such a tree is
+  refused already as a path the repository does not list as changed).
+- **A submodule of the index is measured, never gone into** (audit of pass
+  4, low 1). The first version of this addendum said a nested repository
+  was refused already: true of an untracked clone, false of a submodule,
+  which the status does not list. A submodule initialised in the tree,
+  holding a folder of 262 it ignores itself, had the turn refused although
+  git would commit the rest (proved on the PC). Git records only the link
+  of a path the index holds with mode `160000` and never commits what the
+  folder holds, whatever it holds or ignores. So the walk reads those paths
+  from the tree's index (`ls-files -z --stage`), measures the folder itself
+  (git makes it) and does not go into it. It is read from git, never
+  guessed from a `.git` on the disk: a `.git` the index does not hold as a
+  submodule (a file that leads nowhere, a clone) is still gone into, which
+  is the correction above. When git cannot list the index, every folder is
+  gone into, the cautious side.
+- **A link is never followed** (audit of pass 4, low 2). The walk takes an
+  entry's kind without following it: a symbolic link, or a junction under
+  Windows (which pnpm makes, and which the standard library reports as a
+  link), is measured as a file and never gone into, so the walk never
+  leaves the tree nor loops. This held already; a test now holds it, where
+  the audit's mutant (the walk follows links) was killed only by accident
+  under Windows and would have lived on the Mac.
 - **The refusal says whose it is.** Past 247 a folder can still be listed
   and committed by git; the refusal there is Sub Rosa's caution, so that
   what is committed can be made again as a tree. The walk's sentence now
@@ -1224,3 +1246,13 @@ listed by git, and the commit held part of the turn's work in silence.
   Windows, a folder of 262 under a `.git` that is no repository is refused
   by name with nothing staged, then committed whole once shorter, and a
   repository that sets `core.longpaths` commits a folder of 262 whole.
+- **Tests of the lows** (`parallel::tests_pass9`): on every system, a
+  folder the index holds as a submodule is measured but not gone into while
+  a `.git` next to it that the index does not hold is gone into; against
+  the real git, a submodule initialised in the tree is read from the index,
+  its ignored folder of 300 holds nothing back, and a false `.git` file and
+  an untracked clone are still measured inside; a link to a folder outside
+  the tree and a link to the tree itself (a symbolic link, a junction under
+  Windows) are not followed, and on Unix a link of 250 is taken as a file.
+  Under Windows, the audit's case: a submodule holding a folder of 262 it
+  ignores, beside a change of `src/a.rs`, commits `src/a.rs` alone.
