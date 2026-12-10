@@ -32,8 +32,9 @@ fn sized(tree: &Path, head: &str, letter: char, length: usize) -> String {
 // --- M1: the walk of the tree, on every system -------------------------------------------------
 
 /// The walk names a folder past 247 and a file past 259 (counted from the
-/// tree's path, as Windows counts), takes both at their limit, and never
-/// goes into what git ignores, a `.git` entry, or a repository of its own.
+/// tree's path, as Windows counts), takes both at their limit, never goes
+/// into what git ignores or the `.git` entry, and measures what a folder
+/// holding a `.git` that is no repository holds.
 #[test]
 fn the_walk_of_a_tree_names_the_first_path_git_could_not_list() {
     let none = HashSet::new();
@@ -85,16 +86,22 @@ fn the_walk_of_a_tree_names_the_first_path_git_could_not_list() {
         Some(long_file)
     );
 
-    // `.git`, and a folder holding one (a repository of its own): never
-    // gone into.
+    // `.git` itself: never gone into.
     let dir = tempfile::tempdir().unwrap();
     let tree = dir.path();
     let in_git = sized(tree, ".git/", 'g', 300);
     write(tree, &in_git, "x\n");
+    assert_eq!(trees::too_long_in_tree(tree, &none), None);
+    // A folder whose `.git` is a file that leads nowhere is no repository:
+    // git goes into it (Mac 2.50 and the PC's 2.56, audit of pass 3, M1),
+    // so the walk measures what it holds.
     write(tree, "vendor/lib/.git", "gitdir: elsewhere\n");
     let inside = sized(tree, "vendor/lib/", 'v', 300);
     write(tree, &inside, "x\n");
-    assert_eq!(trees::too_long_in_tree(tree, &none), None);
+    assert_eq!(
+        trees::too_long_in_tree(tree, &none).map(|found| found.name),
+        Some(inside)
+    );
 }
 
 // --- MB: a failure that may pass keeps the row `creating`, on every system ---------------------
@@ -178,6 +185,7 @@ mod on_windows {
         assert!(
             error.message.contains("core.longpaths")
                 && error.message.contains("Nothing was committed")
+                && error.message.contains("Sub Rosa did not commit")
                 && error.message.contains("262 > 247"),
             "{error:?}"
         );
