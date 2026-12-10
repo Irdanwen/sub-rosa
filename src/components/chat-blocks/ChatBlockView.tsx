@@ -19,6 +19,7 @@ import { FlashcardsCard } from "./FlashcardsCard";
 import { FileCard } from "./FileCard";
 import { ConnectorAppCard } from "./ConnectorAppCard";
 import { ConnectorCallCard } from "./ConnectorCallCard";
+import "../../styles/chat-sources.css";
 
 /**
  * Renders one parsed chat block (see src/lib/chat-blocks.ts). Shared by the
@@ -107,35 +108,32 @@ export function ChatBlockSkeleton() {
   );
 }
 
+/** Sources as chips (plan Finition, D2): a reply cites several, and a row
+ * per source pushed the answer down. Each chip is its title and its site;
+ * the snippet and the date live in its tooltip, the address opens on press. */
 function LinkPreviewCard({ block }: { block: LinksChatBlock }) {
   return (
-    <section className="chat-block" aria-label={block.title || t("Sources")}>
+    <section className="chat-block chat-sources" aria-label={block.title || t("Sources")}>
       {block.title ? <h4 className="chat-block-title">{block.title}</h4> : null}
-      <ul className="chat-block-rows">
+      <ul className="chat-sources-list">
         {block.links.map((link) => (
-          <li key={link.url} className="chat-block-row-with-action">
+          <li key={link.url} className="chat-source">
             <button
               type="button"
-              className="chat-block-row"
+              className="chat-source-open"
               onClick={() => void openExternalUrl(link.url)}
-              title={link.url}
+              title={[link.snippet, link.publishedAt, link.url].filter(Boolean).join("\n")}
             >
-              <span className="chat-block-row-icon" aria-hidden>
-                <IconGlobe size={16} />
+              <span className="chat-source-icon" aria-hidden>
+                <IconGlobe size={14} />
               </span>
-              <span className="chat-block-row-body">
-                <span className="chat-block-row-title">{link.title}</span>
-                <span className="chat-block-row-meta">
-                  {link.domain}
-                  {link.publishedAt ? ` · ${link.publishedAt}` : ""}
-                  {link.snippet ? ` · ${link.snippet}` : ""}
-                </span>
-              </span>
-              <span className="chat-block-row-open" aria-hidden>
-                <IconArrowUpRight size={14} />
-              </span>
+              <span className="chat-source-title">{link.title}</span>
+              {link.domain ? <span className="chat-source-domain">{link.domain}</span> : null}
             </button>
-            <SaveToggle request={linkSaveRequest(link)} className="chat-block-save" />
+            <SaveToggle
+              request={linkSaveRequest(link)}
+              className="chat-block-save chat-source-save"
+            />
           </li>
         ))}
       </ul>
