@@ -1085,3 +1085,142 @@ proof, and the audit showed three ways round it.
   - What adding them would buy is only the right to pin them and the family rule with them.
     It needs the family of the WEIGHTS (a model filed under the wrong family weakens the
     separation rule), which is why it is left to the file's owner.
+
+## Addendum 2026-12-06: builders in parallel under Windows (lot C7.7, the Windows skip lifted)
+
+Until now a launch with builders in parallel was refused under Windows at once
+(`code_team_windows_path`), and the tests of C7.7 skipped there. The reason
+given was that the git layer kept a verbatim git folder (`\\?\C:\...`). It did
+not: since `repo_git::canonical` (ADR-0124, L362) every `Location` the layer
+finds is plain wherever the place has a plain name, `Repo::open` included. The
+60 reds of the trial without the skip all came from the launch, which refused
+the folder the bench had spelled with `std::fs::canonicalize`; the product's
+command did the same (`code_team_loop_start`).
+
+- **The loop records a plain path.** The command takes its folder through
+  `repo_git::canonical` (`trees::loop_folder`), and `drive::start` writes any
+  verbatim spelling plainly where Windows has a plain name for it
+  (`trees::plain_tree`, lexical, unchanged on other systems), so a caller that
+  hands it `\\?\C:\work` still gets a loop whose paths git takes: the folder,
+  every tree's own (`git worktree add -- <path>`) and the git folders found
+  from them. A plain path only serves to talk to git; it proves nothing of
+  a folder's identity (ADR-0124). Under Unix that identity is the tree's
+  device and inode, read by descriptor. Under Windows, on this branch, a
+  tree records none (`confined::Root::identity` answers nothing there until
+  the `fix/windows-identity` lot is merged): `still_there` then falls back
+  to the folder being there, and the cleanup refuses
+  (`code_team_clean_unsupported`) rather than erase by a path it cannot
+  prove. The identity under Windows arrives with that lot, not with this
+  one.
+- **What stays refused, by name, at the launch and before anything starts:**
+  - a path still verbatim once made plain, or a device path (`\\.\C:\...`,
+    `//?/`, `\??\`, anything else that starts with two separators and is
+    not a share; `code_team_windows_path`, new sentence): Windows keeps the
+    verbatim form only past 260 characters, for a volume with no drive
+    letter, or for a name Win32 would read as another place, and git takes
+    none of them. The app's command never gives such a path (it goes through
+    `repo_git::canonical`); a direct caller of `drive::start` is refused at
+    the launch rather than at the first tree;
+  - a folder on a network share, in any spelling (`\\server\share`,
+    `\\?\UNC\...`; `code_team_windows_share`): the identity of a folder there
+    is the server's to give, so the app cannot prove a tree is the one it
+    made, and the app's git reads no global configuration where a
+    `safe.directory` could admit a share's foreign owner;
+  - a task's tree whose deepest file would pass 259 characters, or any
+    folder git makes past 247 (the tree's own, and every folder inside it
+    that holds a file: git for Windows makes each one under the limit of
+    `CreateDirectoryW`), where the repository does not set `core.longpaths`
+    to a value git reads as true (`code_team_windows_long_path`, the length
+    and the limit in the sentence; `core.longpaths=false` is a refusal).
+    Lengths are UTF-16 units, as Windows counts them. The launch reads the
+    repository's longest names at `HEAD` for the longest card id; the first
+    tree reads them again at the loop's base commit, before its row and
+    before git touches the disk, since git would otherwise make half a tree
+    and stop at "Filename too long". Once the repository sets
+    `core.longpaths`, git makes the tree whole.
+  One builder at a time is never refused for any of these.
+- **A tree git could not make is given up, by name.** Where a row is
+  already `creating` (written by a build that did not measure the folders)
+  and git still answers "Filename too long", the row goes `discarded` with
+  the named refusal as its reason, and whoever asks for that card's tree
+  again gets the same refusal without git being asked: a durable row is
+  never left `creating` for a replay to meet the same failure. Git's second
+  message is read too: where the task's branch is already there (`-b`
+  fails for that), the checkout of the branch is what says "Filename too
+  long". The branch `-b` made for the row is removed while it is empty
+  (`update-ref -d` with the base as its old value); a branch with a commit
+  of its own is kept. Any other failure of `git worktree add` (a lock
+  another tree holds, say) keeps the row `creating`, re-driven as ADR-0018
+  wants.
+- **A path made too long during the turn.** No launch check can see what a
+  builder writes: Rust writes a file of 270 characters without trouble, and
+  git then cannot stage it. A FOLDER made too long is worse: git's status
+  only warns "could not open directory", exits 0 and lists nothing under
+  it, so a commit of what it listed would merge part of the work in silence
+  (audit of this pass, pass 2, M1). Reading git's error output is not
+  enough, so before anything is staged, under Windows and without
+  `core.longpaths`, `commit_work` walks the tree itself
+  (`trees::too_long_in_tree`, through the standard library, which opens long
+  paths) and measures every name in UTF-16 units from the tree's path: a
+  folder past 247, a file or a link past 259 (the limits a tree is made
+  under, so that what is committed can always be made again as a tree). It
+  does not go into `.git`, a folder holding one, or what git ignores (`git
+  ls-files --others --ignored --directory`); an empty folder past 247 is
+  refused too, the cautious side. `commit_work` then fails whole, with the
+  refusal by name (`code_team_windows_long_path`, the name and its length
+  in the sentence) and its remedy (`core.longpaths`, or a shorter path);
+  git's "Filename too long" at the status or the staging is said the same
+  way. Nothing is committed or merged, every file stays where it was
+  written and the tree is kept for the pilot.
+- **Tests.** The skip of `parallel::tests_support::skip` under Windows is gone
+  and the bench spells its folders as the app does; the D5 test now demands
+  that the launch starts and the first tree is made on every system. The path
+  shapes and the length limit at its edges are pure tables every system runs;
+  the launch's plain record, its refusals of a share, of a long verbatim
+  path and of a device path, the loop folder's spelling, the long tree
+  (refused, then made once `core.longpaths` is set), an inner folder at 252
+  refused and at 247 taken, a `creating` row given up by name with its empty
+  branch removed, a task's branch already there with a folder too long
+  (given up by name, its commit kept), and a file and a folder made too long
+  in the turn (refused with nothing committed, then committed whole once
+  shorter, an ignored one no refusal) run under Windows. The walk itself and
+  a lock on the branch (the row stays `creating`, then the tree is made) run
+  on every system. Pure tests hold what the
+  audit's mutants showed untested: a verbatim name Win32 would change stays
+  verbatim, `core.longpaths=false` refuses, and names are counted in UTF-16
+  units. A guard makes the two cleanup tests fail if Windows records a
+  folder identity while a tree still has none (they would then check only
+  the refusal), and a tripwire fails once Windows records one at all, so the
+  merge of `fix/windows-identity` reads both again against the real
+  cleanup.
+
+## Addendum 2026-12-10: the walk leaves out only `.git` itself
+
+The audit of the Windows pass (pass 3) proved against the real git, on the
+Mac (2.50) and the PC (2.56), that git goes into a folder whose `.git` is no
+repository: a file that leads nowhere (a folder copied out of a submodule,
+`gitdir: ../../.git/modules/x`) or an empty folder. The walk of 2026-12-06
+did not: it left out every folder holding a `.git`, and every name git's
+path rules take for `.git` (its case, an invisible character, a trailing
+dot), so a folder of 262 under such a folder was neither measured nor
+listed by git, and the commit held part of the turn's work in silence.
+
+- **Only the entry named exactly `.git` is left out**, the one git leaves
+  out everywhere. A name that only looks like it is measured. A folder
+  holding a `.git` is gone into, whatever that `.git` is; a real repository
+  nested in the tree is measured too, the cautious side (git would not
+  commit its files, and such a tree is refused already as a path the
+  repository does not list as changed).
+- **The refusal says whose it is.** Past 247 a folder can still be listed
+  and committed by git; the refusal there is Sub Rosa's caution, so that
+  what is committed can be made again as a tree. The walk's sentence now
+  says Sub Rosa did not commit, and why, with the `core.longpaths` remedy;
+  git's own "Filename too long" keeps its sentence ("Git could not
+  commit").
+- **Tests** (`parallel::tests_pass8`): only `.git` itself is left out (five
+  look-alikes named at 248), a folder holding a `.git` file, an empty `.git`
+  folder or a repository is measured inside, and an accented folder is
+  taken at 247 UTF-16 units and named at 248, on every system; under
+  Windows, a folder of 262 under a `.git` that is no repository is refused
+  by name with nothing staged, then committed whole once shorter, and a
+  repository that sets `core.longpaths` commits a folder of 262 whole.

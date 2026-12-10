@@ -63,8 +63,9 @@ async fn disjoint_cards_work_at_once_each_in_its_own_tree_and_merge_in_series() 
     assert_ne!(first_two[0].tree, first_two[1].tree);
     for turn in &first_two {
         assert!(
-            turn.tree
-                .starts_with(&format!("{}/.subrosa/worktrees/", b.root.display())),
+            // By components: the tree's place is `/`-separated under a
+            // folder Windows writes with `\`.
+            std::path::Path::new(&turn.tree).starts_with(b.root.join(".subrosa").join("worktrees")),
             "{}",
             turn.tree
         );
@@ -502,7 +503,10 @@ async fn the_executor_gives_each_builder_its_own_tree_and_its_own_run() {
             call.resume.is_none(),
             "a card never resumes another's run: {call:?}"
         );
-        assert!(call.tree.contains("/.subrosa/worktrees/"));
+        assert!(call
+            .tree
+            .replace('\\', "/")
+            .contains("/.subrosa/worktrees/"));
     }
     let _ = (executor::mode_of("builder"), declared("x"));
 }

@@ -138,10 +138,10 @@ pub async fn code_team_loop_start(
         .and_then(|cycle| cycle.working_dir)
         .filter(|dir| !dir.trim().is_empty())
         .ok_or_else(|| loop_error("The mandate has no working folder."))?;
-    let tree = std::fs::canonicalize(&folder)
-        .map_err(loop_error)?
-        .to_string_lossy()
-        .into_owned();
+    // The app's spelling, plain under Windows (never `std::fs::canonicalize`,
+    // whose verbatim path git does not take).
+    let tree = crate::code::team::parallel::trees::loop_folder(std::path::Path::new(&folder))
+        .map_err(loop_error)?;
     let brief = orchestrator::turns::brief_of(std::path::Path::new(&tree));
     let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
     let quote = orchestrator::drive::start(

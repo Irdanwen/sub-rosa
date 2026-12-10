@@ -188,7 +188,8 @@ async fn a_merge_driver_the_repository_names_is_never_run_and_the_reason_is_said
     let mut config = std::fs::read_to_string(git.join("config")).unwrap();
     config.push_str(&format!(
         "[merge \"evil\"]\n\tname = evil\n\tdriver = sh -c 'touch {m}; cp %B %A' x %O %A %B\n",
-        m = marker.display()
+        // `/`: git reads a `\` in a value as an escape (Windows).
+        m = marker.display().to_string().replace('\\', "/")
     ));
     std::fs::write(git.join("config"), config).unwrap();
     std::fs::create_dir_all(git.join("info")).unwrap();
@@ -318,36 +319,31 @@ async fn a_write_to_another_cards_branch_is_seen_and_the_apps_own_moves_are_not(
 
 // --- D5: Windows ------------------------------------------------------------------------------
 
-/// Builders in parallel on this system either work, or are refused with a
-/// sentence that says why: never "the folder is on no branch" for a folder
-/// that has one. Where git takes the folder's path (everywhere but a Windows
-/// build whose git layer does not strip the verbatim prefix), the tree is made.
+/// Builders in parallel on this system work: the launch starts and the
+/// first tree is made, Windows included now that the loop records its
+/// folder plainly (the path refusals of a share or a path only the verbatim
+/// form writes are their own tests). Never "the folder is on no branch" for a
+/// folder that has one.
 #[tokio::test]
 async fn parallel_on_this_system_works_or_is_refused_in_a_clear_sentence() {
     if !git_ok() {
         eprintln!("skipped: the trusted git here is older than the app requires");
         return;
     }
-    // Where the folder is a verbatim path the launch itself refuses, at once.
-    let b = match try_bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await {
-        Ok(b) => b,
-        Err(error) => {
-            assert_eq!(error.code, "code_team_windows_path", "{error:?}");
-            assert!(error.message.contains("Windows"), "{}", error.message);
-            return;
-        }
-    };
+    let b = try_bench(&[card("alpha", &["src/a.rs"], 5.0)], 2)
+        .await
+        .unwrap_or_else(|error| panic!("the launch is refused: {error:?}"));
+    assert!(!b.root.to_string_lossy().starts_with(r"\\?\"));
     let ids = card_ids(&b.pool, &b.mandate).await;
-    match trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0]).await {
-        Ok(row) => {
-            assert_eq!(row.phase, Phase::Ready);
-            assert!(row.path().is_dir());
-        }
-        Err(error) => {
-            assert_eq!(error.code, "code_team_windows_path", "{error:?}");
-            assert!(error.message.contains("Windows"), "{}", error.message);
-        }
-    }
+    let row = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap_or_else(|error| panic!("no tree is made: {error:?}"));
+    assert_eq!(row.phase, Phase::Ready);
+    assert!(row.path().is_dir());
+    assert!(!row.root.starts_with(r"\\?\"), "{}", row.root);
+    // Git took the tree's path: it lists the tree as one of its own.
+    let listed = sh(&b.root, &["worktree", "list", "--porcelain"]);
+    assert!(listed.contains(&ids[0]), "{listed}");
 }
 
 // --- D6: the sentences of the watch and of the merge ------------------------------------------

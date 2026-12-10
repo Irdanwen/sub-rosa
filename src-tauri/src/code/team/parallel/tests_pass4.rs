@@ -7,7 +7,9 @@ use serde_json::json;
 
 use super::merge::{self, Sent};
 use super::rows;
-use super::tests_support::{bench, card, card_ids, sh, skip, Bench};
+use super::tests_support::{
+    bench, card, card_ids, cleanup_refused_without_identity, sh, skip, Bench,
+};
 use super::{clean, trees};
 use crate::code::team::orchestrator::ledger::{self, Intent};
 use crate::code::team::orchestrator::{Outcome, Phase as LoopPhase};
@@ -63,32 +65,160 @@ async fn log_of(b: &Bench) -> Vec<String> {
     out
 }
 
-// --- B1 (audit): the shapes of a verbatim path, pure, so Windows runs them too ----------------
+// --- B1 (audit): the shapes of a path git cannot take, pure, so Windows runs them too -------
 
-/// The refusal is of a verbatim path whatever follows `\\?\`: a drive in
-/// either case, a UNC share, a volume. It is pure, so the PC runs it as well.
+/// A path still verbatim after the launch made it plain (a drive in either
+/// case, a volume) has no plain name, and a device path (`\\.\`, `//?/`,
+/// `\??\`) is not one git takes; a share, in any spelling, is refused on
+/// its own. Pure, so the PC runs it as well.
 #[test]
-fn the_verbatim_refusal_reads_every_shape_of_a_verbatim_path() {
+fn the_path_refusal_reads_every_shape_of_a_path_git_cannot_take() {
+    const VERBATIM: Option<&str> = Some("code_team_windows_path");
+    const SHARE: Option<&str> = Some("code_team_windows_share");
     for (path, windows, parallel, refused) in [
-        (r"\\?\C:\p", true, 1, true),
-        (r"\\?\c:\p", true, 8, true),
-        (r"\\?\UNC\srv\share\p", true, 2, true),
-        (r"\\?\Volume{1234}\p", true, 2, true),
-        (r"\\?\C:\p", true, 0, false),
-        (r"\\?\C:\p", false, 2, false),
-        (r"\\.\C:\p", true, 2, false),
-        (r"//?/C:/p", true, 2, false),
-        (r"C:\p", true, 2, false),
-        ("", true, 2, false),
-        (r"\\?\C:\p", true, -1, false),
+        (r"\\?\C:\p", true, 1, VERBATIM),
+        (r"\\?\c:\p", true, 8, VERBATIM),
+        (r"\\?\UNC\srv\share\p", true, 2, SHARE),
+        (r"\\?\unc\srv\share\p", true, 2, SHARE),
+        (r"\\srv\share\p", true, 2, SHARE),
+        ("//srv/share/p", true, 2, SHARE),
+        (r"\\?\Volume{1234}\p", true, 2, VERBATIM),
+        (r"\\?\C:\p", true, 0, None),
+        (r"\\srv\share\p", true, 0, None),
+        (r"\\?\C:\p", false, 2, None),
+        (r"\\srv\share\p", false, 2, None),
+        (r"\\.\C:\p", true, 2, VERBATIM),
+        (r"\\.\c:\p", true, 8, VERBATIM),
+        ("//./C:/p", true, 2, VERBATIM),
+        (r"\\.\UNC\srv\share\p", true, 2, VERBATIM),
+        (r"\??\C:\p", true, 2, VERBATIM),
+        (r"\\.\C:\p", true, 0, None),
+        (r"\\.\C:\p", false, 2, None),
+        (r"//?/C:/p", true, 2, VERBATIM),
+        (r"\\?\UN", true, 2, VERBATIM),
+        (r"\\", true, 2, VERBATIM),
+        (r"\p", true, 2, None),
+        (r"C:\p", true, 2, None),
+        ("", true, 2, None),
+        (r"\\?\C:\p", true, -1, None),
     ] {
-        let got = trees::verbatim_refusal(parallel, path, windows);
+        let got = trees::path_refusal(parallel, path, windows);
         assert_eq!(
-            got.is_some(),
+            got.as_ref().map(|error| error.code.as_str()),
             refused,
             "{path:?} windows={windows} parallel={parallel}"
         );
     }
+}
+
+/// A tree past Windows' path limit is refused only where the repository does
+/// not set `core.longpaths`, and only on Windows: the folder itself (247),
+/// every folder inside it (247) and its deepest file (259), each at its
+/// edge.
+#[test]
+fn the_long_path_refusal_holds_at_the_edges_of_the_limit() {
+    const LONG: Option<&str> = Some("code_team_windows_long_path");
+    for (tree, file, folder, longpaths, windows, refused) in [
+        (200, 58, 0, false, true, None),
+        (200, 59, 0, false, true, LONG),
+        (247, 11, 0, false, true, None),
+        (247, 12, 0, false, true, LONG),
+        (248, 0, 0, false, true, LONG),
+        (200, 59, 0, true, true, None),
+        (300, 300, 0, true, true, None),
+        (200, 59, 0, false, false, None),
+        (0, 0, 0, false, true, None),
+        // A folder inside the tree: 247 at most, whatever its file.
+        (124, 129, 122, false, true, None),
+        (124, 129, 123, false, true, LONG),
+        (124, 129, 127, false, true, LONG),
+        (124, 129, 127, true, true, None),
+        (124, 129, 127, false, false, None),
+        (200, 46, 47, false, true, LONG),
+    ] {
+        let longest = trees::Longest { file, folder };
+        let got = trees::long_path_refusal(tree, longest, longpaths, windows);
+        assert_eq!(
+            got.as_ref().map(|error| error.code.as_str()),
+            refused,
+            "tree={tree} file={file} folder={folder} longpaths={longpaths} windows={windows}"
+        );
+        if let Some(error) = got {
+            let (length, limit) = if tree > trees::WINDOWS_MAX_FOLDER {
+                (tree, trees::WINDOWS_MAX_FOLDER)
+            } else if folder > 0 && tree + 1 + folder > trees::WINDOWS_MAX_FOLDER {
+                (tree + 1 + folder, trees::WINDOWS_MAX_FOLDER)
+            } else {
+                (tree + 1 + file, trees::WINDOWS_MAX_PATH)
+            };
+            let said = &error.message;
+            assert!(said.contains("core.longpaths"), "{said}");
+            assert!(said.contains(&format!("{length} characters")), "{said}");
+            assert!(said.contains(&format!("the {limit} Windows")), "{said}");
+        }
+    }
+}
+
+/// The loop records its folder in the app's spelling: the same place as the
+/// standard library's, written plainly under Windows.
+#[test]
+fn the_loop_folder_is_the_canonical_place_written_plainly() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorded = trees::loop_folder(dir.path()).unwrap();
+    assert!(!recorded.starts_with(r"\\?\"), "{recorded}");
+    assert_eq!(
+        std::fs::canonicalize(&recorded).unwrap(),
+        std::fs::canonicalize(dir.path()).unwrap()
+    );
+    if cfg!(windows) {
+        // The precondition: the standard library's spelling is verbatim.
+        let standard = std::fs::canonicalize(dir.path()).unwrap();
+        assert!(standard.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(trees::plain_tree(&standard.to_string_lossy()), recorded);
+    }
+}
+
+/// Under Windows, a repository whose deepest file fits in the folder but not
+/// in a task's tree (deeper by `.subrosa\worktrees\<card>`): without
+/// `core.longpaths` the launch and the first tree refuse it by name, with no
+/// row and nothing on the disk; once the repository sets it, git makes the
+/// tree whole.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_tree_past_the_windows_path_limit_is_refused_until_the_repository_allows_it() {
+    if skip() {
+        return;
+    }
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let root = b.root.to_string_lossy().into_owned();
+    // A name the folder holds within 259 characters, with two to spare.
+    let room = trees::WINDOWS_MAX_PATH - root.len() - 1 - "src/".len() - 2;
+    assert!(room > 60 && room < 250, "root {root}");
+    let name = format!("src/{}", "n".repeat(room));
+    write(&b.root, &name, "long\n");
+    sh(&b.root, &["add", "-A"]);
+    sh(&b.root, &["commit", "-q", "-m", "a long name"]);
+    let task: &str = &ids[0];
+
+    let at_launch = trees::launch_refusal(2, &root, &[task]).expect("refused at the launch");
+    assert_eq!(
+        at_launch.code, "code_team_windows_long_path",
+        "{at_launch:?}"
+    );
+    let error = trees::ensure(&b.pool, &b.data, &b.mandate, task)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "code_team_windows_long_path", "{error:?}");
+    assert!(rows::of_task(&b.pool, task).await.unwrap().is_none());
+    assert!(!b.root.join(".subrosa").exists());
+
+    sh(&b.root, &["config", "core.longpaths", "true"]);
+    assert!(trees::launch_refusal(2, &root, &[task]).is_none());
+    let row = trees::ensure(&b.pool, &b.data, &b.mandate, task)
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    assert!(row.path().join(&name).is_file());
 }
 
 // --- B2: past ten ignored files, the sentence says how many more ---------------------------------
@@ -158,6 +288,9 @@ async fn fourteen_ignored_files_erased_are_said_ten_named_and_four_counted() {
         .unwrap();
     assert!(merged.is_ok(), "{merged:?}");
     let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    if cleanup_refused_without_identity(&b, &row).await {
+        return;
+    }
     let cleared = clean::clear(&b.pool, &b.data, &row).await.unwrap();
     assert!(cleared.whole);
     let said = log_of(&b).await.join("\n");

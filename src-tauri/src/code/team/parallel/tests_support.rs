@@ -32,15 +32,6 @@ pub fn git_ok() -> bool {
 
 /// True when the test must stop here, having said why.
 pub fn skip() -> bool {
-    // The app's git layer finds a repository by its canonical path, which on
-    // Windows is a verbatim one (`\\?\C:\...`) that git for Windows does not
-    // take as a GIT_DIR: every git-backed flow then fails closed (the loop
-    // says the folder is on no branch). That is the layer's, older than this
-    // lot (the git panel has the same limit), and said here, not hidden.
-    if cfg!(windows) {
-        eprintln!("skipped: the app's git layer does not take Windows verbatim paths yet");
-        return true;
-    }
     if git_ok() {
         return false;
     }
@@ -91,7 +82,10 @@ pub fn repository(base: &Path) -> PathBuf {
     }
     sh(&root, &["add", "-A"]);
     sh(&root, &["commit", "-q", "-m", "start"]);
-    root.canonicalize().unwrap()
+    // The app's spelling (`repo_git::canonical`): plain under Windows, as the
+    // launch gives the loop its folder, never the verbatim one of
+    // `std::fs::canonicalize`.
+    crate::code::repo_git::canonical(root).unwrap()
 }
 
 pub fn card(title: &str, scope: &[&str], budget: f64) -> NewCard {
@@ -115,7 +109,7 @@ pub async fn try_bench(
     parallel: i64,
 ) -> Result<Bench, crate::domain::types::AppError> {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = crate::code::repo_git::canonical(dir.path()).unwrap();
     let root = repository(&base);
     let data = base.join("data");
     std::fs::create_dir_all(&data).unwrap();
@@ -147,6 +141,53 @@ pub async fn try_bench(
         pool,
         mandate,
     })
+}
+
+/// Where the system records no folder identity for a tree (Windows until
+/// `confined::Root` reads one from the file's handle: the windows-identity
+/// lot), the cleanup refuses rather than erase by a path it cannot prove,
+/// and erases nothing. True when that is the case, having checked it; never
+/// on Unix, where a tree always records its identity.
+pub async fn cleanup_refused_without_identity(b: &Bench, row: &super::rows::TreeRow) -> bool {
+    if row.identity() != Some((0, 0)) {
+        return false;
+    }
+    if let Err(why) = refusal_branch_allowed(cfg!(windows), system_identity()) {
+        panic!("{why}: {row:?}");
+    }
+    let refused = super::clean::clear(&b.pool, &b.data, row)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "code_team_clean_unsupported", "{refused:?}");
+    assert!(row.path().is_dir(), "the refused cleanup erased the tree");
+    eprintln!("the cleanup refuses here: no folder identity on this system yet");
+    true
+}
+
+/// The identity this system records for a folder made now, read as a tree's
+/// is ([`crate::code::confined::Root::identity`]).
+pub fn system_identity() -> Option<(u64, u64)> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("probe")).unwrap();
+    crate::code::confined::Root::open(dir.path())
+        .ok()
+        .and_then(|root| root.identity("probe"))
+}
+
+/// The guard of the two cleanup tests (audit of the Windows pass, B6): they
+/// may check only the refusal where the system is Windows AND records no
+/// folder identity. Once Windows records one (the windows-identity lot), a
+/// tree still without one is a regression, and a test that would silently
+/// check only the refusal fails here instead, so both are verified again
+/// against the real cleanup. Pure.
+pub fn refusal_branch_allowed(windows: bool, identity: Option<(u64, u64)>) -> Result<(), String> {
+    if !windows {
+        return Err("a tree records no identity on a system that has one".into());
+    }
+    if identity.is_some() {
+        return Err("Windows records a folder identity now, yet this tree has none: the cleanup tests would check only a refusal; verify them again against the real cleanup".into());
+    }
+    Ok(())
 }
 
 pub async fn card_ids(pool: &SqlitePool, mandate: &str) -> Vec<String> {

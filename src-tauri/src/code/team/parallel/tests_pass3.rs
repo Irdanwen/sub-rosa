@@ -8,7 +8,9 @@ use serde_json::json;
 
 use super::merge::{self, Sent};
 use super::rows;
-use super::tests_support::{bench, card, card_ids, sh, skip, Bench};
+use super::tests_support::{
+    bench, card, card_ids, cleanup_refused_without_identity, sh, skip, Bench,
+};
 use super::{clean, trees, watch};
 use crate::code::team::orchestrator::ledger::{self, Intent};
 use crate::code::team::orchestrator::{Outcome, Phase as LoopPhase};
@@ -86,7 +88,8 @@ async fn a_merge_driver_under_any_name_is_refused_as_a_driver() {
         let mut config = std::fs::read_to_string(git.join("config")).unwrap();
         config.push_str(&format!(
             "[merge \"{section}\"]\n\t{key} = sh -c 'touch {m}' x\n",
-            m = marker.display()
+            // `/`: git reads a `\` in a value as an escape (Windows).
+            m = marker.display().to_string().replace('\\', "/")
         ));
         std::fs::write(git.join("config"), config).unwrap();
         let t = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
@@ -345,6 +348,9 @@ async fn an_ignored_file_a_task_made_is_said_before_the_cleanup_erases_it() {
         .unwrap();
     assert!(merged.is_ok(), "{merged:?}");
     let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    if cleanup_refused_without_identity(&b, &row).await {
+        return;
+    }
     let cleared = clean::clear(&b.pool, &b.data, &row).await.unwrap();
     assert!(cleared.whole);
     assert!(!b.root.join(".env.local").exists());
@@ -447,49 +453,101 @@ async fn an_include_outside_the_repository_works_or_says_why() {
     }
 }
 
-// --- B6: builders in parallel refused at the launch where the path is verbatim ------------------
+// --- B6: builders in parallel refused at the launch where git cannot take the path ------------
 
+/// The launch reads the folder as it records it, plain wherever Windows has a
+/// plain name for it: what is still verbatim has none (past 260 characters,
+/// a volume with no drive letter), and a share cannot prove its trees.
 #[test]
-fn a_verbatim_path_refuses_builders_in_parallel_at_the_launch() {
+fn a_path_git_cannot_take_refuses_builders_in_parallel_at_the_launch() {
     let verbatim = r"\\?\C:\project";
-    let refused = trees::verbatim_refusal(2, verbatim, true).unwrap();
+    let refused = trees::path_refusal(2, verbatim, true).unwrap();
     assert_eq!(refused.code, "code_team_windows_path");
-    assert!(refused.message.contains("Windows"), "{}", refused.message);
-    // One builder at a time, another system, another path: allowed.
-    assert!(trees::verbatim_refusal(0, verbatim, true).is_none());
-    assert!(trees::verbatim_refusal(2, verbatim, false).is_none());
-    assert!(trees::verbatim_refusal(2, r"C:\project", true).is_none());
-    assert!(trees::verbatim_refusal(2, "/home/me/project", true).is_none());
+    assert!(
+        refused.message.contains("git does not take"),
+        "{}",
+        refused.message
+    );
+    let share = trees::path_refusal(2, r"\\srv\share\project", true).unwrap();
+    assert_eq!(share.code, "code_team_windows_share");
+    assert!(share.message.contains("network share"), "{}", share.message);
+    // One builder at a time, another system, a plain path: allowed.
+    assert!(trees::path_refusal(0, verbatim, true).is_none());
+    assert!(trees::path_refusal(2, verbatim, false).is_none());
+    assert!(trees::path_refusal(2, r"C:\project", true).is_none());
+    assert!(trees::path_refusal(2, "/home/me/project", true).is_none());
 }
 
-/// Through the launch itself, where the path is verbatim (Windows): nothing is
-/// started, and one builder at a time still starts. The path is written out, so
-/// the test holds after the git layer stops giving verbatim paths.
+/// Through the launch itself (Windows): a verbatim spelling of a place with a
+/// plain name starts, and the loop records the plain one; a share and a path
+/// only the verbatim form can write are refused, with nothing started.
 #[cfg(windows)]
 #[tokio::test]
-async fn a_launch_with_builders_in_parallel_on_a_verbatim_path_is_refused_at_once() {
+async fn a_launch_with_builders_in_parallel_records_a_plain_path_or_is_refused_at_once() {
     use crate::code::team::orchestrator::drive;
     use crate::code::team::orchestrator::test_support::{mandate, pool, price_of, seats};
-    let pool = pool().await;
-    mandate(&pool, "m77").await;
-    crate::code::team::cards::create(&pool, "m77", &[card("only", &["src/a.rs"], 5.0)], 1_000.0)
+    async fn start(tree: &str, parallel: i64) -> (sqlx_sqlite::SqlitePool, Result<(), String>) {
+        let pool = pool().await;
+        mandate(&pool, "m77").await;
+        crate::code::team::cards::create(
+            &pool,
+            "m77",
+            &[card("only", &["src/a.rs"], 5.0)],
+            1_000.0,
+        )
         .await
         .unwrap();
-    let seated = seats();
-    let launch = |parallel| drive::Launch {
-        mandate_id: "m77",
-        composition: "power",
-        seats: &seated,
-        tree: r"\\?\C:\project",
-        brief: "A small Rust project.",
-        parallel,
-        confirmed: true,
-        surface_listening: true,
-    };
-    let error = drive::start(&pool, &price_of, &launch(2))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, "code_team_windows_path", "{error:?}");
+        let seated = seats();
+        let launch = drive::Launch {
+            mandate_id: "m77",
+            composition: "power",
+            seats: &seated,
+            tree,
+            brief: "A small Rust project.",
+            parallel,
+            confirmed: true,
+            surface_listening: true,
+        };
+        let started = drive::start(&pool, &price_of, &launch)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.code);
+        (pool, started)
+    }
+    async fn recorded(pool: &sqlx_sqlite::SqlitePool) -> Option<String> {
+        sqlx::query::query("SELECT tree FROM code_team_loops WHERE mandate_id = 'm77'")
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+            .map(|row| sqlx::row::Row::get(&row, "tree"))
+    }
+    let (pool, started) = start(r"\\?\C:\project", 2).await;
+    assert_eq!(started, Ok(()));
+    assert_eq!(recorded(&pool).await.as_deref(), Some(r"C:\project"));
+
+    let (pool, started) = start(r"\\?\UNC\srv\share\project", 2).await;
+    assert_eq!(started, Err("code_team_windows_share".to_string()));
+    assert!(recorded(&pool).await.is_none());
     assert!(rows::settings(&pool, "m77").await.unwrap().is_none());
-    drive::start(&pool, &price_of, &launch(0)).await.unwrap();
+
+    let long = format!(r"\\?\C:\{}", "a".repeat(300));
+    let (pool, started) = start(&long, 2).await;
+    assert_eq!(started, Err("code_team_windows_path".to_string()));
+    assert!(recorded(&pool).await.is_none());
+
+    // A device path (`\\.\C:\...`) is refused by name at the launch, not
+    // left to fail at the first tree (audit of the Windows pass, B3).
+    for device in [r"\\.\C:\project", "//./C:/project", r"\??\C:\project"] {
+        let (pool, started) = start(device, 2).await;
+        assert_eq!(
+            started,
+            Err("code_team_windows_path".to_string()),
+            "{device}"
+        );
+        assert!(recorded(&pool).await.is_none(), "{device}");
+    }
+
+    // One builder at a time still starts there.
+    let (_pool, started) = start(&long, 0).await;
+    assert_eq!(started, Ok(()));
 }
