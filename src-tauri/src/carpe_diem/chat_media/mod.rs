@@ -243,7 +243,7 @@ async fn recent_images(app: &AppHandle) -> Vec<Value> {
             .iter()
             .any(|ext| lowered.ends_with(ext))
     });
-    entries.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.modified_ms));
     entries
         .into_iter()
         .take(RECENT_IMAGES)
