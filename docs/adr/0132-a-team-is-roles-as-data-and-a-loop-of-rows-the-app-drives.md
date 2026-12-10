@@ -1193,3 +1193,34 @@ command did the same (`code_team_loop_start`).
   the refusal), and a tripwire fails once Windows records one at all, so the
   merge of `fix/windows-identity` reads both again against the real
   cleanup.
+
+## Addendum 2026-12-10: the walk leaves out only `.git` itself
+
+The audit of the Windows pass (pass 3) proved against the real git, on the
+Mac (2.50) and the PC (2.56), that git goes into a folder whose `.git` is no
+repository: a file that leads nowhere (a folder copied out of a submodule,
+`gitdir: ../../.git/modules/x`) or an empty folder. The walk of 2026-12-06
+did not: it left out every folder holding a `.git`, and every name git's
+path rules take for `.git` (its case, an invisible character, a trailing
+dot), so a folder of 262 under such a folder was neither measured nor
+listed by git, and the commit held part of the turn's work in silence.
+
+- **Only the entry named exactly `.git` is left out**, the one git leaves
+  out everywhere. A name that only looks like it is measured. A folder
+  holding a `.git` is gone into, whatever that `.git` is; a real repository
+  nested in the tree is measured too, the cautious side (git would not
+  commit its files, and such a tree is refused already as a path the
+  repository does not list as changed).
+- **The refusal says whose it is.** Past 247 a folder can still be listed
+  and committed by git; the refusal there is Sub Rosa's caution, so that
+  what is committed can be made again as a tree. The walk's sentence now
+  says Sub Rosa did not commit, and why, with the `core.longpaths` remedy;
+  git's own "Filename too long" keeps its sentence ("Git could not
+  commit").
+- **Tests** (`parallel::tests_pass8`): only `.git` itself is left out (five
+  look-alikes named at 248), a folder holding a `.git` file, an empty `.git`
+  folder or a repository is measured inside, and an accented folder is
+  taken at 247 UTF-16 units and named at 248, on every system; under
+  Windows, a folder of 262 under a `.git` that is no repository is refused
+  by name with nothing staged, then committed whole once shorter, and a
+  repository that sets `core.longpaths` commits a folder of 262 whole.
