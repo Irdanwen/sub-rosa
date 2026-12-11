@@ -1232,7 +1232,14 @@ listed by git, and the commit held part of the turn's work in silence.
   link), is measured as a file and never gone into, so the walk never
   leaves the tree nor loops. This held already; a test now holds it, where
   the audit's mutant (the walk follows links) was killed only by accident
-  under Windows and would have lived on the Mac.
+  under Windows and would have lived on the Mac. On the build PC (Windows
+  11, build 26200) the system itself refuses to follow a link a user made,
+  a junction or a directory symbolic link alike: opening through it fails
+  with `ERROR_UNTRUSTED_MOUNT_POINT` (448), though the process asks for no
+  such policy (probes of 2026-12-11). There a walk that tried to follow a
+  link would find nothing behind it, so no test on that machine can tell
+  it from one that does not; the mutant is killed where links are followed
+  (the Mac, Linux), and the test there takes only that refusal.
 - **The refusal says whose it is.** Past 247 a folder can still be listed
   and committed by git; the refusal there is Sub Rosa's caution, so that
   what is committed can be made again as a tree. The walk's sentence now
@@ -1252,7 +1259,8 @@ listed by git, and the commit held part of the turn's work in silence.
   the real git, a submodule initialised in the tree is read from the index,
   its ignored folder of 300 holds nothing back, and a false `.git` file and
   an untracked clone are still measured inside; a link to a folder outside
-  the tree and a link to the tree itself (a symbolic link, a junction under
-  Windows) are not followed, and on Unix a link of 250 is taken as a file.
+  the tree and a link to the tree itself (symbolic links, and under Windows
+  junctions and a directory symbolic link) are not followed, and a link of
+  250 is taken as a file.
   Under Windows, the audit's case: a submodule holding a folder of 262 it
   ignores, beside a change of `src/a.rs`, commits `src/a.rs` alone.
