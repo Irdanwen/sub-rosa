@@ -212,6 +212,23 @@ fn assert_a_link(link: &Path) {
     assert!(kind.is_symlink(), "{} is no link: {kind:?}", link.display());
 }
 
+/// `folder` reached through `link`: a folder, or under Windows the refusal
+/// to follow a link a user made (448, see below), and nothing else.
+fn crossed(link: &Path, folder: &str) {
+    match std::fs::metadata(link.join(folder)) {
+        Ok(meta) => assert!(meta.is_dir(), "{}", link.display()),
+        Err(error) => {
+            assert!(cfg!(windows), "{}: {error}", link.display());
+            assert_eq!(
+                error.raw_os_error(),
+                Some(448),
+                "{}: {error}",
+                link.display()
+            );
+        }
+    }
+}
+
 fn unlink(link: &Path) {
     #[cfg(unix)]
     std::fs::remove_file(link).unwrap();
@@ -223,15 +240,19 @@ fn unlink(link: &Path) {
 /// walk follows none, so it names nothing and ends, and the folder outside
 /// is left as it was. On Unix they are symbolic links. Under Windows the
 /// folder outside is reached by a junction and by a symbolic link, and the
-/// tree by a junction: the PC's builder may not cross a junction a user made
-/// (`ERROR_UNTRUSTED_MOUNT_POINT`, 448, which uv met there too), so a walk
-/// that followed one would find nothing behind it, and the symbolic link is
-/// what proves the walk does not follow. Through a link, a folder of 245
-/// holds a file of 266, named if the link were followed, while every path
-/// the test itself opens stays short: the tree sits 200 units deep, the
-/// folder outside near the top of the same temporary folder. On Unix, a
-/// link of 250 is measured as a file (within 259), never as a folder (past
-/// 247).
+/// tree by a junction. Through a link, a folder of 245 holds a file of 266,
+/// named if the link were followed, while every path the test itself opens
+/// stays short: the tree sits 200 units deep, the folder outside near the
+/// top of the same temporary folder. A link of 250 is measured as a file
+/// (within 259), never as a folder (past 247).
+///
+/// The PC's builder (Windows 11, build 26200) may not follow a link a user
+/// made, a junction or a symbolic link: opening through it fails with
+/// `ERROR_UNTRUSTED_MOUNT_POINT` (448), the refusal uv met there too, though
+/// the process asks for no such policy (probes of 2026-12-11). There a link
+/// leads nowhere, so this test proves the walk leaves it alone but cannot
+/// tell a walk that tries to follow it; where the system follows links
+/// (Unix, a Windows that trusts them), it does.
 #[test]
 fn the_walk_follows_no_link_and_never_leaves_the_tree() {
     let none = HashSet::new();
@@ -261,7 +282,7 @@ fn the_walk_follows_no_link_and_never_leaves_the_tree() {
     let made = symlink(&sym, &outside);
     assert!(made || cfg!(windows));
     if made {
-        assert!(sym.join(&folder).is_dir());
+        crossed(&sym, &folder);
         links.push(sym);
     }
     #[cfg(unix)]
@@ -274,10 +295,7 @@ fn the_walk_follows_no_link_and_never_leaves_the_tree() {
     {
         let out = tree.join("out");
         junction(&out, &outside);
-        match std::fs::metadata(out.join(&folder)) {
-            Ok(meta) => assert!(meta.is_dir()),
-            Err(error) => assert_eq!(error.raw_os_error(), Some(448), "{error}"),
-        }
+        crossed(&out, &folder);
         links.push(out);
         let round = tree.join("round");
         junction(&round, tree);
@@ -286,10 +304,8 @@ fn the_walk_follows_no_link_and_never_leaves_the_tree() {
 
     assert_eq!(trees::too_long_in_tree(tree, &none, &none), None);
 
-    #[cfg(unix)]
-    {
-        let long = tree.join("k".repeat(250 - 200 - 1));
-        assert!(symlink(&long, &outside));
+    let long = tree.join("k".repeat(250 - 200 - 1));
+    if symlink(&long, &outside) {
         assert_eq!(trees::too_long_in_tree(tree, &none, &none), None);
         unlink(&long);
     }
