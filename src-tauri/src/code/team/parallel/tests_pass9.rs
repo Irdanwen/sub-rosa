@@ -218,13 +218,13 @@ fn crossed(link: &Path, folder: &str) {
     match std::fs::metadata(link.join(folder)) {
         Ok(meta) => assert!(meta.is_dir(), "{}", link.display()),
         Err(error) => {
-            assert!(cfg!(windows), "{}: {error}", link.display());
-            assert_eq!(
-                error.raw_os_error(),
-                Some(448),
-                "{}: {error}",
-                link.display()
-            );
+            // Only Windows may refuse, and only so: elsewhere no code is read.
+            let code = if cfg!(windows) {
+                error.raw_os_error()
+            } else {
+                None
+            };
+            assert_eq!(code, Some(448), "{}: {error}", link.display());
         }
     }
 }
