@@ -1233,13 +1233,20 @@ listed by git, and the commit held part of the turn's work in silence.
   leaves the tree nor loops. This held already; a test now holds it, where
   the audit's mutant (the walk follows links) was killed only by accident
   under Windows and would have lived on the Mac. On the build PC (Windows
-  11, build 26200) the system itself refuses to follow a link a user made,
-  a junction or a directory symbolic link alike: opening through it fails
-  with `ERROR_UNTRUSTED_MOUNT_POINT` (448), though the process asks for no
-  such policy (probes of 2026-12-11). There a walk that tried to follow a
-  link would find nothing behind it, so no test on that machine can tell
-  it from one that does not; the mutant is killed where links are followed
-  (the Mac, Linux), and the test there takes only that refusal.
+  11, build 26200) a link a user made, a junction or a directory symbolic
+  link alike, is not followed: opening through it fails with
+  `ERROR_UNTRUSTED_MOUNT_POINT` (448). This is not Windows refusing a
+  user's links in general, and not what the desktop app meets: the SSH
+  session the build runs in applies the redirection trust policy
+  (RedirectionGuard, `ProcessRedirectionTrustPolicy` read as `flags=0x1`,
+  enforced) to its whole chain, from the session's `sshd.exe` down to the
+  test, and that policy refuses a mount point made by a user who is no
+  administrator; the system's own links are followed there (audit probes
+  of 2026-12-11; a first probe had read the failure of the call itself as
+  a policy of 0). There a walk that tried to follow a link would find
+  nothing behind it, so no test on that machine can tell it from one that
+  does not; the mutant is killed where links are followed (the Mac,
+  Linux), and the test there takes only that refusal.
 - **The refusal says whose it is.** Past 247 a folder can still be listed
   and committed by git; the refusal there is Sub Rosa's caution, so that
   what is committed can be made again as a tree. The walk's sentence now
@@ -1258,9 +1265,19 @@ listed by git, and the commit held part of the turn's work in silence.
   a `.git` next to it that the index does not hold is gone into; against
   the real git, a submodule initialised in the tree is read from the index,
   its ignored folder of 300 holds nothing back, and a false `.git` file and
-  an untracked clone are still measured inside; a link to a folder outside
+  an untracked clone are still measured inside; against the real git, a
+  submodule taken out of the index (`git rm --cached`) and emptied of its
+  `.git`, which git commits as an ordinary folder though HEAD still holds
+  the link, is gone into and a path of 300 under it named (the index is
+  read, not HEAD); a link to a folder outside
   the tree and a link to the tree itself (symbolic links, and under Windows
   junctions and a directory symbolic link) are not followed, and a link of
   250 is taken as a file.
   Under Windows, the audit's case: a submodule holding a folder of 262 it
   ignores, beside a change of `src/a.rs`, commits `src/a.rs` alone.
+  The tests against the real git return early, saying "skipped", where
+  the git the app trusts is older than 2.42: on the NUC the app trusts the
+  system's `/usr/bin/git` (Debian, 2.39), so they are skipped there in
+  silence (the captured output counts them "ok") although the lane has a
+  git 2.47. Their proof comes from the Mac and the PC; the NUC runs the
+  pure tests and the test of the links.
