@@ -169,6 +169,58 @@ async fn a_submodule_is_read_from_the_index_and_a_false_dot_git_still_measured()
     assert_eq!(trees::submodule_names(&repo), set(&["vendor/lib/"]));
 }
 
+/// Against the real git, on every system (audit of the lows, 2026-12-11):
+/// a submodule taken out of the index (`git rm --cached`) and emptied of its
+/// `.git` is an ordinary folder, and git commits what it holds, though HEAD
+/// still holds it as a submodule. The walk reads the index, not HEAD, so it
+/// goes in and names the path of 300 under it. Kills the mutant that reads
+/// the submodules from HEAD (`ls-tree -r -z HEAD`).
+#[tokio::test]
+async fn a_submodule_taken_out_of_the_index_and_emptied_of_its_dot_git_is_measured_inside() {
+    if skip() {
+        return;
+    }
+    let outside = tempfile::tempdir().unwrap();
+    let (b, t, _) = with_a_submodule(outside.path()).await;
+    let path = t.path();
+    let repo = trees::open(&path, &b.data).unwrap();
+    sh(&path, &["rm", "--cached", "-q", "vendor/lib"]);
+    let dot_git = path.join("vendor/lib/.git");
+    if dot_git.is_dir() {
+        std::fs::remove_dir_all(&dot_git).unwrap();
+    } else {
+        std::fs::remove_file(&dot_git).unwrap();
+    }
+
+    // HEAD still holds the submodule, the index no longer does, and git
+    // takes the folder for an ordinary one whose files it would commit.
+    assert!(
+        sh(&path, &["ls-tree", "HEAD", "vendor/lib"]).starts_with("160000 "),
+        "HEAD"
+    );
+    assert_eq!(sh(&path, &["ls-files", "--stage", "--", "vendor/lib"]), "");
+    assert_eq!(
+        sh(
+            &path,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--",
+                "vendor/lib/index.js"
+            ]
+        ),
+        "?? vendor/lib/index.js"
+    );
+    assert_eq!(trees::submodule_names(&repo), HashSet::new());
+
+    let deep = spread(&path, "vendor/lib/", 'd', 300);
+    write(&path, &format!("{deep}/long.rs"), "x\n");
+    let error = trees::made_too_long(&repo, &path).expect("the former submodule is measured");
+    assert_eq!(error.code, trees::LONG_PATH);
+    assert!(error.message.contains("vendor/lib/d"), "{error:?}");
+}
+
 // --- Low 2: a link, a junction under Windows, is never followed --------------------------------
 
 /// A symbolic link at `link` to the folder `target`; under Windows it needs
@@ -246,13 +298,17 @@ fn unlink(link: &Path) {
 /// top of the same temporary folder. A link of 250 is measured as a file
 /// (within 259), never as a folder (past 247).
 ///
-/// The PC's builder (Windows 11, build 26200) may not follow a link a user
-/// made, a junction or a symbolic link: opening through it fails with
-/// `ERROR_UNTRUSTED_MOUNT_POINT` (448), the refusal uv met there too, though
-/// the process asks for no such policy (probes of 2026-12-11). There a link
-/// leads nowhere, so this test proves the walk leaves it alone but cannot
-/// tell a walk that tries to follow it; where the system follows links
-/// (Unix, a Windows that trusts them), it does.
+/// On the build PC (Windows 11, build 26200) a link a user made, a junction
+/// or a symbolic link, is not followed: opening through it fails with
+/// `ERROR_UNTRUSTED_MOUNT_POINT` (448), the refusal uv met there too. Not
+/// Windows in general: the SSH session the suite runs in enforces the
+/// redirection trust policy (`flags=0x1`) on its whole chain, from its
+/// `sshd.exe` down to this test, and the policy refuses a mount point a user
+/// who is no administrator made; the system's own links are followed there
+/// (audit probes of 2026-12-11). There a link leads nowhere, so this test
+/// proves the walk leaves it alone but cannot tell a walk that tries to
+/// follow it; where links are followed (Unix, a Windows process without that
+/// policy, as the desktop app), it does.
 #[test]
 fn the_walk_follows_no_link_and_never_leaves_the_tree() {
     let none = HashSet::new();
