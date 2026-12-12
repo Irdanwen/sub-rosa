@@ -1581,10 +1581,11 @@ export function AgentWorkspace({
     },
     onTurnEnded: (storedSessionId) => {
       // The diagnostic turn is over (even on error): let the user append
-      // anything the summary surfaced before sending the bundled report. Its
-      // reply settles through the post-turn series, like any other.
-      promotePendingIssueReportToReview(storedSessionId, { queueDiagnosisRefresh: true });
-      postTurnRefresher.schedule(storedSessionId);
+      // anything the summary surfaced before sending the bundled report.
+      const promotedIssueReport = promotePendingIssueReportToReview(storedSessionId, {
+        queueDiagnosisRefresh: true,
+      });
+      if (!promotedIssueReport) postTurnRefresher.schedule(storedSessionId);
     },
   });
   const {

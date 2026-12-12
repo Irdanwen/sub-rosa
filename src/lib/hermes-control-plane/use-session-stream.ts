@@ -117,13 +117,19 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     return true;
   }
 
-  // A turn the gateway starts on its own runs on a prompt Hermes has not
-  // stored yet: its opening frame carries the latest stored prompt, so the
-  // stored rows before its own are never taken for its own (live-turn-overlap).
+  // A turn the gateway starts on its own runs on a prompt Hermes stores about
+  // when it starts, before or after this frame. Its opening frame carries the
+  // latest prompt already answered: the turn's own prompt is a later one, so
+  // the stored rows before it are never taken for its own (live-turn-overlap).
   function chainedTurnStart(sessionId: string, event: LiveHermesEvent): LiveHermesEvent {
-    const prompt = [...storedMessages(sessionId)].reverse().find(({ role }) => role === "user");
-    if (!prompt) return event;
-    return { ...event, payload: { ...(event.payload ?? {}), [CHAINED_AFTER_PROMPT]: prompt.id } };
+    let prompt: string | undefined;
+    let answered: string | undefined;
+    for (const message of storedMessages(sessionId)) {
+      if (message.role === "user") prompt = message.id;
+      else if (message.role === "assistant" && prompt) answered = prompt;
+    }
+    if (!answered) return event;
+    return { ...event, payload: { ...(event.payload ?? {}), [CHAINED_AFTER_PROMPT]: answered } };
   }
 
   function liveErrorsOfCurrentTurn(sessionId: string) {

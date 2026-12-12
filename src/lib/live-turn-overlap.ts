@@ -38,8 +38,8 @@ type TurnWindow = { start: number; end: number };
 const TURN_FRAME = /^(message|thinking|reasoning|tool|subagent|approval|clarify|sudo|secret)\./;
 
 /** Marks the opening frame of a turn the gateway started on its own (a
- * finished background job, the goal loop) with the latest stored prompt at
- * that moment: the turn's own prompt is stored after it. */
+ * finished background job, the goal loop) with the latest prompt already
+ * answered at that moment: the turn's own prompt is a later one. */
 export const CHAINED_AFTER_PROMPT = "subrosa_after_prompt";
 
 function opensTurn(turn: LiveTurn) {
@@ -164,9 +164,19 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
    * prompt this app sent after a live turn began is not that turn's: it is a
    * later one (sent during or after it), so it bounds the turn instead. */
   function turnWindows(messages: HermesSessionMessage[], turns: LiveTurn[]): TurnWindow[] {
+    // A sent prompt whose stored copy has come back (the same words) but was
+    // not yet recognized as such is one prompt, not two.
+    const storedPrompts = new Set(
+      messages
+        .filter((message) => deps.isPrompt(message) && deps.pendingSentAt(message) === undefined)
+        .map((message) => deps.storedText(message)),
+    );
     const prompts: number[] = [];
     messages.forEach((message, index) => {
-      if (deps.isPrompt(message)) prompts.push(index);
+      if (!deps.isPrompt(message)) return;
+      const sent = deps.pendingSentAt(message) !== undefined;
+      if (sent && storedPrompts.has(deps.storedText(message))) return;
+      prompts.push(index);
     });
     const windows: TurnWindow[] = new Array(turns.length);
     let end = messages.length;

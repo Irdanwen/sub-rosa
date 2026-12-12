@@ -5007,14 +5007,24 @@ describe("AgentWorkspace", () => {
     // ...and the store catches up just after it.
     mocks.listHermesSessionMessages.mockResolvedValue([
       { id: "m1", role: "user", content: "first question", timestamp: askedAt },
-      { id: "m2", role: "assistant", content: "Stored reply.", timestamp: askedAt },
+      { id: "m2", role: "assistant", content: "Streamed reply.", timestamp: askedAt },
     ]);
 
-    // A retry picks it up, and the stored copy replaces the live one.
-    expect(await screen.findByText("Stored reply.", {}, { timeout: 2500 })).toBeInTheDocument();
-    expect(screen.queryByText("Streamed reply.")).toBeNull();
+    // A retry picks it up, and the stored copy replaces the live one: the
+    // reply is shown once, word for word. (A stored copy that does not
+    // contain the streamed reply never replaces it: chat-live-settle.test.ts.)
+    const fetchesBeforeCatchUp = mocks.listHermesSessionMessages.mock.calls.length;
+    await waitFor(
+      () =>
+        expect(mocks.listHermesSessionMessages.mock.calls.length).toBeGreaterThan(
+          fetchesBeforeCatchUp,
+        ),
+      { timeout: 2500 },
+    );
+    await waitFor(() => expect(screen.getAllByText("Streamed reply.")).toHaveLength(1));
 
     // Once the stored reply is seen, the retries stop.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
     const fetchesAfterCatchUp = mocks.listHermesSessionMessages.mock.calls.length;
     await act(() => new Promise((resolve) => setTimeout(resolve, 2300)));
     expect(mocks.listHermesSessionMessages.mock.calls.length).toBe(fetchesAfterCatchUp);
