@@ -4,6 +4,7 @@ import {
   appendLiveHermesEvent,
   buildHermesSessionChatTurns,
   type LiveHermesEvent,
+  turnRunning,
 } from "../lib/agent-chat-runtime";
 import {
   createPostTurnRefresher,
@@ -12,7 +13,7 @@ import {
   settleLiveFrames,
 } from "../lib/post-turn-refresh";
 import recordedRun from "../lib/code/fixtures/hermes-v0.19-run.frames.json";
-import { CHAINED_AFTER_PROMPT } from "../lib/live-turn-overlap";
+import { CHAINED_AFTER_PROMPT, STOPPED_TURN } from "../lib/live-turn-overlap";
 import type { HermesSessionMessage } from "../lib/tauri";
 
 // The chat must never erase what it has shown. A tool-using turn reaches the
@@ -522,7 +523,7 @@ describe("settleLiveFrames", () => {
     expect(settleLiveFrames(chained, [user, final])).toEqual({ frames: chained, settled: true });
   });
 
-  it("keeps a turn that died mid-loop live until the next send", () => {
+  it("settles a turn that died mid-loop on what Hermes stored, keeping its error", () => {
     const died = [
       frame("message.delta", { text: "Je lance la commande." }, 1),
       frame("message.interim", { text: "Je lance la commande.", already_streamed: true }, 2),
@@ -541,7 +542,9 @@ describe("settleLiveFrames", () => {
       },
       { id: "t", role: "tool", tool_call_id: "c1", content: "ok", timestamp: BASE_S + 4 },
     ];
-    expect(settleLiveFrames(died, stored)).toEqual({ frames: died, settled: false });
+    // Hermes will store nothing more for it: its stored steps replace the
+    // live copy, and the failure, never stored, stays.
+    expect(settleLiveFrames(died, stored)).toEqual({ frames: [died[4]], settled: true });
     expect(liveFramesForNewPrompt(died, stored, { turnInProgress: false })).toEqual([]);
   });
 
@@ -709,6 +712,66 @@ describe("prompts that are not the person's", () => {
       { id: "f2", role: "assistant" as const, content: "C'est fait." },
     ];
     expect(settleLiveFrames(chained, stored)).toEqual({ frames: [], settled: true });
+  });
+});
+
+describe("a turn that failed or was stopped", () => {
+  const user: HermesSessionMessage = { id: "u", role: "user", content: "Go", timestamp: BASE_S };
+  const frame = (type: string, payload: Record<string, unknown>, second: number) => ({
+    type,
+    session_id: SESSION,
+    payload,
+    receivedAt: new Date((BASE_S + second) * 1000).toISOString(),
+  });
+  const steps = [
+    frame("message.start", {}, 1),
+    frame("message.delta", { text: "Je lance la commande." }, 2),
+    frame("message.interim", { text: "Je lance la commande." }, 3),
+    frame("tool.start", { tool_id: "call_1", name: "terminal" }, 4),
+  ];
+  const stored: HermesSessionMessage[] = [
+    user,
+    {
+      id: "a",
+      role: "assistant",
+      content: "Je lance la commande.",
+      tool_calls: [{ id: "call_1" }],
+    },
+    { id: "t", role: "tool", tool_call_id: "call_1", content: "[Command interrupted]" },
+  ];
+
+  it("lets the stored copy replace a stopped turn, its interrupted result shown", () => {
+    expect(turnRunning(steps)).toBe(true);
+    // What stopHermesSession records before it lets the listener go.
+    const stopped = [...steps, frame("message.complete", { [STOPPED_TURN]: true }, 5)];
+    expect(turnRunning(stopped)).toBe(false);
+    expect(settleLiveFrames(stopped, stored)).toEqual({ frames: [], settled: true });
+    const parts = buildHermesSessionChatTurns(stored, []).flatMap((turn) => turn.parts);
+    expect(parts.some((part) => "text" in part && part.text.includes("interrupted"))).toBe(true);
+  });
+
+  it("never keeps a failed turn above the next prompt", () => {
+    const failed = [
+      ...steps,
+      frame("tool.complete", { tool_id: "call_1", name: "terminal", result: "ok" }, 5),
+      frame("message.complete", { text: "Error: Invalid API response", status: "error" }, 6),
+    ];
+    // Its last words are never stored: a send does not wait for them.
+    expect(liveFramesForNewPrompt(failed, stored, { turnInProgress: false })).toEqual([]);
+  });
+
+  it("drops a finished turn once Hermes stored a later prompt", () => {
+    const finished = [
+      ...steps,
+      frame("tool.complete", { tool_id: "call_1", name: "terminal", result: "ok" }, 5),
+      frame("message.delta", { text: "Une réponse jamais stockée." }, 6),
+      frame("message.complete", { text: "Une réponse jamais stockée.", status: "complete" }, 7),
+    ];
+    const later = [...stored, { id: "u2", role: "user" as const, content: "Réessaie." }];
+    const next = [frame("message.start", {}, 9), frame("message.delta", { text: "Bien" }, 10)];
+    expect(settleLiveFrames(finished, stored).settled).toBe(false);
+    // Kept, it would render below the stored prompt; the next turn stays.
+    expect(settleLiveFrames([...finished, ...next], later).frames).toEqual(next);
   });
 });
 

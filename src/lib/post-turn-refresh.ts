@@ -46,10 +46,12 @@ export function settleLiveFrames(
 ): { frames: LiveHermesEvent[]; settled: boolean } {
   const kept: LiveHermesEvent[] = [];
   let settled = true;
-  for (const { turn, opens, covered } of coveredTurns(stored, frames)) {
+  for (const { turn, opens, covered, laterStored } of coveredTurns(stored, frames)) {
     // Frames that open no turn (the `session.info` the gateway sends after
-    // one) go with the turn they follow; a failure among them stays.
-    if (!opens || (turn.closed && covered)) {
+    // one) go with the turn they follow; a failure among them stays. A turn
+    // over once Hermes stored a later prompt goes too: kept, it would render
+    // below that prompt, and Hermes will store nothing more for it.
+    if (!opens || (turn.closed && (covered || laterStored))) {
       kept.push(...currentTurnLiveErrors(turn.frames, stored));
       continue;
     }
@@ -80,7 +82,9 @@ export function liveFramesForNewPrompt(
   if (!frames.length) return frames;
   const turns = coveredTurns(stored, frames);
   const finished = turns.filter(({ turn }) => turn.closed).at(-1);
-  const waiting = finished && !finished.replyStored ? finished.turn : undefined;
+  // Only a reply that ended normally is still to be stored; a stopped or
+  // failed turn's last words never will be.
+  const waiting = finished && finished.clean && !finished.replyStored ? finished.turn : undefined;
   const last = turns.at(-1)?.turn;
   const running = last?.closed === false ? last : undefined;
   const kept = [

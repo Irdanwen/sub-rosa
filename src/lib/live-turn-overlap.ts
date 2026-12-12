@@ -44,7 +44,9 @@ const TURN_FRAME = /^(message|thinking|reasoning|tool|subagent|approval|clarify|
 export const CHAINED_AFTER_PROMPT = "subrosa_after_prompt";
 
 function opensTurn(turn: LiveTurn) {
-  return turn.frames.some((event) => TURN_FRAME.test(event.type));
+  return turn.frames.some(
+    (event) => TURN_FRAME.test(event.type) && event.type !== "message.complete",
+  );
 }
 
 function chainedAfterPrompt(turn: LiveTurn): string | undefined {
@@ -54,6 +56,36 @@ function chainedAfterPrompt(turn: LiveTurn): string | undefined {
   }
   return undefined;
 }
+
+/** What `coveredTurns` says of one live turn. */
+export type CoveredTurn = {
+  turn: LiveTurn;
+  /** It holds frames of a turn proper (not only `session.info` or a failure). */
+  opens: boolean;
+  /** It ended on a normal `message.complete` (not stopped, not failed). */
+  clean: boolean;
+  /** Hermes has stored a later prompt: this turn is history now. */
+  laterStored: boolean;
+  /** Its stored rows hold everything it shows. */
+  covered: boolean;
+  /** Its last text (the reply proper) is stored. */
+  replyStored: boolean;
+};
+
+/** A turn that ended on a normal `message.complete`, rather than on an error,
+ * a failed completion, or the stop the app records for it. */
+function endedCleanly(turn: LiveTurn) {
+  const last = turn.frames.at(-1);
+  if (last?.type !== "message.complete") return false;
+  const payload = last.payload as Record<string, unknown> | undefined;
+  if (payload?.[STOPPED_TURN] === true) return false;
+  return payload?.status === undefined || payload.status === "complete";
+}
+
+/** Marks the `message.complete` the app records when the person stops a turn
+ * (the listener goes before any terminal frame can arrive). It carries no
+ * text, so it renders nothing. */
+export const STOPPED_TURN = "subrosa_stopped";
 
 /** The chat runtime's own reading of each side, so the overlap sees exactly
  * what the render shows. */
@@ -293,16 +325,29 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
    * below that prompt once it is stored. `replyStored` says whether the turn's
    * last text is stored, whatever happened to its earlier steps.
    */
+  /** Whether Hermes has stored a prompt at or after `from`: a later turn's. */
+  function storedPromptFrom(messages: HermesSessionMessage[], from: number) {
+    for (let index = from; index < messages.length; index += 1) {
+      const message = messages[index] as HermesSessionMessage;
+      if (deps.isPrompt(message) && deps.pendingSentAt(message) === undefined) return true;
+    }
+    return false;
+  }
+
   function coveredTurns(
     messages: HermesSessionMessage[],
     events: LiveHermesEvent[],
-  ): { turn: LiveTurn; opens: boolean; covered: boolean; replyStored: boolean }[] {
+  ): CoveredTurn[] {
     const turns = liveTurns(events);
     const windows = turnWindows(messages, turns);
     return turns.map((turn, index) => {
       const window = windows[index] as TurnWindow;
       const opens = opensTurn(turn);
-      const relaxed = window.later;
+      const clean = endedCleanly(turn);
+      // A later prompt, or a turn stopped or failed: Hermes will store nothing
+      // more for it, so what it did store is all there is.
+      const relaxed = window.later || (turn.closed && !clean);
+      const laterStored = storedPromptFrom(messages, window.end);
       const { live, pairs } = align(messages, turn, window);
       // The reply proper is the turn's last text: once it is stored, what is
       // still missing is history Hermes may have summarized away.
@@ -312,19 +357,26 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       let lastRow = -1;
       for (const [pieceIndex, piece] of live.entries()) {
         const stored = pairs.get(pieceIndex);
-        if (!stored) return { turn, opens, covered: false, replyStored };
+        if (!stored) return { turn, opens, clean, laterStored, covered: false, replyStored };
         if (piece.verbatim !== undefined) {
           const holds =
             relaxed || collapsed(stored.verbatim ?? "").startsWith(collapsed(piece.verbatim));
-          if (!holds) return { turn, opens, covered: false, replyStored };
+          if (!holds) return { turn, opens, clean, laterStored, covered: false, replyStored };
           lastRow = Math.max(lastRow, stored.row);
         }
       }
-      if (lastRow < 0 || relaxed) return { turn, opens, covered: true, replyStored };
+      if (lastRow < 0 || relaxed)
+        return { turn, opens, clean, laterStored, covered: true, replyStored };
       const covered = deps.completedTurn(messages.slice(0, lastRow + 1));
-      return { turn, opens, covered, replyStored };
+      return { turn, opens, clean, laterStored, covered, replyStored };
     });
   }
 
-  return { liveReplyPieces, coveredTurns, withoutWhatLiveFramesShow };
+  /** Whether the buffer ends on a turn proper that has not ended. */
+  function turnRunning(events: LiveHermesEvent[]) {
+    const last = liveTurns(events).at(-1);
+    return Boolean(last && !last.closed && opensTurn(last));
+  }
+
+  return { liveReplyPieces, coveredTurns, turnRunning, withoutWhatLiveFramesShow };
 }

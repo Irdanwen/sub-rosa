@@ -378,7 +378,7 @@ const liveTurnOverlap = createLiveTurnOverlap({
   completedTurn: (messages) => hermesMessagesShowCompletedTurn(messages),
 });
 const withoutWhatLiveFramesShow = liveTurnOverlap.withoutWhatLiveFramesShow;
-export const { liveReplyPieces, coveredTurns } = liveTurnOverlap;
+export const { liveReplyPieces, coveredTurns, turnRunning } = liveTurnOverlap;
 
 // A turn that stopped mid agent-loop leaves the transcript ending on a tool
 // result the model never responded to: the follow-up model call failed and the

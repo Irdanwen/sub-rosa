@@ -2897,11 +2897,9 @@ export function AgentWorkspace({
             queueDiagnosisRefresh: false,
           });
         }
-        const live = settleLiveFrames(
-          liveEventsRef.current[selectedHermesSessionId] ?? [],
-          combined,
-        );
-        if (live.settled) {
+        const frames = liveEventsRef.current[selectedHermesSessionId] ?? [];
+        const live = settleLiveFrames(frames, combined);
+        if (live.frames !== frames) {
           liveEventsRef.current = {
             ...liveEventsRef.current,
             [selectedHermesSessionId]: live.frames,
@@ -5003,8 +5001,9 @@ export function AgentWorkspace({
       // keeping the current turn's error frames, which Hermes never stores
       // (ADR-0012: "the chat just stops"). Dropping them on the first stored
       // assistant row erased the answer as it streamed.
-      const live = settleLiveFrames(liveEventsRef.current[sessionId] ?? [], combined);
-      if (live.settled && !options?.keepLiveFrames) {
+      const frames = liveEventsRef.current[sessionId] ?? [];
+      const live = settleLiveFrames(frames, combined);
+      if (live.frames !== frames && !options?.keepLiveFrames) {
         liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: live.frames };
         liveEventsPublisher.flush();
       }
