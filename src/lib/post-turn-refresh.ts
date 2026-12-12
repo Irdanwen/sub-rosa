@@ -78,7 +78,7 @@ export function liveFramesForNewPrompt(
   options: { turnInProgress: boolean },
 ): LiveHermesEvent[] {
   if (!frames.length) return frames;
-  const turns = coveredTurns(stored, frames, { relaxed: true });
+  const turns = coveredTurns(stored, frames);
   const finished = turns.filter(({ turn }) => turn.closed).at(-1);
   const waiting = finished && !finished.replyStored ? finished.turn : undefined;
   const last = turns.at(-1)?.turn;

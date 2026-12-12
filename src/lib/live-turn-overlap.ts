@@ -288,21 +288,21 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
    * ended on it (`hermesMessagesShowCompletedTurn`). Only then may the stored
    * copy replace the live one. A stored copy that lost the stream's spaces (the
    * gateway joins trimmed chunks) does not count, so the latest reply stays
-   * word for word. Once a later prompt exists (or `relaxed`, for a send), both
-   * conditions are relaxed: the reply is no longer the last thing shown, and
-   * kept live it would render below that prompt once it is stored.
+   * word for word. Once a later prompt exists, both conditions are relaxed:
+   * the reply is no longer the last thing shown, and kept live it would render
+   * below that prompt once it is stored. `replyStored` says whether the turn's
+   * last text is stored, whatever happened to its earlier steps.
    */
   function coveredTurns(
     messages: HermesSessionMessage[],
     events: LiveHermesEvent[],
-    options: { relaxed?: boolean } = {},
   ): { turn: LiveTurn; opens: boolean; covered: boolean; replyStored: boolean }[] {
     const turns = liveTurns(events);
     const windows = turnWindows(messages, turns);
     return turns.map((turn, index) => {
       const window = windows[index] as TurnWindow;
       const opens = opensTurn(turn);
-      const relaxed = options.relaxed === true || window.later;
+      const relaxed = window.later;
       const { live, pairs } = align(messages, turn, window);
       // The reply proper is the turn's last text: once it is stored, what is
       // still missing is history Hermes may have summarized away.
