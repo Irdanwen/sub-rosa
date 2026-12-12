@@ -35,11 +35,33 @@ export type LiveTurn = { frames: LiveHermesEvent[]; closed: boolean };
  * whether a later prompt exists (the turn is no longer the latest). */
 type TurnWindow = { start: number; end: number; later: boolean };
 
+/** The frames of a turn proper: what the model says or does, and what it asks. */
+const TURN_FRAME = /^(message|thinking|reasoning|tool|subagent|approval|clarify|sudo|secret)\./;
+
+/** Marks the opening frame of a turn the gateway started on its own (a
+ * finished background job, the goal loop) with the latest stored prompt at
+ * that moment: the turn's own prompt is stored after it. */
+export const CHAINED_AFTER_PROMPT = "subrosa_after_prompt";
+
+function opensTurn(turn: LiveTurn) {
+  return turn.frames.some((event) => TURN_FRAME.test(event.type));
+}
+
+function chainedAfterPrompt(turn: LiveTurn): string | undefined {
+  for (const event of turn.frames) {
+    const after = (event.payload as Record<string, unknown> | undefined)?.[CHAINED_AFTER_PROMPT];
+    if (typeof after === "string") return after;
+  }
+  return undefined;
+}
+
 /** The chat runtime's own reading of each side, so the overlap sees exactly
  * what the render shows. */
 export type LiveTurnOverlapDeps = {
   liveParts: (events: LiveHermesEvent[]) => AgentChatPart[];
   isTerminal: (type: string) => boolean;
+  /** A prompt opens a turn; a continuation Hermes stores mid-turn does not. */
+  isPrompt: (message: HermesSessionMessage) => boolean;
   storedText: (message: HermesSessionMessage) => string;
   /** A row's tool calls as the runtime parses them (a shape it reads back). */
   toolCalls: (message: HermesSessionMessage) => { id: string }[];
@@ -113,7 +135,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
   function turnWindows(messages: HermesSessionMessage[], turns: LiveTurn[]): TurnWindow[] {
     const prompts: number[] = [];
     messages.forEach((message, index) => {
-      if (message.role === "user") prompts.push(index);
+      if (deps.isPrompt(message)) prompts.push(index);
     });
     const windows: TurnWindow[] = new Array(turns.length);
     let end = messages.length;
@@ -121,10 +143,19 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     let laterTurn = false;
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       const turn = turns[index] as LiveTurn;
-      // A lone failure frame (kept after its turn settled, or sent after the
-      // turn's end) opened no turn of its own and answers no prompt.
-      if (turn.frames.every((event) => deps.isTerminal(event.type))) {
+      // Frames that open no turn answer no prompt: a lone failure kept after
+      // its turn settled, or the `session.info` the gateway sends once a turn
+      // has ended. Neither may push the turn before it onto an older prompt.
+      if (!opensTurn(turn)) {
         windows[index] = { start: 0, end: 0, later: true };
+        continue;
+      }
+      // A turn the gateway started on its own, before Hermes stored the prompt
+      // it runs on: none of the stored rows are its own yet.
+      const after = chainedAfterPrompt(turn);
+      if (after !== undefined && cursor >= 0 && messages[prompts[cursor] as number]?.id === after) {
+        windows[index] = { start: messages.length, end: messages.length, later: laterTurn };
+        laterTurn = true;
         continue;
       }
       const startedAt = frameTime(turn.frames[0]);
@@ -265,26 +296,33 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     messages: HermesSessionMessage[],
     events: LiveHermesEvent[],
     options: { relaxed?: boolean } = {},
-  ): { turn: LiveTurn; covered: boolean }[] {
+  ): { turn: LiveTurn; opens: boolean; covered: boolean; replyStored: boolean }[] {
     const turns = liveTurns(events);
     const windows = turnWindows(messages, turns);
     return turns.map((turn, index) => {
       const window = windows[index] as TurnWindow;
+      const opens = opensTurn(turn);
       const relaxed = options.relaxed === true || window.later;
       const { live, pairs } = align(messages, turn, window);
+      // The reply proper is the turn's last text: once it is stored, what is
+      // still missing is history Hermes may have summarized away.
+      let replyIndex = live.length - 1;
+      while (replyIndex >= 0 && live[replyIndex]?.verbatim === undefined) replyIndex -= 1;
+      const replyStored = replyIndex < 0 || pairs.has(replyIndex);
       let lastRow = -1;
       for (const [pieceIndex, piece] of live.entries()) {
         const stored = pairs.get(pieceIndex);
-        if (!stored) return { turn, covered: false };
+        if (!stored) return { turn, opens, covered: false, replyStored };
         if (piece.verbatim !== undefined) {
           const holds =
             relaxed || collapsed(stored.verbatim ?? "").startsWith(collapsed(piece.verbatim));
-          if (!holds) return { turn, covered: false };
+          if (!holds) return { turn, opens, covered: false, replyStored };
           lastRow = Math.max(lastRow, stored.row);
         }
       }
-      if (lastRow < 0 || relaxed) return { turn, covered: true };
-      return { turn, covered: deps.completedTurn(messages.slice(0, lastRow + 1)) };
+      if (lastRow < 0 || relaxed) return { turn, opens, covered: true, replyStored };
+      const covered = deps.completedTurn(messages.slice(0, lastRow + 1));
+      return { turn, opens, covered, replyStored };
     });
   }
 

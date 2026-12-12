@@ -45,6 +45,7 @@ import { t } from "../i18n";
 import type { HermesSessionMessage } from "../tauri";
 import { classifyHermesEvent } from "./event-classifier";
 import { hermesModeFor } from "./events";
+import { CHAINED_AFTER_PROMPT } from "../live-turn-overlap";
 import { liveFramesForNewPrompt } from "../post-turn-refresh";
 import type { HermesGateways } from "./use-hermes-gateways";
 import {
@@ -116,6 +117,15 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     return true;
   }
 
+  // A turn the gateway starts on its own runs on a prompt Hermes has not
+  // stored yet: its opening frame carries the latest stored prompt, so the
+  // stored rows before its own are never taken for its own (live-turn-overlap).
+  function chainedTurnStart(sessionId: string, event: LiveHermesEvent): LiveHermesEvent {
+    const prompt = [...storedMessages(sessionId)].reverse().find(({ role }) => role === "user");
+    if (!prompt) return event;
+    return { ...event, payload: { ...(event.payload ?? {}), [CHAINED_AFTER_PROMPT]: prompt.id } };
+  }
+
   function liveErrorsOfCurrentTurn(sessionId: string) {
     return currentTurnLiveErrors(liveEventsRef.current[sessionId] ?? [], storedMessages(sessionId));
   }
@@ -127,6 +137,7 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     appendLiveEvent,
     pushLiveEvent,
     dropFinishedLiveTurns,
+    chainedTurnStart,
     liveErrorsOfCurrentTurn,
   };
 }
@@ -334,15 +345,17 @@ export function useSessionStream({
       // goal loop) has no send to clear the finished turn's frames, which would
       // render again under the prompt the gateway stores. Clear them as a send
       // does and fetch their stored copy.
-      if (
+      const chained =
         event.type === "message.start" &&
         !workingSessionIdsRef.current.has(storedSessionId) &&
-        !waitingSessionIdsRef.current.has(storedSessionId) &&
-        buffer.dropFinishedLiveTurns(storedSessionId, true)
-      ) {
+        !waitingSessionIdsRef.current.has(storedSessionId);
+      if (chained && buffer.dropFinishedLiveTurns(storedSessionId, true)) {
         void refreshSession(storedSessionId, { keepLiveFrames: true });
       }
-      buffer.appendLiveEvent(storedSessionId, liveEvent);
+      buffer.appendLiveEvent(
+        storedSessionId,
+        chained ? buffer.chainedTurnStart(storedSessionId, liveEvent) : liveEvent,
+      );
       const toolEventPhase = hermesToolEventPhase(event.type);
       if (toolEventPhase === "complete") {
         // Hermes drains every accepted steer into the tool result it just

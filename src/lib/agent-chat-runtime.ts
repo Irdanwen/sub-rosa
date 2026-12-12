@@ -366,6 +366,10 @@ const liveTurnOverlap = createLiveTurnOverlap({
     return turns.flatMap((turn) => turn.parts);
   },
   isTerminal: (type) => isTerminalHermesEvent(type),
+  // A continuation Hermes stores mid-turn (output cut off) is not a prompt.
+  isPrompt: (message) =>
+    message.role === "user" &&
+    !resolveHermesMessageText(message).trimStart().startsWith("[System:"),
   storedText: (message) => displayContentForHermesMessage(message),
   toolCalls: (message) => parseToolCalls(message.tool_calls),
   // A prompt sent from this app and not stored yet (see `pendingMessageIds`).

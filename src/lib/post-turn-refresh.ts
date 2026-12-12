@@ -46,8 +46,10 @@ export function settleLiveFrames(
 ): { frames: LiveHermesEvent[]; settled: boolean } {
   const kept: LiveHermesEvent[] = [];
   let settled = true;
-  for (const { turn, covered } of coveredTurns(stored, frames)) {
-    if (turn.closed && covered) {
+  for (const { turn, opens, covered } of coveredTurns(stored, frames)) {
+    // Frames that open no turn (the `session.info` the gateway sends after
+    // one) go with the turn they follow; a failure among them stays.
+    if (!opens || (turn.closed && covered)) {
       kept.push(...currentTurnLiveErrors(turn.frames, stored));
       continue;
     }
@@ -64,9 +66,9 @@ export function settleLiveFrames(
  * sent right after a reply would erase that reply until Hermes stores it. It
  * renders above the new prompt (a pending prompt is stamped on the frames'
  * clock) and goes at the next refresh that finds it stored, or at the next
- * send. Here a stored copy that only lost spaces, or a turn that died
- * mid-loop, counts as stored: kept live, it would render below the new turn
- * once that prompt is stored. Older turns go regardless, as a send always did,
+ * send. Here a reply whose stored copy only lost spaces, or whose earlier
+ * steps Hermes summarized away, counts as stored: kept live, it would render
+ * below the new turn once that prompt is stored. Older turns go regardless, as a send always did,
  * and so do errors (a rejected send puts them back). A turn still running keeps
  * its frames.
  */
@@ -78,10 +80,7 @@ export function liveFramesForNewPrompt(
   if (!frames.length) return frames;
   const turns = coveredTurns(stored, frames, { relaxed: true });
   const finished = turns.filter(({ turn }) => turn.closed).at(-1);
-  const waiting =
-    finished && !finished.covered && liveReplyPieces(finished.turn.frames).length > 0
-      ? finished.turn
-      : undefined;
+  const waiting = finished && !finished.replyStored ? finished.turn : undefined;
   const last = turns.at(-1)?.turn;
   const running = last?.closed === false ? last : undefined;
   const kept = [
