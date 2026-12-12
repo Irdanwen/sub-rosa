@@ -36,6 +36,7 @@ import {
   ruleApprovalDescription,
 } from "./code/rule-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
+import { createLiveTurnOverlap } from "./live-turn-overlap";
 import type { ToolCallSource } from "./code/tool-rows";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
@@ -355,126 +356,22 @@ export function buildHermesSessionChatTurns(
   );
 }
 
-// The live frames and the stored transcript of a running turn overlap: Hermes
-// persists each step of its loop (the commentary row with its tool calls, the
-// tool results) while the frames that showed it are still in the buffer. The
-// buffer is only dropped once the stored turn is complete and covers it
-// (`settleLiveFrames` in post-turn-refresh.ts), so until then the stored rows the
-// frames already show are left out here, and nothing is drawn twice. Text is
-// compared without its whitespace: the gateway may trim chunk boundaries.
-type LiveTurnBlocks = { texts: string[]; toolIds: Set<string>; reasoning: boolean };
-
-function liveTurnBlocks(events: LiveHermesEvent[]): LiveTurnBlocks {
-  const blocks: LiveTurnBlocks = { texts: [], toolIds: new Set(), reasoning: false };
-  if (!events.length) return blocks;
-  const turns: AgentChatTurn[] = [];
-  appendLiveHermesEvents(turns, events);
-  // Only a row keyed by the call's own id can be stored: `tool.generating`
-  // names its tool before the call has an id, and subagent and error rows
-  // are never stored at all.
-  const callIds = new Set(
-    events.flatMap((event) => {
-      const payload = event.payload as Record<string, unknown> | undefined;
-      const id =
-        event.type.startsWith("tool.") &&
-        (payload?.tool_id ?? payload?.id ?? payload?.call_id ?? payload?.tool_call_id);
-      return typeof id === "string" && id ? [id] : [];
-    }),
-  );
-  for (const part of turns.flatMap((turn) => turn.parts)) {
-    if (part.type === "text" && part.text.trim()) blocks.texts.push(squashed(part.text));
-    else if (part.type === "tool" && callIds.has(part.id)) blocks.toolIds.add(part.id);
-    else if (part.type === "reasoning") blocks.reasoning = true;
-  }
-  return blocks;
-}
-
-function squashed(text: string) {
-  return text.replace(/\s+/g, "");
-}
-
-/** Index of the first stored row of the latest turn (after the latest user message). */
-function latestTurnStart(messages: HermesSessionMessage[]) {
-  let index = messages.length;
-  while (index > 0 && messages[index - 1]?.role !== "user") index -= 1;
-  return index;
-}
-
-function withoutWhatLiveFramesShow(
-  messages: HermesSessionMessage[],
-  events: LiveHermesEvent[],
-): HermesSessionMessage[] {
-  const live = liveTurnBlocks(events);
-  if (!live.texts.length && !live.toolIds.size) return messages;
-  const start = latestTurnStart(messages);
-  let cursor = 0;
-  const kept = messages.slice(0, start);
-  for (const message of messages.slice(start)) {
-    if (message.role === "tool") {
-      if (!live.toolIds.has(message.tool_call_id ?? message.id)) kept.push(message);
-      continue;
-    }
-    if (message.role !== "assistant") {
-      kept.push(message);
-      continue;
-    }
-    // A stored row is left out where the live copy already shows it, whole or
-    // extended; a live text shorter than the stored one does not hide it.
-    const content = squashed(displayContentForHermesMessage(message));
-    const shown = content
-      ? live.texts.findIndex((text, index) => index >= cursor && text.startsWith(content))
-      : -1;
-    if (shown >= 0) cursor = shown + 1;
-    const calls = parseToolCalls(message.tool_calls);
-    const remaining = calls.filter((call) => !live.toolIds.has(call.id));
-    if (shown < 0 && remaining.length === calls.length) {
-      kept.push(message);
-    } else if (shown < 0 ? content : remaining.length) {
-      kept.push({
-        ...message,
-        ...(shown >= 0 ? { content: "", text: null, context: null, name: null } : {}),
-        tool_calls: remaining,
-        ...(live.reasoning
-          ? { reasoning: null, reasoning_content: null, reasoning_details: undefined }
-          : {}),
-      });
-    }
-  }
-  return kept;
-}
-
-/**
- * True when the stored latest turn holds everything the live frames show: each
- * live text in a stored assistant row that contains or extends it (in order),
- * each live tool among the stored tool calls. Only then may the stored copy
- * replace the live one; otherwise the live copy is the only record of part of
- * the reply, and it stays.
- */
-export function storedTurnCoversLive(
-  messages: HermesSessionMessage[],
-  events: LiveHermesEvent[],
-): boolean {
-  const live = liveTurnBlocks(events);
-  const rows = messages.slice(latestTurnStart(messages));
-  const storedTexts = rows
-    .filter((message) => message.role === "assistant")
-    .map((message) => squashed(displayContentForHermesMessage(message)))
-    .filter(Boolean);
-  const storedToolIds = new Set(
-    rows.flatMap((message) =>
-      message.role === "tool"
-        ? [message.tool_call_id ?? message.id]
-        : parseToolCalls(message.tool_calls).map((call) => call.id),
-    ),
-  );
-  let cursor = 0;
-  for (const text of live.texts) {
-    const at = storedTexts.findIndex((stored, index) => index >= cursor && stored.includes(text));
-    if (at < 0) return false;
-    cursor = at + 1;
-  }
-  return [...live.toolIds].every((id) => storedToolIds.has(id));
-}
+// The live frames and the stored transcript of a turn overlap; the module
+// that lines them up (live-turn-overlap.ts) reads them through this module's
+// own parsing, so both sides are seen exactly as the render sees them.
+const liveTurnOverlap = createLiveTurnOverlap({
+  liveParts: (events) => {
+    const turns: AgentChatTurn[] = [];
+    appendLiveHermesEvents(turns, events);
+    return turns.flatMap((turn) => turn.parts);
+  },
+  storedText: displayContentForHermesMessage,
+  toolCalls: (message) => parseToolCalls(message.tool_calls),
+  completedTurn: hermesMessagesShowCompletedTurn,
+});
+const withoutWhatLiveFramesShow = liveTurnOverlap.withoutWhatLiveFramesShow;
+export const liveReplyPieces = liveTurnOverlap.liveReplyPieces;
+export const storedTurnCoversLive = liveTurnOverlap.storedTurnCoversLive;
 
 // A turn that stopped mid agent-loop leaves the transcript ending on a tool
 // result the model never responded to: the follow-up model call failed and the

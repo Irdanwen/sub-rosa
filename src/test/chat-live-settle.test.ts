@@ -7,6 +7,7 @@ import {
 } from "../lib/agent-chat-runtime";
 import {
   createPostTurnRefresher,
+  liveFramesForNewPrompt,
   POST_TURN_REFRESH_DELAYS_MS,
   settleLiveFrames,
 } from "../lib/post-turn-refresh";
@@ -41,9 +42,18 @@ const WORDS = ["je", "vais", "chercher", "le", "fichier", "puis", "résumer", "l
 type Op =
   | { kind: "frame"; type: string; payload: Record<string, unknown> }
   | { kind: "store"; rows: HermesSessionMessage[] }
+  | { kind: "send"; content: string; inProgress: boolean }
   | { kind: "refresh" };
 
-type Scenario = { ops: Op[]; texts: string[]; final: string; toolIds: string[] };
+type Scenario = {
+  ops: Op[];
+  /** Every assistant text the chat should end on, word for word. */
+  texts: string[];
+  /** Every tool row it should end on (a model may reuse an id across steps). */
+  toolIds: string[];
+  /** Whether every live frame should be settled at the end. */
+  settles: boolean;
+};
 
 function sentence(random: () => number, tag: string) {
   const length = 2 + Math.floor(random() * 12);
@@ -62,6 +72,15 @@ function chunks(random: () => number, text: string) {
   return out;
 }
 
+/**
+ * One generated session: a tool-using turn in the frame shapes Hermes 0.19
+ * sends (one `message.start` per turn or per message, commentary sealed by
+ * `message.interim`, thinking and reasoning frames, `tool.generating` before
+ * each call, ids unique or reused per step as some models number them), its
+ * rows stored late and in order, the final row before or after
+ * `message.complete`, sometimes with the stream's spaces lost, and sometimes a
+ * second prompt sent during the turn or right after it.
+ */
 function generate(seed: number): Scenario {
   const random = rng(seed);
   const ops: Op[] = [];
@@ -78,35 +97,38 @@ function generate(seed: number): Scenario {
       ops.push({ kind: "store", rows: pendingStores.shift() ?? [] });
     }
   };
+  const frame = (type: string, payload: Record<string, unknown> = {}) =>
+    push({ kind: "frame", type, payload });
+  const startPerMessage = random() < 0.5;
+  const reusedIds = random() < 0.3;
+  const second = random();
+  const sendDuring = second < 0.2;
+  const sendAfter = second >= 0.2 && second < 0.4;
+  const lossy = !sendDuring && !sendAfter && random() < 0.2;
 
+  frame("message.start");
+  frame("thinking.delta", { text: "" });
+  if (random() < 0.5) frame("reasoning.delta", { text: "Je regarde la demande." });
   const steps = Math.floor(random() * 4);
   for (let step = 0; step < steps; step += 1) {
     const commentary = random() < 0.75 ? sentence(random, `c${step}`) : "";
     if (commentary) {
       texts.push(commentary);
-      push({ kind: "frame", type: "message.start", payload: {} });
-      for (const piece of chunks(random, commentary)) {
-        push({ kind: "frame", type: "message.delta", payload: { text: piece } });
-      }
-      push({
-        kind: "frame",
-        type: "message.interim",
-        payload: { text: commentary, already_streamed: true },
-      });
+      if (startPerMessage && step > 0) frame("message.start");
+      for (const piece of chunks(random, commentary)) frame("message.delta", { text: piece });
+      frame("message.interim", { text: commentary, already_streamed: true });
     }
     const calls = Array.from({ length: 1 + Math.floor(random() * 2) }, (_, index) => ({
-      id: `call_${seed}_${step}_${index}`,
+      id: reusedIds ? `read_file:${index}` : `call_${seed}_${step}_${index}`,
       type: "function",
       function: { name: "read_file", arguments: "{}" },
     }));
     for (const call of calls) {
       toolIds.push(call.id);
-      push({ kind: "frame", type: "tool.start", payload: { tool_id: call.id, name: "read_file" } });
-      push({
-        kind: "frame",
-        type: "tool.complete",
-        payload: { tool_id: call.id, name: "read_file", result: "ok" },
-      });
+      frame("tool.generating", { name: "read_file" });
+      frame("tool.start", { tool_id: call.id, name: "read_file" });
+      frame("tool.complete", { tool_id: call.id, name: "read_file", result: "ok" });
+      frame("thinking.delta", { text: "" });
     }
     pendingStores.push([
       {
@@ -117,33 +139,53 @@ function generate(seed: number): Scenario {
         timestamp: stamp(),
       },
       ...calls.map((call) => ({
-        id: `t${call.id}`,
+        id: `t${step}${call.id}`,
         role: "tool" as const,
         tool_call_id: call.id,
-        tool_name: "read_file",
         content: "ok",
         timestamp: stamp(),
       })),
     ]);
+    if (sendDuring && step === 0) push({ kind: "send", content: "Et ensuite ?", inProgress: true });
   }
 
   const final = sentence(random, "final");
-  push({ kind: "frame", type: "message.start", payload: {} });
-  for (const piece of chunks(random, final)) {
-    push({ kind: "frame", type: "message.delta", payload: { text: piece } });
-  }
+  texts.push(final);
+  if (startPerMessage) frame("message.start");
+  for (const piece of chunks(random, final)) frame("message.delta", { text: piece });
   // Hermes writes the final row when its loop returns, which can be before or
-  // after the gateway sends message.complete.
-  const finalRow = { id: "final", role: "assistant" as const, content: final, timestamp: stamp() };
+  // after the gateway sends message.complete. A copy that joined trimmed
+  // chunks has lost a space.
+  const storedFinal = lossy ? final.replace(" ", "") : final;
+  const finalRow = {
+    id: "final",
+    role: "assistant" as const,
+    content: storedFinal,
+    timestamp: stamp(),
+  };
   const storedBeforeComplete = random() < 0.3;
   if (storedBeforeComplete) pendingStores.push([finalRow]);
-  push({ kind: "frame", type: "message.complete", payload: { text: final } });
+  frame("message.complete", { text: final, status: "complete" });
   if (!storedBeforeComplete) pendingStores.push([finalRow]);
+  if (sendAfter) push({ kind: "send", content: "Et ensuite ?", inProgress: false });
   // The post-turn series, interleaved with whatever storage is still late.
   for (const _delay of POST_TURN_REFRESH_DELAYS_MS) push({ kind: "refresh" });
+
+  if (sendDuring || sendAfter) {
+    // The queued prompt runs as the next turn once this one is over.
+    while (pendingStores.length) ops.push({ kind: "store", rows: pendingStores.shift() ?? [] });
+    pendingStores.push([{ id: "u2", role: "user", content: "Et ensuite ?", timestamp: stamp() }]);
+    const next = sentence(random, "next");
+    texts.push(next);
+    frame("message.start");
+    for (const piece of chunks(random, next)) frame("message.delta", { text: piece });
+    pendingStores.push([{ id: "next", role: "assistant", content: next, timestamp: stamp() }]);
+    frame("message.complete", { text: next, status: "complete" });
+    for (const _delay of POST_TURN_REFRESH_DELAYS_MS) push({ kind: "refresh" });
+  }
   while (pendingStores.length) ops.push({ kind: "store", rows: pendingStores.shift() ?? [] });
   ops.push({ kind: "refresh" });
-  return { ops, texts: [...texts, final], final, toolIds };
+  return { ops, texts, toolIds, settles: !lossy };
 }
 
 type Shown = { texts: string[]; toolIds: string[] };
@@ -155,10 +197,19 @@ function shown(turns: AgentChatTurn[]): Shown {
     if (turn.role !== "assistant") continue;
     for (const part of turn.parts) {
       if (part.type === "text" && part.text.trim()) texts.push(part.text.trim());
-      if (part.type === "tool") toolIds.push(part.id);
+      // Rows keyed by a tool's name (tool.generating) are progress, not calls.
+      if (part.type === "tool" && /^(call_|read_file:|write_file:|terminal:)/.test(part.id)) {
+        toolIds.push(part.id);
+      }
     }
   }
   return { texts, toolIds };
+}
+
+function counts(values: string[]) {
+  const out = new Map<string, number>();
+  for (const value of values) out.set(value, (out.get(value) ?? 0) + 1);
+  return out;
 }
 
 function replay(scenario: Scenario) {
@@ -170,13 +221,20 @@ function replay(scenario: Scenario) {
   };
   let storage: HermesSessionMessage[] = [user];
   let fetched: HermesSessionMessage[] = [user];
+  let pending: HermesSessionMessage[] = [];
   let live: LiveHermesEvent[] = [];
   let previous: Shown = { texts: [], toolIds: [] };
   let tick = 0;
   const failures: string[] = [];
+  const expectedTools = counts(scenario.toolIds);
+  const at = () => new Date((BASE_S + tick) * 1000).toISOString();
 
   const check = (label: string) => {
-    const now = shown(buildHermesSessionChatTurns(fetched, live));
+    const now = shown(
+      buildHermesSessionChatTurns([...fetched, ...pending], live, {
+        pendingMessageIds: new Set(pending.map(({ id }) => id)),
+      }),
+    );
     for (const before of previous.texts) {
       if (!now.texts.some((text) => text.startsWith(before))) {
         failures.push(
@@ -184,15 +242,24 @@ function replay(scenario: Scenario) {
         );
       }
     }
-    // Every generated text opens on its own tag ("c0", "c1", "final"): two
+    // Every generated text opens on its own tag ("c0", "final", "next"): two
     // blocks with the same tag are one text drawn twice. A block still
     // streaming its tag has none yet.
     const tags = now.texts.flatMap((text) => (text.includes(" ") ? [text.split(" ")[0]] : []));
     if (new Set(tags).size !== tags.length) {
       failures.push(`${label}: a text drawn twice ${JSON.stringify(now.texts)}`);
     }
-    if (new Set(now.toolIds).size !== now.toolIds.length) {
-      failures.push(`${label}: a tool row drawn twice ${JSON.stringify(now.toolIds)}`);
+    const before = counts(previous.toolIds);
+    for (const [id, count] of counts(now.toolIds)) {
+      if (count > (expectedTools.get(id) ?? 0)) {
+        failures.push(`${label}: tool row ${id} drawn ${count} times`);
+      }
+    }
+    for (const [id, count] of before) {
+      // A live renderer folds a reused id into one row: never fewer than one.
+      if ((counts(now.toolIds).get(id) ?? 0) < Math.min(count, 1)) {
+        failures.push(`${label}: tool row ${id} was shown, then lost`);
+      }
     }
     previous = now;
   };
@@ -204,13 +271,25 @@ function replay(scenario: Scenario) {
         type: op.type,
         session_id: SESSION,
         payload: op.payload,
-        receivedAt: new Date((BASE_S + tick) * 1000).toISOString(),
+        receivedAt: at(),
       });
     } else if (op.kind === "store") {
       storage = [...storage, ...op.rows];
+    } else if (op.kind === "send") {
+      tick += 1;
+      live = liveFramesForNewPrompt(live, [...fetched, ...pending], {
+        turnInProgress: op.inProgress,
+      });
+      pending = [
+        ...pending,
+        { id: "pending:u2", role: "user", content: op.content, timestamp: at() },
+      ];
     } else {
       fetched = storage;
-      live = settleLiveFrames(live, fetched).frames;
+      pending = pending.filter(
+        (message) => !fetched.some((row) => row.role === "user" && row.content === message.content),
+      );
+      live = settleLiveFrames(live, [...fetched, ...pending]).frames;
     }
     check(`op ${index} (${op.kind}${op.kind === "frame" ? ` ${op.type}` : ""})`);
   });
@@ -219,18 +298,15 @@ function replay(scenario: Scenario) {
 }
 
 describe("the chat never erases what it showed", () => {
-  it("holds over 200 generated tool-using turns", () => {
+  it("holds over 200 generated sessions", () => {
     for (let seed = 1; seed <= 200; seed += 1) {
       const scenario = generate(seed);
       const result = replay(scenario);
       expect(result.failures, `seed ${seed}`).toEqual([]);
-      // The turn ends on exactly what streamed, every live frame settled.
-      expect(result.final.texts, `seed ${seed}`).toEqual(scenario.texts);
-      expect(result.final.texts.at(-1), `seed ${seed}`).toBe(scenario.final);
-      expect([...result.final.toolIds].sort(), `seed ${seed}`).toEqual(
-        [...scenario.toolIds].sort(),
-      );
-      expect(result.live, `seed ${seed}`).toEqual([]);
+      // The session ends on exactly what streamed, word for word.
+      expect([...result.final.texts].sort(), `seed ${seed}`).toEqual([...scenario.texts].sort());
+      expect(counts(result.final.toolIds), `seed ${seed}`).toEqual(counts(scenario.toolIds));
+      if (scenario.settles) expect(result.live, `seed ${seed}`).toEqual([]);
     }
   });
 });
@@ -287,7 +363,12 @@ describe("a recorded Hermes 0.19 turn", () => {
       });
       for (const entry of due) ops.push({ kind: "store", rows: entry.rows });
       ops.push({ kind: "refresh" });
-      const result = replay({ ops, texts: [answer], final: answer, toolIds: [] });
+      const result = replay({
+        ops,
+        texts: [answer],
+        toolIds: ["write_file:0", "terminal:0"],
+        settles: true,
+      });
       expect(result.failures, `lags ${lag}`).toEqual([]);
       expect(result.final.texts, `lags ${lag}`).toEqual([answer]);
       expect(result.final.toolIds, `lags ${lag}`).toEqual(["write_file:0", "terminal:0"]);
@@ -346,6 +427,18 @@ describe("settleLiveFrames", () => {
         settled: true,
       });
     }
+  });
+
+  it("never touches a turn still running: its reply, a pending approval", () => {
+    // A turn the gateway chained on its own: its prompt is not stored yet, so
+    // the stored transcript still ends on the previous, completed turn.
+    const final = { id: "f", role: "assistant" as const, content: "Done.", timestamp: BASE_S + 5 };
+    const chained = [
+      frame("message.start", {}, 6),
+      frame("reasoning.delta", { text: "Checking the job." }, 7),
+      frame("approval.request", { request_id: "ap-1", command: "rm -rf build" }, 8),
+    ];
+    expect(settleLiveFrames(chained, [user, final])).toEqual({ frames: chained, settled: true });
   });
 
   it("keeps the current turn's error frames, which Hermes never stores", () => {

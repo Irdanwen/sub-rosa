@@ -31,7 +31,6 @@ import {
   currentTurnLiveErrors,
   isTerminalHermesEvent,
   type LiveHermesEvent,
-  liveEventsForNewTurn,
 } from "../agent-chat-runtime";
 import { sessionUnrestricted } from "../agent-session-modes";
 import { createFrameBatcher } from "../frame-batch";
@@ -46,6 +45,7 @@ import { t } from "../i18n";
 import type { HermesSessionMessage } from "../tauri";
 import { classifyHermesEvent } from "./event-classifier";
 import { hermesModeFor } from "./events";
+import { liveFramesForNewPrompt } from "../post-turn-refresh";
 import type { HermesGateways } from "./use-hermes-gateways";
 import {
   agentStatusFromHermesEvent,
@@ -104,11 +104,12 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
   }
 
   // A new prompt (or a steer) opens a new beat of the conversation: drop what a
-  // finished turn left in the live buffer (see liveEventsForNewTurn). Returns
-  // whether anything went, so a send can fetch the stored copy right away.
+  // finished turn left in the live buffer, except a reply not stored yet (see
+  // liveFramesForNewPrompt). Returns whether anything went, so a send can
+  // fetch the stored copy right away.
   function dropFinishedLiveTurns(sessionId: string, turnInProgress: boolean) {
     const events = liveEventsRef.current[sessionId] ?? [];
-    const kept = liveEventsForNewTurn(events, { turnInProgress });
+    const kept = liveFramesForNewPrompt(events, storedMessages(sessionId), { turnInProgress });
     if (kept === events) return false;
     liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: kept };
     liveEventsPublisher.flush();
