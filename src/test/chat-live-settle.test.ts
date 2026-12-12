@@ -548,6 +548,21 @@ describe("settleLiveFrames", () => {
     expect(liveFramesForNewPrompt(died, stored, { turnInProgress: false })).toEqual([]);
   });
 
+  it("waits while the stored text sits in a row still mid-loop", () => {
+    // The reply's words were stored as a step that called a tool: the loop
+    // has not ended on them, so the stored turn is not over yet.
+    const said = [
+      frame("message.delta", { text: "Je vérifie." }, 1),
+      frame("message.complete", { text: "Je vérifie.", status: "complete" }, 2),
+    ];
+    const midLoop: HermesSessionMessage[] = [
+      user,
+      { id: "a", role: "assistant", content: "Je vérifie.", tool_calls: [{ id: "c9" }] },
+      { id: "t", role: "tool", tool_call_id: "c9", content: "ok" },
+    ];
+    expect(settleLiveFrames(said, midLoop)).toEqual({ frames: said, settled: false });
+  });
+
   it("lets a send drop a reply whose earlier steps Hermes summarized away", () => {
     // A context compaction mid-turn: the tool step is no longer stored, the
     // answer is. The turn never settles, but its reply is stored.

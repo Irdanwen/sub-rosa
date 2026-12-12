@@ -31,9 +31,8 @@ type StoredPiece = { row: number; text?: string; verbatim?: string; toolId?: str
  * one open while its turn still runs. */
 export type LiveTurn = { frames: LiveHermesEvent[]; closed: boolean };
 
-/** Where a live turn's stored rows are: `[start, end)` in the transcript, and
- * whether a later prompt exists (the turn is no longer the latest). */
-type TurnWindow = { start: number; end: number; later: boolean };
+/** Where a live turn's stored rows are: `[start, end)` in the transcript. */
+type TurnWindow = { start: number; end: number };
 
 /** The frames of a turn proper: what the model says or does, and what it asks. */
 const TURN_FRAME = /^(message|thinking|reasoning|tool|subagent|approval|clarify|sudo|secret)\./;
@@ -172,38 +171,33 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     const windows: TurnWindow[] = new Array(turns.length);
     let end = messages.length;
     let cursor = prompts.length - 1;
-    let laterTurn = false;
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       const turn = turns[index] as LiveTurn;
       // Frames that open no turn answer no prompt: a lone failure kept after
       // its turn settled, or the `session.info` the gateway sends once a turn
       // has ended. Neither may push the turn before it onto an older prompt.
       if (!opensTurn(turn)) {
-        windows[index] = { start: 0, end: 0, later: true };
+        windows[index] = { start: 0, end: 0 };
         continue;
       }
       // A turn the gateway started on its own, before Hermes stored the prompt
       // it runs on: none of the stored rows are its own yet.
       const after = chainedAfterPrompt(turn);
       if (after !== undefined && cursor >= 0 && messages[prompts[cursor] as number]?.id === after) {
-        windows[index] = { start: messages.length, end: messages.length, later: laterTurn };
-        laterTurn = true;
+        windows[index] = { start: messages.length, end: messages.length };
         continue;
       }
       const startedAt = frameTime(turn.frames[0]);
-      let later = laterTurn;
-      laterTurn = true;
       while (cursor >= 0) {
         const sentAt = deps.pendingSentAt(
           messages[prompts[cursor] as number] as HermesSessionMessage,
         );
         if (sentAt === undefined || sentAt <= startedAt) break;
         end = prompts[cursor] as number;
-        later = true;
         cursor -= 1;
       }
       const prompt = cursor >= 0 ? (prompts[cursor] as number) : -1;
-      windows[index] = { start: prompt + 1, end, later };
+      windows[index] = { start: prompt + 1, end };
       end = Math.max(prompt, 0);
       cursor -= 1;
     }
@@ -312,19 +306,6 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     return kept;
   }
 
-  /**
-   * Whether the stored rows of each live turn hold everything its frames show,
-   * in order: each live text in a stored assistant row that contains it word
-   * for word (whitespace runs aside) or extends it, each live tool among the
-   * stored tool calls; and when the frames show a text, the stored turn has
-   * ended on it (`hermesMessagesShowCompletedTurn`). Only then may the stored
-   * copy replace the live one. A stored copy that lost the stream's spaces (the
-   * gateway joins trimmed chunks) does not count, so the latest reply stays
-   * word for word. Once a later prompt exists, both conditions are relaxed:
-   * the reply is no longer the last thing shown, and kept live it would render
-   * below that prompt once it is stored. `replyStored` says whether the turn's
-   * last text is stored, whatever happened to its earlier steps.
-   */
   /** Whether Hermes has stored a prompt at or after `from`: a later turn's. */
   function storedPromptFrom(messages: HermesSessionMessage[], from: number) {
     for (let index = from; index < messages.length; index += 1) {
@@ -334,6 +315,18 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     return false;
   }
 
+  /**
+   * What each live turn's stored rows hold (see {@link CoveredTurn}). A turn is
+   * covered when they hold everything its frames show, in order: each live
+   * text in a stored assistant row that contains it word for word (whitespace
+   * runs aside) or extends it, each live tool among the stored tool calls; and,
+   * when the frames show a text, the stored turn has ended on it
+   * (`hermesMessagesShowCompletedTurn`). Only then may the stored copy replace
+   * the live one. A stored copy that lost the stream's spaces (the gateway
+   * joins trimmed chunks) does not count, so the latest reply stays word for
+   * word. A turn stopped or failed is held to neither: Hermes will store
+   * nothing more for it, so what it stored is all there is.
+   */
   function coveredTurns(
     messages: HermesSessionMessage[],
     events: LiveHermesEvent[],
@@ -344,9 +337,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       const window = windows[index] as TurnWindow;
       const opens = opensTurn(turn);
       const clean = endedCleanly(turn);
-      // A later prompt, or a turn stopped or failed: Hermes will store nothing
-      // more for it, so what it did store is all there is.
-      const relaxed = window.later || (turn.closed && !clean);
+      const relaxed = turn.closed && !clean;
       const laterStored = storedPromptFrom(messages, window.end);
       const { live, pairs } = align(messages, turn, window);
       // The reply proper is the turn's last text: once it is stored, what is
