@@ -368,12 +368,13 @@ const liveTurnOverlap = createLiveTurnOverlap({
   isTerminal: (type) => isTerminalHermesEvent(type),
   storedText: (message) => displayContentForHermesMessage(message),
   toolCalls: (message) => parseToolCalls(message.tool_calls),
-  rowTime: (message) => messageTimeMs(message),
+  // A prompt sent from this app and not stored yet (see `pendingMessageIds`).
+  pendingSentAt: (message) =>
+    message.id.startsWith("pending:") ? messageTimeMs(message) : undefined,
   completedTurn: (messages) => hermesMessagesShowCompletedTurn(messages),
 });
 const withoutWhatLiveFramesShow = liveTurnOverlap.withoutWhatLiveFramesShow;
-export const { liveTurns, liveReplyPieces, storedTurnCoversLive, promptStoredAfter } =
-  liveTurnOverlap;
+export const { liveReplyPieces, coveredTurns } = liveTurnOverlap;
 
 // A turn that stopped mid agent-loop leaves the transcript ending on a tool
 // result the model never responded to: the follow-up model call failed and the

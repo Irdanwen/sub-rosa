@@ -46,6 +46,8 @@ type Op =
   | { kind: "refresh" };
 
 type Scenario = {
+  /** An earlier turn already stored, which may look like this one. */
+  history: HermesSessionMessage[];
   ops: Op[];
   /** Every assistant text the chat should end on, word for word. */
   texts: string[];
@@ -126,13 +128,8 @@ function generate(seed: number): Scenario {
       type: "function",
       function: { name: "read_file", arguments: "{}" },
     }));
-    for (const call of calls) {
-      toolIds.push(call.id);
-      frame("tool.generating", { name: "read_file" });
-      frame("tool.start", { tool_id: call.id, name: "read_file" });
-      frame("tool.complete", { tool_id: call.id, name: "read_file", result: "ok" });
-      frame("thinking.delta", { text: "" });
-    }
+    // Hermes writes the row with the calls before running them, and each
+    // result once its tool has run.
     pendingStores.push([
       {
         id: `a${step}`,
@@ -141,14 +138,23 @@ function generate(seed: number): Scenario {
         tool_calls: calls,
         timestamp: stamp(),
       },
-      ...calls.map((call) => ({
-        id: `t${step}${call.id}`,
-        role: "tool" as const,
-        tool_call_id: call.id,
-        content: "ok",
-        timestamp: stamp(),
-      })),
     ]);
+    for (const call of calls) {
+      toolIds.push(call.id);
+      frame("tool.generating", { name: "read_file" });
+      frame("tool.start", { tool_id: call.id, name: "read_file" });
+      frame("tool.complete", { tool_id: call.id, name: "read_file", result: "ok" });
+      pendingStores.push([
+        {
+          id: `t${step}${call.id}`,
+          role: "tool",
+          tool_call_id: call.id,
+          content: "ok",
+          timestamp: stamp(),
+        },
+      ]);
+      frame("thinking.delta", { text: "" });
+    }
     if (sendDuring && step === 0) push({ kind: "send", content: "Et ensuite ?", inProgress: true });
   }
 
@@ -188,7 +194,32 @@ function generate(seed: number): Scenario {
   }
   while (pendingStores.length) ops.push({ kind: "store", rows: pendingStores.shift() ?? [] });
   ops.push({ kind: "refresh" });
-  return { ops, texts, toolIds, settles: !lossy || sendDuring || sendAfter };
+  // A model that numbers its calls per call reused the same ids last turn.
+  const history: HermesSessionMessage[] = reusedIds
+    ? [
+        { id: "u0", role: "user", content: "Avant.", timestamp: BASE_S - 9 },
+        {
+          id: "h-a",
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "read_file:0", function: { name: "read_file", arguments: "{}" } }],
+          timestamp: BASE_S - 8,
+        },
+        {
+          id: "h-t",
+          role: "tool",
+          tool_call_id: "read_file:0",
+          content: "ok",
+          timestamp: BASE_S - 7,
+        },
+        { id: "h-f", role: "assistant", content: "h0 déjà fait.", timestamp: BASE_S - 6 },
+      ]
+    : [];
+  if (reusedIds) {
+    texts.unshift("h0 déjà fait.");
+    toolIds.unshift("read_file:0");
+  }
+  return { history, ops, texts, toolIds, settles: !lossy || sendDuring || sendAfter };
 }
 
 /** What the chat shows: its assistant texts, its tool rows, and the order of
@@ -236,8 +267,13 @@ function replay(scenario: Scenario) {
     content: "Cherche le fichier.",
     timestamp: BASE_S,
   };
-  let storage: HermesSessionMessage[] = [user];
-  let fetched: HermesSessionMessage[] = [user];
+  let storage: HermesSessionMessage[] = [...scenario.history, user];
+  let fetched: HermesSessionMessage[] = storage;
+  // A fetch can return a transcript read a little earlier (the request left
+  // before a write); one older than the last applied is discarded, as
+  // listSessionMessagesOrdered does.
+  const snapshots: HermesSessionMessage[][] = [];
+  let applied = 0;
   let pending: HermesSessionMessage[] = [];
   let live: LiveHermesEvent[] = [];
   let previous: Shown = { texts: [], toolIds: [], order: [] };
@@ -285,6 +321,7 @@ function replay(scenario: Scenario) {
   };
 
   scenario.ops.forEach((op, index) => {
+    snapshots.push(storage);
     if (op.kind === "frame") {
       tick += 1;
       live = appendLiveHermesEvent(live, {
@@ -305,7 +342,9 @@ function replay(scenario: Scenario) {
         { id: "pending:u2", role: "user", content: op.content, timestamp: at() },
       ];
     } else {
-      fetched = storage;
+      const lag = index % 3 === 0 && index < scenario.ops.length - 1 ? 2 : 0;
+      applied = Math.max(applied, snapshots.length - lag);
+      fetched = snapshots[applied] ?? storage;
       pending = pending.filter(
         (message) => !fetched.some((row) => row.role === "user" && row.content === message.content),
       );
@@ -396,6 +435,7 @@ describe("a recorded Hermes 0.19 turn", () => {
       for (const entry of due) ops.push({ kind: "store", rows: entry.rows });
       ops.push({ kind: "refresh" });
       const result = replay({
+        history: [],
         ops,
         texts: [answer],
         toolIds: ["write_file:0", "terminal:0"],
@@ -529,26 +569,28 @@ describe("settleLiveFrames", () => {
 
 describe("an earlier turn that looks the same", () => {
   // A model that numbers its calls per call reuses `terminal:0` every turn,
-  // and a check often ends on the same words.
+  // and a check often ends on the same words. The earlier rows are stamped
+  // after the new frames, as a context compaction restamps the rows it keeps:
+  // the match must not depend on any clock.
   const at = (second: number) => new Date((BASE_S + second) * 1000).toISOString();
   const history: HermesSessionMessage[] = [
-    { id: "u0", role: "user", content: "Lance les tests.", timestamp: BASE_S + 1 },
+    { id: "u0", role: "user", content: "Lance les tests.", timestamp: BASE_S + 20 },
     {
       id: "a0",
       role: "assistant",
       content: "",
       tool_calls: [{ id: "terminal:0", function: { name: "terminal", arguments: "{}" } }],
-      timestamp: BASE_S + 3,
+      timestamp: BASE_S + 20,
     },
     {
       id: "r0",
       role: "tool",
       tool_call_id: "terminal:0",
       content: "RESULT-0",
-      timestamp: BASE_S + 3,
+      timestamp: BASE_S + 20,
     },
-    { id: "f0", role: "assistant", content: "Tests OK.", timestamp: BASE_S + 4 },
-    { id: "u1", role: "user", content: "Relance-les.", timestamp: BASE_S + 10 },
+    { id: "f0", role: "assistant", content: "Tests OK.", timestamp: BASE_S + 20 },
+    { id: "u1", role: "user", content: "Relance-les.", timestamp: BASE_S + 20 },
   ];
   const frame = (type: string, payload: Record<string, unknown>, second: number) => ({
     type,
@@ -576,6 +618,41 @@ describe("an earlier turn that looks the same", () => {
       frame("message.complete", { text: "Tests OK.", status: "complete" }, 15),
     ];
     expect(settleLiveFrames(finished, history)).toEqual({ frames: finished, settled: false });
+  });
+});
+
+describe("a turn longer than the live buffer", () => {
+  it("settles once stored, with each tool drawn once", () => {
+    const user: HermesSessionMessage = { id: "u", role: "user", content: "Go", timestamp: BASE_S };
+    let live: LiveHermesEvent[] = [];
+    const stored: HermesSessionMessage[] = [user];
+    let second = 0;
+    const push = (type: string, payload: Record<string, unknown>) => {
+      second += 1;
+      live = appendLiveHermesEvent(live, {
+        type,
+        session_id: SESSION,
+        payload,
+        receivedAt: new Date((BASE_S + second) * 1000).toISOString(),
+      });
+    };
+    push("message.start", {});
+    for (let call = 0; call < 80; call += 1) {
+      const id = `call_${call}`;
+      stored.push({ id: `a${call}`, role: "assistant", content: "", tool_calls: [{ id }] });
+      push("tool.start", { tool_id: id, name: "read_file" });
+      push("tool.complete", { tool_id: id, name: "read_file", result: "ok" });
+      stored.push({ id: `t${call}`, role: "tool", tool_call_id: id, content: "ok" });
+      push("thinking.delta", { text: "" });
+    }
+    push("message.delta", { text: "Fini." });
+    stored.push({ id: "f", role: "assistant", content: "Fini." });
+    push("message.complete", { text: "Fini.", status: "complete" });
+    expect(live.length).toBeLessThan(second);
+    const ids = shown(buildHermesSessionChatTurns(stored, live)).toolIds;
+    expect(new Set(ids).size).toBe(80);
+    expect(ids.length).toBe(80);
+    expect(settleLiveFrames(live, stored)).toEqual({ frames: [], settled: true });
   });
 });
 

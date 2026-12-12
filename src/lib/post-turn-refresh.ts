@@ -1,10 +1,8 @@
 import {
+  coveredTurns,
   currentTurnLiveErrors,
   type LiveHermesEvent,
   liveReplyPieces,
-  liveTurns,
-  promptStoredAfter,
-  storedTurnCoversLive,
 } from "./agent-chat-runtime";
 import type { HermesSessionMessage } from "./tauri";
 
@@ -28,8 +26,8 @@ export const POST_TURN_REFRESH_DELAYS_MS = [300, 1000, 3000, 6000, 12_000, 20_00
 /**
  * What a session's live buffer keeps once its stored transcript (stored plus
  * pending messages) has been fetched. A turn's frames go only once the turn is
- * over (its terminal frame arrived) and the rows Hermes wrote during it hold
- * everything they showed (`storedTurnCoversLive`); a stored reply that does not
+ * over (its terminal frame arrived) and its stored rows hold everything they
+ * showed (`coveredTurns`); a stored reply that does not
  * contain the streamed one never replaces it, and a turn still running (its
  * reply, a pending approval or question) is never touched. Until then the
  * render leaves out the stored rows the frames already show
@@ -48,12 +46,8 @@ export function settleLiveFrames(
 ): { frames: LiveHermesEvent[]; settled: boolean } {
   const kept: LiveHermesEvent[] = [];
   let settled = true;
-  for (const turn of liveTurns(frames)) {
-    const covered =
-      turn.closed &&
-      (storedTurnCoversLive(stored, turn) ||
-        (promptStoredAfter(stored, turn) && storedTurnCoversLive(stored, turn, { relaxed: true })));
-    if (covered) {
+  for (const { turn, covered } of coveredTurns(stored, frames)) {
+    if (turn.closed && covered) {
       kept.push(...currentTurnLiveErrors(turn.frames, stored));
       continue;
     }
@@ -82,15 +76,14 @@ export function liveFramesForNewPrompt(
   options: { turnInProgress: boolean },
 ): LiveHermesEvent[] {
   if (!frames.length) return frames;
-  const turns = liveTurns(frames);
-  const finished = turns.filter((turn) => turn.closed).at(-1);
+  const turns = coveredTurns(stored, frames, { relaxed: true });
+  const finished = turns.filter(({ turn }) => turn.closed).at(-1);
   const waiting =
-    finished &&
-    liveReplyPieces(finished.frames).length > 0 &&
-    !storedTurnCoversLive(stored, finished, { relaxed: true })
-      ? finished
+    finished && !finished.covered && liveReplyPieces(finished.turn.frames).length > 0
+      ? finished.turn
       : undefined;
-  const running = turns.at(-1)?.closed === false ? turns.at(-1) : undefined;
+  const last = turns.at(-1)?.turn;
+  const running = last?.closed === false ? last : undefined;
   const kept = [
     ...(waiting?.frames ?? []),
     ...(options.turnInProgress && running ? running.frames : []),
