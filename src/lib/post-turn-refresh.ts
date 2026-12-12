@@ -1,3 +1,11 @@
+import {
+  currentTurnLiveErrors,
+  hermesMessagesShowCompletedTurn,
+  type LiveHermesEvent,
+  storedTurnCoversLive,
+} from "./agent-chat-runtime";
+import type { HermesSessionMessage } from "./tauri";
+
 /**
  * After a turn ends, the stored transcript has to catch up with the live frames
  * that showed it, and until it does those frames are the only copy of the
@@ -6,10 +14,35 @@
  * left the live copy in place, where the next send found it (it was rendered
  * under the new prompt, then twice once the stored copy arrived).
  *
- * So a finished turn gets a short, bounded series of refreshes that stops as
- * soon as one sees the stored reply.
+ * So a finished turn gets a series of refreshes that stops as soon as one sees
+ * the stored reply cover the live one. Hermes writes the final answer last,
+ * after the tool steps it already stored, so the series runs on past the first
+ * stored row; it is bounded (seven fetches over thirty seconds) because a
+ * runtime that never stores the reply must not be polled forever. The live copy
+ * then simply stays until the next send drops it.
  */
-export const POST_TURN_REFRESH_DELAYS_MS = [300, 1000, 3000] as const;
+export const POST_TURN_REFRESH_DELAYS_MS = [300, 1000, 3000, 6000, 12_000, 20_000, 30_000] as const;
+
+/**
+ * What a session's live buffer keeps once its stored transcript (stored plus
+ * pending messages) has been fetched. The buffer is dropped only when the
+ * stored turn is over and holds everything the frames showed; a stored reply
+ * that does not contain the streamed one never replaces it. Before that, the
+ * stored rows the frames already show are left out of the render instead
+ * (see `buildHermesSessionChatTurns`). Dropping on "an assistant row exists"
+ * erased the streaming answer at every poll of a tool-using turn, and after
+ * the turn left the mid-turn commentary where the answer had been.
+ * The current turn's error frames are kept: Hermes never stores a failure.
+ */
+export function settleLiveFrames(
+  frames: LiveHermesEvent[],
+  stored: HermesSessionMessage[],
+): { frames: LiveHermesEvent[]; settled: boolean } {
+  if (!hermesMessagesShowCompletedTurn(stored) || !storedTurnCoversLive(stored, frames)) {
+    return { frames, settled: false };
+  }
+  return { frames: currentTurnLiveErrors(frames, stored), settled: true };
+}
 
 export type PostTurnRefresher = {
   /** Start (or restart) the series for a session. */
@@ -21,8 +54,8 @@ export type PostTurnRefresher = {
 };
 
 /**
- * `refresh` fetches the session and resolves true once the stored transcript
- * shows a reply after the user's latest message. A rejection counts as not yet.
+ * `refresh` fetches the session and resolves true once the live frames are
+ * settled (see {@link settleLiveFrames}). A rejection counts as not yet.
  */
 export function createPostTurnRefresher(
   refresh: (sessionId: string) => Promise<boolean>,

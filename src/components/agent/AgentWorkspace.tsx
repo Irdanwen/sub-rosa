@@ -360,7 +360,6 @@ import {
   displayedComposerUserMessageText,
   hermesMessagesEndInterrupted,
   hermesMessagesHaveAssistantReply,
-  currentTurnLiveErrors,
   isProcessNoticeTurn,
   repairContractionSpacing,
   textFromHermesContent,
@@ -378,7 +377,7 @@ import {
 } from "../../lib/agent-chat-gallery";
 import { attachScrollThumbFade } from "../../lib/scroll-thumb-fade";
 import { requestFrame } from "../../lib/frame-batch";
-import { createPostTurnRefresher } from "../../lib/post-turn-refresh";
+import { createPostTurnRefresher, settleLiveFrames } from "../../lib/post-turn-refresh";
 import { useEventCallback } from "../../lib/use-event-callback";
 import { clipboardImageFiles } from "../../lib/clipboard-images";
 import { exportHermesChat } from "../../lib/conversation-export";
@@ -2889,25 +2888,24 @@ export function AgentWorkspace({
           // reconciles it from persisted messages.
           setSessionWorking(selectedHermesSessionId, true);
         }
-        // The model has spoken since the user did, so the persisted transcript
-        // has caught up with whatever the live stream was buffering: promote a
-        // queued issue report and drop the live buffer so the turn is not
-        // rendered twice. ADR-0016: this does NOT end the session's activity —
-        // an assistant row appears from the agent loop's first step onward, so
-        // ending a run here declared a still-running turn finished. Only a
-        // terminal gateway event or the runtime's own session.active_list ends
-        // one now (see reconcileWorkingSessionsAgainstRuntime). The current
-        // turn's failure stays: Hermes never stores it (see refreshHermesSession).
+        // The model has spoken since the user did: promote a queued issue
+        // report. ADR-0016: this does NOT end the session's activity. The live
+        // buffer goes only once the stored turn covers it (as in
+        // refreshHermesSession); until then the render leaves out the stored
+        // rows it shows, so the turn is not drawn twice.
         if (hermesMessagesHaveAssistantReply(combined)) {
           promotePendingIssueReportToReview(selectedHermesSessionId, {
             queueDiagnosisRefresh: false,
           });
+        }
+        const live = settleLiveFrames(
+          liveEventsRef.current[selectedHermesSessionId] ?? [],
+          combined,
+        );
+        if (live.settled) {
           liveEventsRef.current = {
             ...liveEventsRef.current,
-            [selectedHermesSessionId]: currentTurnLiveErrors(
-              liveEventsRef.current[selectedHermesSessionId] ?? [],
-              combined,
-            ),
+            [selectedHermesSessionId]: live.frames,
           };
           liveEventsPublisher.flush();
         }
@@ -4965,10 +4963,10 @@ export function AgentWorkspace({
     return messages;
   }
 
-  /** Resolves true once the stored transcript shows a reply after the user's
-   * latest message (the post-turn retries stop there). `keepLiveFrames` only
-   * fetches: a turn the gateway just chained has no stored prompt yet, so the
-   * transcript would look caught up and the clear would take its opening. */
+  /** Resolves true once the live frames are settled (`settleLiveFrames`: the
+   * post-turn retries stop there). `keepLiveFrames` only fetches: a turn the
+   * gateway just chained has no stored prompt yet, so the transcript would look
+   * caught up and the clear would take its opening. */
   async function refreshHermesSession(
     sessionId: string,
     options?: { keepLiveFrames?: boolean },
@@ -4993,35 +4991,26 @@ export function AgentWorkspace({
         return next;
       });
       void suggestTitleForUntitledSession(sessionId, messages);
-      // The persisted transcript has caught up with the live stream (the model
-      // has spoken since the user did). ADR-0016: this does NOT end the run —
-      // the agent loop persists an assistant row at every step, so ending it
-      // here settled turns that were still going. Activity now ends only on a
-      // terminal gateway event or on the runtime's session.active_list.
-      const caughtUp = hermesMessagesHaveAssistantReply([...messages, ...retainedPending]);
-      if (caughtUp && !options?.keepLiveFrames) {
+      // The model has spoken since the user did. ADR-0016: this does NOT end
+      // the run (the agent loop persists an assistant row at every step);
+      // activity ends only on a terminal gateway event or session.active_list.
+      const combined = [...messages, ...retainedPending];
+      if (hermesMessagesHaveAssistantReply(combined) && !options?.keepLiveFrames) {
         promotePendingIssueReportToReview(sessionId, {
           queueDiagnosisRefresh: false,
         });
-        // A live `error` frame is the only record of a mid-loop model failure:
-        // Hermes logs it but never persists it as an assistant message, so once
-        // a tool-call assistant message exists the persisted rebuild has no
-        // error part and the turn would settle silently (the reported "the chat
-        // just stops"). Everything else is now reflected in `messages`, so keep
-        // only the current turn's error frames across the clear
-        // (buildHermesSessionChatTurns folds them back into a visible notice);
-        // one the user has since sent past belongs to a turn that is over.
-        liveEventsRef.current = {
-          ...liveEventsRef.current,
-          [sessionId]: currentTurnLiveErrors(liveEventsRef.current[sessionId] ?? [], [
-            ...messages,
-            ...retainedPending,
-          ]),
-        };
+      }
+      // The live frames go only once the stored turn is over and covers them,
+      // keeping the current turn's error frames, which Hermes never stores
+      // (ADR-0012: "the chat just stops"). Dropping them on the first stored
+      // assistant row erased the answer as it streamed.
+      const live = settleLiveFrames(liveEventsRef.current[sessionId] ?? [], combined);
+      if (live.settled && !options?.keepLiveFrames) {
+        liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: live.frames };
         liveEventsPublisher.flush();
       }
       await loadHermesSessions();
-      return caughtUp;
+      return live.settled && !options?.keepLiveFrames;
     } catch (err) {
       const message = messageFromError(err);
       // Background refresh racing a just-created session: a transient
