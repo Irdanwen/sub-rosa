@@ -381,6 +381,7 @@ const liveTurnOverlap = createLiveTurnOverlap({
   storedText: (message) => displayContentForHermesMessage(message),
   toolCalls: (message) => parseToolCalls(message.tool_calls),
   // A prompt sent from this app and not stored yet (see `pendingMessageIds`).
+  rowTime: (message) => messageTimeMs(message),
   pendingSentAt: (message) =>
     message.id.startsWith("pending:") ? messageTimeMs(message) : undefined,
   completedTurn: (messages) => hermesMessagesShowCompletedTurn(messages),

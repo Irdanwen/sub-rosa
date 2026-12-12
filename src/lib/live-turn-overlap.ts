@@ -108,6 +108,8 @@ export type LiveTurnOverlapDeps = {
   toolCalls: (message: HermesSessionMessage) => { id: string }[];
   /** When a prompt not stored yet was sent, in epoch ms (the frames' clock). */
   pendingSentAt: (message: HermesSessionMessage) => number | undefined;
+  /** When Hermes wrote a stored row, in epoch ms (this machine's clock). */
+  rowTime: (message: HermesSessionMessage) => number | undefined;
   completedTurn: (messages: HermesSessionMessage[]) => boolean;
 };
 
@@ -198,11 +200,16 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
         continue;
       }
       const startedAt = frameTime(turn.frames[0]);
+      const endedAt = turn.closed ? frameTime(turn.frames.at(-1)) : Number.POSITIVE_INFINITY;
       while (cursor >= 0) {
-        const sentAt = deps.pendingSentAt(
-          messages[prompts[cursor] as number] as HermesSessionMessage,
-        );
-        if (sentAt === undefined || sentAt <= startedAt) break;
+        const message = messages[prompts[cursor] as number] as HermesSessionMessage;
+        const sentAt = deps.pendingSentAt(message);
+        // A prompt sent after the turn began, or one Hermes wrote after the
+        // turn had ended (its clock runs on this machine; a late frame only
+        // makes the end later, never earlier), is a later prompt.
+        const later =
+          sentAt !== undefined ? sentAt > startedAt : (deps.rowTime(message) ?? 0) > endedAt;
+        if (!later) break;
         end = prompts[cursor] as number;
         cursor -= 1;
       }

@@ -748,27 +748,27 @@ describe("settleLiveFrames", () => {
 describe("an earlier turn that looks the same", () => {
   // A model that numbers its calls per call reuses `terminal:0` every turn,
   // and a check often ends on the same words. The earlier rows are stamped
-  // after the new frames, as a context compaction restamps the rows it keeps:
-  // the match must not depend on any clock.
+  // after the new turn began, as a context compaction run during it restamps
+  // the rows it keeps: the match must not hang on those stamps.
   const at = (second: number) => new Date((BASE_S + second) * 1000).toISOString();
   const history: HermesSessionMessage[] = [
-    { id: "u0", role: "user", content: "Lance les tests.", timestamp: BASE_S + 20 },
+    { id: "u0", role: "user", content: "Lance les tests.", timestamp: BASE_S + 12 },
     {
       id: "a0",
       role: "assistant",
       content: "",
       tool_calls: [{ id: "terminal:0", function: { name: "terminal", arguments: "{}" } }],
-      timestamp: BASE_S + 20,
+      timestamp: BASE_S + 12,
     },
     {
       id: "r0",
       role: "tool",
       tool_call_id: "terminal:0",
       content: "RESULT-0",
-      timestamp: BASE_S + 20,
+      timestamp: BASE_S + 12,
     },
-    { id: "f0", role: "assistant", content: "Tests OK.", timestamp: BASE_S + 20 },
-    { id: "u1", role: "user", content: "Relance-les.", timestamp: BASE_S + 20 },
+    { id: "f0", role: "assistant", content: "Tests OK.", timestamp: BASE_S + 12 },
+    { id: "u1", role: "user", content: "Relance-les.", timestamp: BASE_S + 12 },
   ];
   const frame = (type: string, payload: Record<string, unknown>, second: number) => ({
     type,
@@ -1021,6 +1021,30 @@ describe("a turn whose terminal frame never came", () => {
     expect(settleLiveFrames(ended, stored)).toEqual({ frames: [], settled: true });
     const view = shown(buildHermesSessionChatTurns(stored, []));
     expect(view.texts).toEqual(["Voici le résumé : trois points."]);
+  });
+
+  it("retires a finished turn once the next prompt is stored, before its turn shows", () => {
+    // The reply's stored copy lost a space; the next prompt is stored after
+    // the turn ended, and its own turn has not sent a frame yet.
+    const done = [
+      frame("message.start", {}, 1),
+      frame("message.delta", { text: "Trois points clés." }, 2),
+      frame("message.complete", { text: "Trois points clés.", status: "complete" }, 3),
+    ];
+    const stored: HermesSessionMessage[] = [
+      { ...user, timestamp: BASE_S },
+      { id: "a", role: "assistant", content: "Trois pointsclés.", timestamp: BASE_S + 2 },
+      { id: "u2", role: "user", content: "Et ensuite ?", timestamp: BASE_S + 5 },
+    ];
+    // Until then the reply shows as streamed, once.
+    expect(shown(buildHermesSessionChatTurns(stored.slice(0, 2), done)).texts).toEqual([
+      "Trois points clés.",
+    ]);
+    const settled = settleLiveFrames(done, stored);
+    expect(settled).toEqual({ frames: [], settled: true });
+    expect(shown(buildHermesSessionChatTurns(stored, settled.frames)).texts).toEqual([
+      "Trois pointsclés.",
+    ]);
   });
 
   it("lets a rewrite take back a reply not stored yet", () => {
