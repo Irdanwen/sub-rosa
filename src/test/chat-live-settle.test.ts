@@ -698,6 +698,33 @@ describe("prompts that are not the person's", () => {
     expect(settleLiveFrames(live, stored).settled).toBe(true);
   });
 
+  it("takes a sent prompt and its stored copy for one prompt", () => {
+    // The stored copy came back with the same words, but was not yet matched
+    // with the sent one (which stays at the end until it is).
+    const stored: HermesSessionMessage[] = [
+      { id: "m1", role: "user", content: "Lance le banc." },
+      { id: "m2", role: "assistant", content: "C'est lancé." },
+      { id: "m3", role: "user", content: "Process bg-1 finished." },
+      {
+        id: "pending:user:1",
+        role: "user",
+        content: "Lance le banc.",
+        timestamp: new Date(BASE_S * 1000).toISOString(),
+      },
+    ];
+    const live = [
+      frame("message.start", {}, 1),
+      frame("message.delta", { text: "C'est lancé." }, 2),
+      frame("message.complete", { text: "C'est lancé.", status: "complete" }, 3),
+      frame("message.start", {}, 4),
+      frame("message.delta", { text: "Fini." }, 5),
+    ];
+    expect(shown(buildHermesSessionChatTurns(stored, live)).texts).toEqual([
+      "C'est lancé.",
+      "Fini.",
+    ]);
+  });
+
   it("gives a turn the gateway chained none of the stored rows before its prompt", () => {
     const earlier: HermesSessionMessage[] = [
       user,
