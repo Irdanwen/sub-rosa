@@ -5116,8 +5116,12 @@ describe("AgentWorkspace", () => {
       mocks.gatewayRequest.mockImplementation((method: string) => {
         if (method === "session.resume")
           return Promise.resolve({ session_id: "runtime-session-1" });
-        // The runtime has finished: nothing is running any more.
-        if (method === "session.active_list") return Promise.resolve({ sessions: [] });
+        // The runtime has finished: nothing is running any more. It answers
+        // after the poll's own fetch has landed, so only the fetch that
+        // follows the end can settle the turn.
+        if (method === "session.active_list") {
+          return new Promise((resolve) => setTimeout(() => resolve({ sessions: [] }), 200));
+        }
         return Promise.resolve({});
       });
 
@@ -5137,7 +5141,9 @@ describe("AgentWorkspace", () => {
         payload: { text: "Here is the summary: thr" },
       });
       expect(await screen.findByText("Here is the summary: thr")).toBeInTheDocument();
-      // Hermes finished the turn and stored it.
+      // Hermes finished the turn and stored it, writing its rows after the
+      // frames that showed them.
+      const writtenAt = new Date(Date.now() + 1000).toISOString();
       mocks.listHermesSessionMessages.mockResolvedValue([
         { id: "m1", role: "user", content: "first question", timestamp: askedAt },
         {
@@ -5145,26 +5151,47 @@ describe("AgentWorkspace", () => {
           role: "assistant",
           content: "",
           tool_calls: [{ id: "call_7", function: { name: "read_file", arguments: "{}" } }],
-          timestamp: askedAt,
+          timestamp: writtenAt,
         },
-        { id: "m3", role: "tool", tool_call_id: "call_7", content: "ok", timestamp: askedAt },
+        {
+          id: "m3",
+          role: "tool",
+          tool_call_id: "call_7",
+          content: "42 lines read.",
+          timestamp: writtenAt,
+        },
         {
           id: "m4",
           role: "assistant",
           content: "Here is the summary: three points.",
-          timestamp: askedAt,
+          timestamp: writtenAt,
         },
       ]);
-      for (let poll = 0; poll < 4; poll += 1) {
+      // Two polls without the session settle the run (ADR-0016); no third
+      // poll runs once it no longer works.
+      for (let poll = 0; poll < 2; poll += 1) {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(2500);
         });
       }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
       // The stored reply alone, once: the cut live copy is gone.
       await waitFor(() =>
         expect(screen.getAllByText("Here is the summary: three points.")).toHaveLength(1),
       );
       expect(screen.queryByText("Here is the summary: thr")).toBeNull();
+      // Once the runtime said the run was over, the app fetched the stored
+      // copy again (no poll runs for a session that no longer works).
+      const listCalls = mocks.gatewayRequest.mock.calls
+        .map((call, index) => ({
+          call,
+          order: mocks.gatewayRequest.mock.invocationCallOrder[index],
+        }))
+        .filter(({ call }) => call[0] === "session.active_list");
+      const lastFetch = Math.max(...mocks.listHermesSessionMessages.mock.invocationCallOrder);
+      expect(lastFetch).toBeGreaterThan(listCalls.at(-1)?.order ?? Number.POSITIVE_INFINITY);
       expect(
         document.querySelector('.agent-timeline .agent-tool-disclosure[data-status="running"]'),
       ).toBeNull();
