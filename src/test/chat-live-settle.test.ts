@@ -10,6 +10,7 @@ import {
   POST_TURN_REFRESH_DELAYS_MS,
   settleLiveFrames,
 } from "../lib/post-turn-refresh";
+import recordedRun from "../lib/code/fixtures/hermes-v0.19-run.frames.json";
 import type { HermesSessionMessage } from "../lib/tauri";
 
 // The chat must never erase what it has shown. A tool-using turn reaches the
@@ -230,6 +231,67 @@ describe("the chat never erases what it showed", () => {
         [...scenario.toolIds].sort(),
       );
       expect(result.live, `seed ${seed}`).toEqual([]);
+    }
+  });
+});
+
+describe("a recorded Hermes 0.19 turn", () => {
+  // Every gateway frame of a real run (two tools, then the answer). The
+  // recording has no stored transcript, so the rows are the ones Hermes writes
+  // for its three model calls (usage.calls = 3): each tool call with its result
+  // once the tool has run, the answer when the loop returns.
+  const frames = recordedRun.frames as { type: string; payload?: Record<string, unknown> }[];
+  const answer = String(frames.at(-1)?.payload?.text);
+  const toolStep = (id: string, name: string, at: number): HermesSessionMessage[] => [
+    {
+      id: `a-${id}`,
+      role: "assistant",
+      content: "",
+      tool_calls: [{ id, type: "function", function: { name, arguments: "{}" } }],
+      timestamp: BASE_S + at,
+    },
+    { id: `t-${id}`, role: "tool", tool_call_id: id, content: "ok", timestamp: BASE_S + at },
+  ];
+  const writes = [
+    { after: "write_file:0", rows: toolStep("write_file:0", "write_file", 1) },
+    { after: "terminal:0", rows: toolStep("terminal:0", "terminal", 2) },
+    {
+      after: "answer",
+      rows: [{ id: "final", role: "assistant" as const, content: answer, timestamp: BASE_S + 3 }],
+    },
+  ];
+  const lags = [0, 1, 4, 60];
+
+  it("ends on the streamed answer without losing a frame, however late Hermes stores", () => {
+    for (const lag of lags.flatMap((a) => lags.flatMap((b) => lags.map((c) => [a, b, c])))) {
+      const ops: Op[] = [];
+      const due: { at: number; rows: HermesSessionMessage[] }[] = [];
+      let last = 0;
+      frames.forEach((frame, index) => {
+        ops.push({ kind: "frame", type: frame.type, payload: frame.payload ?? {} });
+        const done =
+          frame.type === "tool.complete"
+            ? String(frame.payload?.tool_id)
+            : frame.type === "message.delta" && frames[index + 1]?.type !== "message.delta"
+              ? "answer"
+              : undefined;
+        const write = writes.findIndex((entry) => entry.after === done);
+        // Hermes writes in order: a write never lands before the one ahead of it.
+        if (write >= 0) {
+          last = Math.max(last, index + (lag[write] ?? 0));
+          due.push({ at: last, rows: writes[write]?.rows ?? [] });
+        }
+        while (due[0] && due[0].at <= index)
+          ops.push({ kind: "store", rows: due.shift()?.rows ?? [] });
+        ops.push({ kind: "refresh" });
+      });
+      for (const entry of due) ops.push({ kind: "store", rows: entry.rows });
+      ops.push({ kind: "refresh" });
+      const result = replay({ ops, texts: [answer], final: answer, toolIds: [] });
+      expect(result.failures, `lags ${lag}`).toEqual([]);
+      expect(result.final.texts, `lags ${lag}`).toEqual([answer]);
+      expect(result.final.toolIds, `lags ${lag}`).toEqual(["write_file:0", "terminal:0"]);
+      expect(result.live, `lags ${lag}`).toEqual([]);
     }
   });
 });

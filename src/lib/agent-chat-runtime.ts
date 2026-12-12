@@ -369,9 +369,21 @@ function liveTurnBlocks(events: LiveHermesEvent[]): LiveTurnBlocks {
   if (!events.length) return blocks;
   const turns: AgentChatTurn[] = [];
   appendLiveHermesEvents(turns, events);
+  // Only a row keyed by the call's own id can be stored: `tool.generating`
+  // names its tool before the call has an id, and subagent and error rows
+  // are never stored at all.
+  const callIds = new Set(
+    events.flatMap((event) => {
+      const payload = event.payload as Record<string, unknown> | undefined;
+      const id =
+        event.type.startsWith("tool.") &&
+        (payload?.tool_id ?? payload?.id ?? payload?.call_id ?? payload?.tool_call_id);
+      return typeof id === "string" && id ? [id] : [];
+    }),
+  );
   for (const part of turns.flatMap((turn) => turn.parts)) {
     if (part.type === "text" && part.text.trim()) blocks.texts.push(squashed(part.text));
-    else if (part.type === "tool") blocks.toolIds.add(part.id);
+    else if (part.type === "tool" && callIds.has(part.id)) blocks.toolIds.add(part.id);
     else if (part.type === "reasoning") blocks.reasoning = true;
   }
   return blocks;
@@ -461,11 +473,7 @@ export function storedTurnCoversLive(
     if (at < 0) return false;
     cursor = at + 1;
   }
-  // Rows the runtime never stores (a subagent's progress, an error) are not
-  // waited for: they are not part of the reply the stored copy replaces.
-  return [...live.toolIds].every(
-    (id) => /^(subagent|error|tool):/.test(id) || storedToolIds.has(id),
-  );
+  return [...live.toolIds].every((id) => storedToolIds.has(id));
 }
 
 // A turn that stopped mid agent-loop leaves the transcript ending on a tool
