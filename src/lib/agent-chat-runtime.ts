@@ -365,13 +365,15 @@ const liveTurnOverlap = createLiveTurnOverlap({
     appendLiveHermesEvents(turns, events);
     return turns.flatMap((turn) => turn.parts);
   },
-  storedText: displayContentForHermesMessage,
+  isTerminal: (type) => isTerminalHermesEvent(type),
+  storedText: (message) => displayContentForHermesMessage(message),
   toolCalls: (message) => parseToolCalls(message.tool_calls),
-  completedTurn: hermesMessagesShowCompletedTurn,
+  rowTime: (message) => messageTimeMs(message),
+  completedTurn: (messages) => hermesMessagesShowCompletedTurn(messages),
 });
 const withoutWhatLiveFramesShow = liveTurnOverlap.withoutWhatLiveFramesShow;
-export const liveReplyPieces = liveTurnOverlap.liveReplyPieces;
-export const storedTurnCoversLive = liveTurnOverlap.storedTurnCoversLive;
+export const { liveTurns, liveReplyPieces, storedTurnCoversLive, promptStoredAfter } =
+  liveTurnOverlap;
 
 // A turn that stopped mid agent-loop leaves the transcript ending on a tool
 // result the model never responded to: the follow-up model call failed and the

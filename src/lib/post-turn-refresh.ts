@@ -1,8 +1,9 @@
 import {
   currentTurnLiveErrors,
-  isTerminalHermesEvent,
   type LiveHermesEvent,
   liveReplyPieces,
+  liveTurns,
+  promptStoredAfter,
   storedTurnCoversLive,
 } from "./agent-chat-runtime";
 import type { HermesSessionMessage } from "./tauri";
@@ -24,35 +25,22 @@ import type { HermesSessionMessage } from "./tauri";
  */
 export const POST_TURN_REFRESH_DELAYS_MS = [300, 1000, 3000, 6000, 12_000, 20_000, 30_000] as const;
 
-/** The buffer cut into turns: each closed by its terminal frame, the last one
- * open while its turn still runs. */
-function liveTurns(frames: LiveHermesEvent[]) {
-  const turns: { frames: LiveHermesEvent[]; closed: boolean }[] = [];
-  let current: LiveHermesEvent[] = [];
-  for (const frame of frames) {
-    current.push(frame);
-    if (isTerminalHermesEvent(frame.type)) {
-      turns.push({ frames: current, closed: true });
-      current = [];
-    }
-  }
-  if (current.length) turns.push({ frames: current, closed: false });
-  return turns;
-}
-
 /**
  * What a session's live buffer keeps once its stored transcript (stored plus
  * pending messages) has been fetched. A turn's frames go only once the turn is
- * over (its terminal frame arrived) and the stored copy holds everything they
- * showed (`storedTurnCoversLive`); a stored reply that does not contain the
- * streamed one never replaces it, and a turn still running (its reply, a
- * pending approval or question) is never touched. Until then the render leaves
- * out the stored rows the frames already show (`buildHermesSessionChatTurns`).
- * Dropping the buffer on "an assistant row exists" erased the answer at every
- * poll of a tool-using turn, and after the turn left the mid-turn commentary
- * where the answer had been. A dropped turn's current error frames are kept:
- * Hermes never stores a failure. `settled` is true once nothing in the buffer
- * still waits for its stored copy (the post-turn series stops there).
+ * over (its terminal frame arrived) and the rows Hermes wrote during it hold
+ * everything they showed (`storedTurnCoversLive`); a stored reply that does not
+ * contain the streamed one never replaces it, and a turn still running (its
+ * reply, a pending approval or question) is never touched. Until then the
+ * render leaves out the stored rows the frames already show
+ * (`buildHermesSessionChatTurns`). Dropping the buffer on "an assistant row
+ * exists" erased the answer at every poll of a tool-using turn, and after the
+ * turn left the mid-turn commentary where the answer had been. Once a later
+ * prompt exists, a finished turn whose copy only lost spaces, or that died
+ * mid-loop, goes too: kept, it would render below that prompt. A dropped
+ * turn's current error frames are kept: Hermes never stores a failure.
+ * `settled` is true once nothing in the buffer still waits for its stored copy
+ * (the post-turn series stops there).
  */
 export function settleLiveFrames(
   frames: LiveHermesEvent[],
@@ -61,7 +49,11 @@ export function settleLiveFrames(
   const kept: LiveHermesEvent[] = [];
   let settled = true;
   for (const turn of liveTurns(frames)) {
-    if (turn.closed && storedTurnCoversLive(stored, turn.frames)) {
+    const covered =
+      turn.closed &&
+      (storedTurnCoversLive(stored, turn) ||
+        (promptStoredAfter(stored, turn) && storedTurnCoversLive(stored, turn, { relaxed: true })));
+    if (covered) {
       kept.push(...currentTurnLiveErrors(turn.frames, stored));
       continue;
     }
@@ -95,7 +87,7 @@ export function liveFramesForNewPrompt(
   const waiting =
     finished &&
     liveReplyPieces(finished.frames).length > 0 &&
-    !storedTurnCoversLive(stored, finished.frames, { atSend: true })
+    !storedTurnCoversLive(stored, finished, { relaxed: true })
       ? finished
       : undefined;
   const running = turns.at(-1)?.closed === false ? turns.at(-1) : undefined;
