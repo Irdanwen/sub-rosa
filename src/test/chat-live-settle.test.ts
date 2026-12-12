@@ -944,9 +944,16 @@ describe("what the live copy already shows", () => {
       frame("message.delta", { text: "Voici." }, 3),
       frame("message.complete", { text: "Voici.", status: "complete" }, 4),
     ];
+    // The row stays drawn for a call the live frames do not show.
     const stored: HermesSessionMessage[] = [
       user,
-      { id: "a", role: "assistant", content: "Voici.", reasoning: "Je pèse les options." },
+      {
+        id: "a",
+        role: "assistant",
+        content: "Voici.",
+        reasoning: "Je pèse les options.",
+        tool_calls: [{ id: "call_unseen" }],
+      },
     ];
     const reasoning = buildHermesSessionChatTurns(stored, live)
       .flatMap((turn) => turn.parts)

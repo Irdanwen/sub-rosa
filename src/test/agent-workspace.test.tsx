@@ -5125,6 +5125,11 @@ describe("AgentWorkspace", () => {
       // The gateway drops during the reply (the Mac slept): no terminal frame.
       emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
       emitGatewayEvent({
+        type: "tool.start",
+        session_id: "runtime-session-1",
+        payload: { tool_id: "call_7", name: "read_file" },
+      });
+      emitGatewayEvent({
         type: "message.delta",
         session_id: "runtime-session-1",
         payload: { text: "Here is the summary: thr" },
@@ -5135,6 +5140,14 @@ describe("AgentWorkspace", () => {
         { id: "m1", role: "user", content: "first question", timestamp: askedAt },
         {
           id: "m2",
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call_7", function: { name: "read_file", arguments: "{}" } }],
+          timestamp: askedAt,
+        },
+        { id: "m3", role: "tool", tool_call_id: "call_7", content: "ok", timestamp: askedAt },
+        {
+          id: "m4",
           role: "assistant",
           content: "Here is the summary: three points.",
           timestamp: askedAt,
