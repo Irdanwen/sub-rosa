@@ -1,10 +1,10 @@
+import { liveFramesForNewPrompt } from "../lib/post-turn-refresh";
 import { describe, expect, it } from "vitest";
 import { PRODUCT_NAME } from "../lib/branding";
 import {
   appendLiveHermesEvent,
   buildAgentChatTurns,
   currentTurnLiveErrors,
-  liveEventsForNewTurn,
   buildHermesSessionChatTurns,
   completedHermesMessageText,
   displayedComposerUserMessageText,
@@ -2320,17 +2320,28 @@ describe("live frames across a new prompt", () => {
     receivedAt,
   });
 
+  // The reply those frames showed is stored: a new prompt lets it go.
+  const stored: HermesSessionMessage[] = [
+    { id: "u0", role: "user", content: "Go" },
+    { id: "a0", role: "assistant", content: "x" },
+  ];
+  // And the prompt of the turn after it.
+  const storedNext: HermesSessionMessage[] = [
+    ...stored,
+    { id: "u1", role: "user", content: "Next" },
+  ];
+
   it("starts a new turn from nothing once the previous one finished", () => {
     const events = [frame("message.start"), frame("message.delta"), frame("message.complete")];
-    expect(liveEventsForNewTurn(events, { turnInProgress: false })).toEqual([]);
+    expect(liveFramesForNewPrompt(events, stored, { turnInProgress: false })).toEqual([]);
   });
 
   it("keeps only the running turn's frames for a steer", () => {
     const running = [frame("message.start"), frame("tool.start")];
     const events = [frame("message.start"), frame("message.complete"), ...running];
-    expect(liveEventsForNewTurn(events, { turnInProgress: true })).toEqual(running);
+    expect(liveFramesForNewPrompt(events, storedNext, { turnInProgress: true })).toEqual(running);
     // Nothing to drop: the same array comes back, so callers can skip a render.
-    expect(liveEventsForNewTurn(running, { turnInProgress: true })).toBe(running);
+    expect(liveFramesForNewPrompt(running, stored, { turnInProgress: true })).toBe(running);
   });
 
   it("keeps only a turn the gateway chained after a finished one", () => {
@@ -2338,10 +2349,10 @@ describe("live frames across a new prompt", () => {
     // (a finished background job). Its first frame may already be buffered.
     const finished = [frame("message.start"), frame("message.delta"), frame("message.complete")];
     const chained = [frame("message.start"), frame("tool.start")];
-    expect(liveEventsForNewTurn([...finished, ...chained], { turnInProgress: true })).toEqual(
-      chained,
-    );
-    expect(liveEventsForNewTurn(finished, { turnInProgress: true })).toEqual([]);
+    expect(
+      liveFramesForNewPrompt([...finished, ...chained], storedNext, { turnInProgress: true }),
+    ).toEqual(chained);
+    expect(liveFramesForNewPrompt(finished, stored, { turnInProgress: true })).toEqual([]);
   });
 
   it("keeps an error only until the user sends past it", () => {

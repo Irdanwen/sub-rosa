@@ -255,7 +255,8 @@ export function buildHermesSessionChatTurns(
   const toolResults = new Map<string, HermesSessionMessage>();
   const clientStampedTurns = new Set<AgentChatTurn>();
 
-  for (const message of withoutWhatLiveFramesShow(messages, liveEvents)) {
+  const view = liveTurnView(messages, liveEvents);
+  for (const message of view.messages) {
     if (message.role === "tool") {
       const id = message.tool_call_id ?? message.id;
       toolResults.set(id, message);
@@ -348,7 +349,14 @@ export function buildHermesSessionChatTurns(
     }
   }
 
+  const storedTurns = turns.length;
   appendLiveHermesEvents(turns, liveEvents, clientStampedTurns);
+  // A live text a stored copy already shows further gives way to it.
+  for (const turn of turns.slice(storedTurns)) {
+    turn.parts = turn.parts.filter(
+      (part) => part.type !== "text" || !view.hidesLiveText(part.text),
+    );
+  }
   return sortAgentChatTurns(
     turns.filter((turn) =>
       turn.parts.some((part) => part.type === "tool" || partText(part).trim()),
@@ -377,7 +385,7 @@ const liveTurnOverlap = createLiveTurnOverlap({
     message.id.startsWith("pending:") ? messageTimeMs(message) : undefined,
   completedTurn: (messages) => hermesMessagesShowCompletedTurn(messages),
 });
-const withoutWhatLiveFramesShow = liveTurnOverlap.withoutWhatLiveFramesShow;
+const liveTurnView = liveTurnOverlap.liveTurnView;
 export const { liveReplyPieces, coveredTurns, turnRunning } = liveTurnOverlap;
 
 // A turn that stopped mid agent-loop leaves the transcript ending on a tool
@@ -724,6 +732,10 @@ function appendLiveHermesEvents(
 
     if (event.type === "message.complete") {
       const payload = event.payload as Record<string, unknown> | undefined;
+      // Only what the turn said: a completion with no text (an empty reply,
+      // the end the app records for a stopped turn) has nothing to show, and
+      // its `status` ("complete") is not words.
+      const text = deltaEventText(event);
       // Hermes 0.19: when the final response only extends an interim preview
       // (response_previewed), settle it back into that same bubble so the
       // preview is not duplicated as a second turn.
@@ -1512,28 +1524,6 @@ export function isTerminalHermesEvent(type: string) {
     normalized === "session.complete" ||
     normalized === "session.completed"
   );
-}
-
-/**
- * The live frames a session keeps when the user sends a new prompt. A new
- * prompt starts a new turn, so everything a finished turn left in the buffer
- * goes: its reply is either in the stored transcript already or about to be,
- * and kept here it would be rendered next to (and, before the ordering fix,
- * under) the new prompt, then again once the stored copy arrived. Only a turn
- * that is still running (a steer, or a send the runtime will queue) keeps the
- * frames after its last turn boundary. Returns the input when nothing goes.
- */
-export function liveEventsForNewTurn(
-  events: LiveHermesEvent[],
-  options: { turnInProgress: boolean },
-): LiveHermesEvent[] {
-  if (!events.length) return events;
-  if (!options.turnInProgress) return [];
-  let lastBoundary = -1;
-  events.forEach((event, index) => {
-    if (isTerminalHermesEvent(event.type)) lastBoundary = index;
-  });
-  return lastBoundary < 0 ? events : events.slice(lastBoundary + 1);
 }
 
 /**

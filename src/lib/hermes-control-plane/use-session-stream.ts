@@ -31,6 +31,7 @@ import {
   currentTurnLiveErrors,
   isTerminalHermesEvent,
   type LiveHermesEvent,
+  turnRunning,
 } from "../agent-chat-runtime";
 import { sessionUnrestricted } from "../agent-session-modes";
 import { createFrameBatcher } from "../frame-batch";
@@ -45,7 +46,7 @@ import { t } from "../i18n";
 import type { HermesSessionMessage } from "../tauri";
 import { classifyHermesEvent } from "./event-classifier";
 import { hermesModeFor } from "./events";
-import { CHAINED_AFTER_PROMPT } from "../live-turn-overlap";
+import { type AppEndedTurn, CHAINED_AFTER_PROMPT, ENDED_BY_APP } from "../live-turn-overlap";
 import { liveFramesForNewPrompt } from "../post-turn-refresh";
 import type { HermesGateways } from "./use-hermes-gateways";
 import {
@@ -132,6 +133,30 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     return { ...event, payload: { ...(event.payload ?? {}), [CHAINED_AFTER_PROMPT]: answered } };
   }
 
+  // A turn whose terminal frame will never arrive (stopped, or finished while
+  // the gateway was gone) is ended here, so its rows stop running and its
+  // stored copy can replace it (settleLiveFrames). Returns whether one was.
+  function endRunningTurn(sessionId: string, why: AppEndedTurn): boolean {
+    if (!turnRunning(liveEventsRef.current[sessionId] ?? [])) return false;
+    pushLiveEvent(sessionId, {
+      type: "message.complete",
+      session_id: sessionId,
+      payload: { [ENDED_BY_APP]: why },
+    });
+    return true;
+  }
+
+  // A rewrite (regenerate, edit) takes the finished turns back: their frames
+  // go with them, even a reply Hermes has not stored, or it would stay above
+  // the prompt sent again. A turn still running keeps its frames.
+  function forgetFinishedTurns(sessionId: string) {
+    const events = liveEventsRef.current[sessionId] ?? [];
+    const kept = liveFramesForNewPrompt(events, [], { turnInProgress: true, waitForReply: false });
+    if (kept === events) return;
+    liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: kept };
+    liveEventsPublisher.flush();
+  }
+
   function liveErrorsOfCurrentTurn(sessionId: string) {
     return currentTurnLiveErrors(liveEventsRef.current[sessionId] ?? [], storedMessages(sessionId));
   }
@@ -143,6 +168,8 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     appendLiveEvent,
     pushLiveEvent,
     dropFinishedLiveTurns,
+    endRunningTurn,
+    forgetFinishedTurns,
     chainedTurnStart,
     liveErrorsOfCurrentTurn,
   };
@@ -515,6 +542,14 @@ export function useSessionStream({
     // blocker. A re-announced request flips its row back to open in the feed.
     pendingActionStore.reconcileAfterReconnect();
     for (const sessionId of recoverableSessionIds) {
+      // A session no longer working cannot still be in a turn: one the drop
+      // cut before its terminal frame is over (the poll settles working ones).
+      if (
+        !workingSessionIdsRef.current.has(sessionId) &&
+        !waitingSessionIdsRef.current.has(sessionId)
+      ) {
+        buffer.endRunningTurn(sessionId, "lost");
+      }
       void refreshSession(sessionId);
     }
   }

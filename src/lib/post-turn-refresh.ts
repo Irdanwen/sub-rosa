@@ -77,14 +77,17 @@ export function settleLiveFrames(
 export function liveFramesForNewPrompt(
   frames: LiveHermesEvent[],
   stored: HermesSessionMessage[],
-  options: { turnInProgress: boolean },
+  options: { turnInProgress: boolean; waitForReply?: boolean },
 ): LiveHermesEvent[] {
   if (!frames.length) return frames;
   const turns = coveredTurns(stored, frames);
   const finished = turns.filter(({ turn }) => turn.closed).at(-1);
   // Only a reply that ended normally is still to be stored; a stopped or
   // failed turn's last words never will be.
-  const waiting = finished && finished.clean && !finished.replyStored ? finished.turn : undefined;
+  const waiting =
+    options.waitForReply !== false && finished && finished.clean && !finished.replyStored
+      ? finished.turn
+      : undefined;
   const last = turns.at(-1)?.turn;
   const running = last?.closed === false ? last : undefined;
   const kept = [

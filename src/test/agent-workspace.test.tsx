@@ -4903,6 +4903,47 @@ describe("AgentWorkspace", () => {
     await flushDeferredSessionWork();
   });
 
+  it("ends an idle session's cut turn when the gateway comes back", async () => {
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+    mocks.gatewayRequest.mockImplementation((method: string) => {
+      if (method === "session.resume") {
+        return Promise.resolve({ session_id: "runtime-session-1" });
+      }
+      return Promise.resolve({});
+    });
+
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await sendFirstTurn(user, "run the benchmark");
+    const askedAt = new Date().toISOString();
+    emitGatewayEvent({ type: "turn.completed", session_id: "runtime-session-1" });
+    await waitFor(() => expect(screen.queryByLabelText("Stop Sub Rosa")).toBeNull());
+    // The gateway carries on with the session on its own, then drops before
+    // the turn's terminal frame; Hermes finished it and stored it.
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: "runtime-session-1",
+      payload: { text: "Benchmark do" },
+    });
+    expect(await screen.findByText("Benchmark do")).toBeInTheDocument();
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      { id: "m1", role: "user", content: "run the benchmark", timestamp: askedAt },
+      { id: "m4", role: "assistant", content: "Benchmark done.", timestamp: askedAt },
+    ]);
+
+    await act(async () => {
+      for (const handler of mocks.gatewayCloseHandlers) handler();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    // The turn is over: no row keeps running, and the stored reply shows once.
+    await waitFor(() => expect(screen.getAllByText("Benchmark done.")).toHaveLength(1));
+    await waitFor(() =>
+      expect(document.querySelector('.agent-timeline [data-status="running"]')).toBeNull(),
+    );
+    await flushDeferredSessionWork();
+  });
+
   // Live turns across a send. The runtime this app ships streams
   // `message.delta` as `{ text }` with no message id (Hermes 0.19 `_stream`),
   // so these tests use that shape. The live buffer for a session used to be
@@ -5029,6 +5070,91 @@ describe("AgentWorkspace", () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 2300)));
     expect(mocks.listHermesSessionMessages.mock.calls.length).toBe(fetchesAfterCatchUp);
   }, 10000);
+
+  it("shows one version of the reply when the stored copy is worded otherwise", async () => {
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await sendFirstTurn(user, "first question");
+    const askedAt = new Date().toISOString();
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      { id: "m1", role: "user", content: "first question", timestamp: askedAt },
+    ]);
+    const fetchesBeforeReply = mocks.listHermesSessionMessages.mock.calls.length;
+    streamReply("Streamed reply.");
+    await waitFor(() => expect(screen.queryByLabelText("Stop Sub Rosa")).toBeNull());
+    await waitFor(() =>
+      expect(mocks.listHermesSessionMessages.mock.calls.length).toBeGreaterThan(fetchesBeforeReply),
+    );
+    // The stored copy does not contain what streamed (cut, rewritten).
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      { id: "m1", role: "user", content: "first question", timestamp: askedAt },
+      { id: "m2", role: "assistant", content: "Stored reply.", timestamp: askedAt },
+    ]);
+    const fetchesBeforeCopy = mocks.listHermesSessionMessages.mock.calls.length;
+    await waitFor(
+      () =>
+        expect(mocks.listHermesSessionMessages.mock.calls.length).toBeGreaterThan(
+          fetchesBeforeCopy + 1,
+        ),
+      { timeout: 4000 },
+    );
+
+    // One version only: the one the person read, word for word.
+    expect(screen.getAllByText("Streamed reply.")).toHaveLength(1);
+    expect(screen.queryByText("Stored reply.")).toBeNull();
+  }, 10000);
+
+  it("ends a turn whose terminal frame never came once the runtime settles it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      mocks.listHermesSessionMessages.mockResolvedValue([]);
+      mocks.gatewayRequest.mockImplementation((method: string) => {
+        if (method === "session.resume")
+          return Promise.resolve({ session_id: "runtime-session-1" });
+        // The runtime has finished: nothing is running any more.
+        if (method === "session.active_list") return Promise.resolve({ sessions: [] });
+        return Promise.resolve({});
+      });
+
+      render(<AgentWorkspace initialSession={existingSession} />);
+      await sendFirstTurn(user, "first question");
+      const askedAt = new Date().toISOString();
+      // The gateway drops during the reply (the Mac slept): no terminal frame.
+      emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+      emitGatewayEvent({
+        type: "message.delta",
+        session_id: "runtime-session-1",
+        payload: { text: "Here is the summary: thr" },
+      });
+      expect(await screen.findByText("Here is the summary: thr")).toBeInTheDocument();
+      // Hermes finished the turn and stored it.
+      mocks.listHermesSessionMessages.mockResolvedValue([
+        { id: "m1", role: "user", content: "first question", timestamp: askedAt },
+        {
+          id: "m2",
+          role: "assistant",
+          content: "Here is the summary: three points.",
+          timestamp: askedAt,
+        },
+      ]);
+      for (let poll = 0; poll < 4; poll += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2500);
+        });
+      }
+      // The stored reply alone, once: the cut live copy is gone.
+      await waitFor(() =>
+        expect(screen.getAllByText("Here is the summary: three points.")).toHaveLength(1),
+      );
+      expect(screen.queryByText("Here is the summary: thr")).toBeNull();
+      expect(document.querySelector('.agent-timeline [data-status="running"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 15000);
 
   it("does not carry an earlier turn's error into the next one", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -5158,7 +5284,8 @@ describe("AgentWorkspace", () => {
 
     render(<AgentWorkspace initialSession={existingSession} />);
     await sendFirstTurn(user, "run the benchmark");
-    const askedAt = new Date(Date.now() - 2000).toISOString();
+    // Hermes stamps the stored prompt when it writes it, after the send.
+    const askedAt = new Date().toISOString();
     const chainedAt = new Date(Date.now() + 1000).toISOString();
     streamReply("Started it in the background.");
     // The store has the finished turn and, just after it, the prompt the

@@ -13,7 +13,7 @@ import {
   settleLiveFrames,
 } from "../lib/post-turn-refresh";
 import recordedRun from "../lib/code/fixtures/hermes-v0.19-run.frames.json";
-import { CHAINED_AFTER_PROMPT, STOPPED_TURN } from "../lib/live-turn-overlap";
+import { CHAINED_AFTER_PROMPT, ENDED_BY_APP } from "../lib/live-turn-overlap";
 import type { HermesSessionMessage } from "../lib/tauri";
 
 // The chat must never erase what it has shown. A tool-using turn reaches the
@@ -45,17 +45,27 @@ type Op =
   | { kind: "frame"; type: string; payload: Record<string, unknown> }
   | { kind: "store"; rows: HermesSessionMessage[] }
   | { kind: "send"; content: string; inProgress: boolean }
+  /** The app ends a turn whose terminal frame will never come (Stop, or a run
+   * settled after the gateway dropped): what endRunningTurn records. */
+  | { kind: "end"; why: "stopped" | "lost" }
   | { kind: "refresh" };
+
+/** A reply whose stored copy differs from what streamed. */
+type ReplyCopy = { streamed: string; stored: string };
 
 type Scenario = {
   /** An earlier turn already stored, which may look like this one. */
   history: HermesSessionMessage[];
   ops: Op[];
-  /** Every assistant text the chat should end on, word for word. */
+  /** Every assistant text the chat must end on, word for word (the spec, below). */
   texts: string[];
-  /** Every tool row it should end on (a model may reuse an id across steps). */
+  /** Every tool row it must end on (a model may reuse an id across steps). */
   toolIds: string[];
-  /** Whether every live frame should be settled at the end. */
+  /** The second prompt, when the person sent one. */
+  secondPrompt?: string;
+  /** Replies whose stored copy differs from what streamed. */
+  copies: ReplyCopy[];
+  /** Whether every streamed word is stored, so the live buffer must end empty. */
   settles: boolean;
 };
 
@@ -76,23 +86,45 @@ function chunks(random: () => number, text: string) {
   return out;
 }
 
+function pick<T>(random: () => number, weighted: [T, number][]): T {
+  let roll = random() * weighted.reduce((sum, [, weight]) => sum + weight, 0);
+  for (const [value, weight] of weighted) {
+    roll -= weight;
+    if (roll < 0) return value;
+  }
+  return weighted[0]?.[0] as T;
+}
+
 /**
- * One generated session: a tool-using turn in the frame shapes Hermes 0.19
- * sends (one `message.start` per turn or per message, commentary sealed by
+ * One generated session, in the frame shapes Hermes 0.19 sends: one
+ * `message.start` per turn or per message, commentary sealed by
  * `message.interim`, thinking and reasoning frames, `tool.generating` before
- * each call, ids unique or reused per step as some models number them), its
- * rows stored late and in order, the final row before or after
- * `message.complete`, sometimes with the stream's spaces lost, and sometimes a
- * second prompt sent during the turn or right after it.
+ * each call, ids unique or reused per step as some models number them, and a
+ * `session.info` after the turn. Hermes writes each row right after the frames
+ * that showed it (the call row before the tool runs, the answer before
+ * `message.complete`), in order; the app reads them late, sometimes from a
+ * fetch that left before a write.
+ *
+ * The turn ends normally, on an empty reply, on Stop, on a provider error, or
+ * with its terminal frame lost (the gateway dropped; the app ends it once the
+ * run is settled). A normal reply's stored copy is exact, lost a space, or was
+ * cut. A second prompt may follow, sent during the turn or right after it,
+ * sometimes the same words as the first, sometimes with the same answer.
+ *
+ * The spec the session is checked against, written from the requirement and
+ * not from the code: nothing shown is ever lost or shortened, except that once
+ * the person's next prompt is stored, a reply's stored copy is the one shown;
+ * nothing is drawn twice; and the session ends on: every commentary as
+ * streamed; the reply as streamed, or its stored copy once a later prompt is
+ * stored; what a stopped or failed reply had streamed; a lost-end reply as
+ * Hermes stored it; nothing for an empty reply.
  */
 function generate(seed: number): Scenario {
   const random = rng(seed);
   const ops: Op[] = [];
   const texts: string[] = [];
   const toolIds: string[] = [];
-  // Hermes writes (and stamps) a row right after the frames that showed it,
-  // in order; the app sees it at a later fetch. Writes are queued here and
-  // released late. The clock is the replay's: one second per frame or send.
+  const copies: ReplyCopy[] = [];
   const pendingStores: HermesSessionMessage[][] = [];
   let ticks = 0;
   const stamp = () => BASE_S + ticks + 0.5;
@@ -108,15 +140,43 @@ function generate(seed: number): Scenario {
     push({ kind: "frame", type, payload });
   const startPerMessage = random() < 0.5;
   const reusedIds = random() < 0.3;
-  const second = random();
-  const sendDuring = second < 0.2;
-  const sendAfter = second >= 0.2 && second < 0.4;
-  const lossy = random() < 0.2;
+  const ending = pick(random, [
+    ["normal", 6],
+    ["empty", 1],
+    ["stop", 1.5],
+    ["error", 1.5],
+    ["lost", 1.5],
+  ] as const);
+  const copy =
+    ending === "normal"
+      ? pick(random, [
+          ["exact", 6],
+          ["lossy", 2],
+          ["cut", 2],
+        ] as const)
+      : "exact";
+  const second =
+    ending === "normal"
+      ? pick(random, [
+          ["none", 6],
+          ["during", 2],
+          ["after", 2],
+        ] as const)
+      : "none";
+  const samePrompt = second !== "none" && random() < 0.3;
+  const secondPrompt =
+    second === "none" ? undefined : samePrompt ? "Cherche le fichier." : "Et ensuite ?";
+  // Stop lands mid-tool or mid-reply.
+  const stopInTool = ending === "stop" && random() < 0.5;
+  let settles = ending !== "stop" && ending !== "error";
 
   frame("message.start");
   frame("thinking.delta", { text: "" });
   if (random() < 0.5) frame("reasoning.delta", { text: "Je regarde la demande." });
-  const steps = Math.floor(random() * 4);
+  const steps = Math.max(stopInTool ? 1 : 0, Math.floor(random() * 4));
+  if (second === "during" && steps === 0) {
+    push({ kind: "send", content: secondPrompt ?? "", inProgress: true });
+  }
   for (let step = 0; step < steps; step += 1) {
     const commentary = random() < 0.75 ? sentence(random, `c${step}`) : "";
     if (commentary) {
@@ -130,8 +190,6 @@ function generate(seed: number): Scenario {
       type: "function",
       function: { name: "read_file", arguments: "{}" },
     }));
-    // Hermes writes the row with the calls before running them, and each
-    // result once its tool has run.
     pendingStores.push([
       {
         id: `a${step}`,
@@ -141,10 +199,25 @@ function generate(seed: number): Scenario {
         timestamp: stamp(),
       },
     ]);
+    // Every call is stored with its row, run or not.
+    for (const call of calls) toolIds.push(call.id);
     for (const call of calls) {
-      toolIds.push(call.id);
       frame("tool.generating", { name: "read_file" });
       frame("tool.start", { tool_id: call.id, name: "read_file" });
+      if (stopInTool && step === steps - 1) {
+        // Stopped while the tool runs: Hermes stores what the interrupt left.
+        pendingStores.push([
+          {
+            id: `t${step}${call.id}`,
+            role: "tool",
+            tool_call_id: call.id,
+            content: "[Command interrupted]",
+            timestamp: stamp(),
+          },
+        ]);
+        push({ kind: "end", why: "stopped" });
+        break;
+      }
       frame("tool.complete", { tool_id: call.id, name: "read_file", result: "ok" });
       pendingStores.push([
         {
@@ -157,38 +230,66 @@ function generate(seed: number): Scenario {
       ]);
       frame("thinking.delta", { text: "" });
     }
-    if (sendDuring && step === 0) push({ kind: "send", content: "Et ensuite ?", inProgress: true });
+    if (stopInTool && step === steps - 1) break;
+    if (second === "during" && step === 0) {
+      push({ kind: "send", content: secondPrompt ?? "", inProgress: true });
+    }
   }
 
-  const final = sentence(random, "final");
-  if (startPerMessage) frame("message.start");
-  for (const piece of chunks(random, final)) frame("message.delta", { text: piece });
-  // Hermes writes the final row when its loop returns, before the gateway
-  // sends message.complete; the app may fetch it before or after that frame.
-  // A copy that joined trimmed chunks has lost a space.
-  const storedFinal = lossy ? final.replace(" ", "") : final;
-  // The latest reply stays word for word; once a later prompt exists, the
-  // stored copy replaces it (kept live, it would render below that prompt).
-  texts.push(sendDuring || sendAfter ? storedFinal : final);
-  const finalRow = {
-    id: "final",
-    role: "assistant" as const,
-    content: storedFinal,
-    timestamp: stamp(),
-  };
-  pendingStores.push([finalRow]);
-  frame("message.complete", { text: final, status: "complete" });
-  // The gateway reports the session once the turn has ended.
-  frame("session.info", { running: false });
-  if (sendAfter) push({ kind: "send", content: "Et ensuite ?", inProgress: false });
+  if (!stopInTool) {
+    const final = ending === "empty" ? "" : sentence(random, "final");
+    if (startPerMessage) frame("message.start");
+    const pieces = chunks(random, final);
+    // A reply cut short streams only its first pieces.
+    const cutShort = ending === "stop" || ending === "error" || ending === "lost";
+    const streamedPieces = cutShort
+      ? pieces.slice(0, Math.max(1, Math.floor(pieces.length / 2)))
+      : pieces;
+    for (const piece of streamedPieces) frame("message.delta", { text: piece });
+    const streamed = streamedPieces.join("");
+    if (ending === "stop") {
+      push({ kind: "end", why: "stopped" });
+      if (streamed.trim()) texts.push(streamed.trim());
+    } else if (ending === "error") {
+      frame("error", { message: "upstream_provider_failed" });
+      if (streamed.trim()) texts.push(streamed.trim());
+    } else if (ending === "lost") {
+      // Hermes finishes and stores the whole reply; its terminal frame never
+      // reaches the app, which ends the turn once the run is settled.
+      pendingStores.push([{ id: "final", role: "assistant", content: final, timestamp: stamp() }]);
+      while (pendingStores.length) ops.push({ kind: "store", rows: pendingStores.shift() ?? [] });
+      if (random() < 0.5) ops.push({ kind: "refresh" });
+      push({ kind: "end", why: "lost" });
+      texts.push(final);
+    } else {
+      const stored =
+        copy === "lossy"
+          ? final.replace(/ (?=[^ ]*$)/, "")
+          : copy === "cut"
+            ? final.slice(0, Math.ceil(final.length / 2)).trim()
+            : final;
+      if (stored !== final) copies.push({ streamed: final, stored });
+      if (stored !== final && second === "none") settles = false;
+      pendingStores.push([{ id: "final", role: "assistant", content: stored, timestamp: stamp() }]);
+      frame("message.complete", { text: final, status: "complete" });
+      frame("session.info", { running: false });
+      if (final) texts.push(second === "none" ? final : stored);
+    }
+  }
+  if (second === "after") push({ kind: "send", content: secondPrompt ?? "", inProgress: false });
   // The post-turn series, interleaved with whatever storage is still late.
   for (const _delay of POST_TURN_REFRESH_DELAYS_MS) push({ kind: "refresh" });
 
-  if (sendDuring || sendAfter) {
-    // The queued prompt runs as the next turn once this one is over.
+  if (secondPrompt) {
+    // The queued prompt runs as the next turn once this one is over; its
+    // answer is sometimes the very same words.
     while (pendingStores.length) ops.push({ kind: "store", rows: pendingStores.shift() ?? [] });
-    pendingStores.push([{ id: "u2", role: "user", content: "Et ensuite ?", timestamp: stamp() }]);
-    const next = sentence(random, "next");
+    pendingStores.push([{ id: "u2", role: "user", content: secondPrompt, timestamp: stamp() }]);
+    const lastReply = texts.at(-1);
+    const next =
+      samePrompt && lastReply?.startsWith("final ") && random() < 0.5
+        ? lastReply
+        : sentence(random, "next");
     texts.push(next);
     frame("message.start");
     for (const piece of chunks(random, next)) frame("message.delta", { text: piece });
@@ -224,7 +325,7 @@ function generate(seed: number): Scenario {
     texts.unshift("h0 déjà fait.");
     toolIds.unshift("read_file:0");
   }
-  return { history, ops, texts, toolIds, settles: !lossy || sendDuring || sendAfter };
+  return { history, ops, texts, toolIds, secondPrompt, copies, settles };
 }
 
 /** What the chat shows: its assistant texts, its tool rows, and the order of
@@ -239,11 +340,10 @@ function shown(turns: AgentChatTurn[]): Shown {
     if (turn.role === "user") order.push(`prompt:${partText(turn)}`);
     if (turn.role !== "assistant") continue;
     for (const part of turn.parts) {
-      if (part.type === "text" && part.text.trim())
+      if (part.type === "text" && part.text.trim()) {
+        texts.push(part.text.trim());
         order.push(part.text.trim().split(" ")[0] ?? "");
-    }
-    for (const part of turn.parts) {
-      if (part.type === "text" && part.text.trim()) texts.push(part.text.trim());
+      }
       // Rows keyed by a tool's name (tool.generating) are progress, not calls.
       if (part.type === "tool" && /^(call_|read_file:|write_file:|terminal:)/.test(part.id)) {
         toolIds.push(part.id);
@@ -257,13 +357,13 @@ function partText(turn: AgentChatTurn) {
   return turn.parts.map((part) => ("text" in part ? part.text : "")).join("");
 }
 
-const squash = (text: string) => text.replace(/\s+/g, "");
-
 function counts(values: string[]) {
   const out = new Map<string, number>();
   for (const value of values) out.set(value, (out.get(value) ?? 0) + 1);
   return out;
 }
+
+const tagOf = (text: string) => (text.includes(" ") ? text.split(" ")[0] : undefined);
 
 function replay(scenario: Scenario) {
   const user: HermesSessionMessage = {
@@ -285,7 +385,16 @@ function replay(scenario: Scenario) {
   let tick = 0;
   const failures: string[] = [];
   const expectedTools = counts(scenario.toolIds);
+  // A reply shows as streamed before its stored copy takes its place.
+  const asStreamed = scenario.texts.map(
+    (text) => scenario.copies.find((copy) => copy.stored === text)?.streamed ?? text,
+  );
+  const expectedTags = counts(scenario.texts.flatMap((text) => tagOf(text) ?? []));
+  for (const [tag, count] of counts(asStreamed.flatMap((text) => tagOf(text) ?? []))) {
+    expectedTags.set(tag, Math.max(count, expectedTags.get(tag) ?? 0));
+  }
   const at = () => new Date((BASE_S + tick) * 1000).toISOString();
+  const laterPromptStored = () => fetched.some((row) => row.id === "u2");
 
   const check = (label: string) => {
     const now = shown(
@@ -293,22 +402,28 @@ function replay(scenario: Scenario) {
         pendingMessageIds: new Set(pending.map(({ id }) => id)),
       }),
     );
-    // Never lost nor shortened. Spaces aside: once a later prompt exists, a
-    // stored copy that lost a space replaces the live one (checked word for
-    // word at the end of each session).
+    // Never lost nor shortened, word for word; once the next prompt is stored,
+    // a reply's stored copy may take its place.
     for (const before of previous.texts) {
-      if (!now.texts.some((text) => squash(text).startsWith(squash(before)))) {
+      if (now.texts.some((text) => text.startsWith(before))) continue;
+      const replaced = scenario.copies.some(
+        (copy) =>
+          copy.streamed.startsWith(before) &&
+          laterPromptStored() &&
+          now.texts.includes(copy.stored),
+      );
+      if (!replaced) {
         failures.push(
           `${label}: "${before}" was shown, then lost (now ${JSON.stringify(now.texts)})`,
         );
       }
     }
-    // Every generated text opens on its own tag ("c0", "final", "next"): two
-    // blocks with the same tag are one text drawn twice. A block still
-    // streaming its tag has none yet.
-    const tags = now.texts.flatMap((text) => (text.includes(" ") ? [text.split(" ")[0]] : []));
-    if (new Set(tags).size !== tags.length) {
-      failures.push(`${label}: a text drawn twice ${JSON.stringify(now.texts)}`);
+    // Each generated text opens on its own tag ("c0", "final", "next"): a tag
+    // shown more often than the session has such texts is a text drawn twice.
+    for (const [tag, count] of counts(now.texts.flatMap((text) => tagOf(text) ?? []))) {
+      if (count > (expectedTags.get(tag) ?? 0)) {
+        failures.push(`${label}: a text drawn twice ${JSON.stringify(now.texts)}`);
+      }
     }
     const before = counts(previous.toolIds);
     for (const [id, count] of counts(now.toolIds)) {
@@ -337,6 +452,15 @@ function replay(scenario: Scenario) {
       });
     } else if (op.kind === "store") {
       storage = [...storage, ...op.rows];
+    } else if (op.kind === "end") {
+      if (turnRunning(live)) {
+        live = appendLiveHermesEvent(live, {
+          type: "message.complete",
+          session_id: SESSION,
+          payload: { [ENDED_BY_APP]: op.why },
+          receivedAt: at(),
+        });
+      }
     } else if (op.kind === "send") {
       tick += 1;
       live = liveFramesForNewPrompt(live, [...fetched, ...pending], {
@@ -344,14 +468,22 @@ function replay(scenario: Scenario) {
       });
       pending = [
         ...pending,
-        { id: "pending:u2", role: "user", content: op.content, timestamp: at() },
+        { id: "pending:user:2", role: "user", content: op.content, timestamp: at() },
       ];
     } else {
       const lag = index % 3 === 0 && index < scenario.ops.length - 1 ? 2 : 0;
       applied = Math.max(applied, snapshots.length - lag);
       fetched = snapshots[applied] ?? storage;
+      // As retainUnpersistedPendingMessages does: a sent prompt goes once a
+      // stored one with its words, written after it was sent, comes back.
       pending = pending.filter(
-        (message) => !fetched.some((row) => row.role === "user" && row.content === message.content),
+        (message) =>
+          !fetched.some(
+            (row) =>
+              row.role === "user" &&
+              row.content === message.content &&
+              Number(row.timestamp) * 1000 >= Date.parse(String(message.timestamp)),
+          ),
       );
       live = settleLiveFrames(live, [...fetched, ...pending]).frames;
     }
@@ -367,14 +499,19 @@ describe("the chat never erases what it showed", () => {
       const scenario = generate(seed);
       const result = replay(scenario);
       expect(result.failures, `seed ${seed}`).toEqual([]);
-      // The session ends on exactly what streamed, word for word.
+      // The session ends on the spec's texts, word for word.
       expect([...result.final.texts].sort(), `seed ${seed}`).toEqual([...scenario.texts].sort());
       expect(counts(result.final.toolIds), `seed ${seed}`).toEqual(counts(scenario.toolIds));
       // Each reply sits under its own prompt.
-      const second = result.final.order.indexOf("prompt:Et ensuite ?");
-      if (scenario.texts.some((text) => text.startsWith("next "))) {
-        expect(second, `seed ${seed}`).toBeGreaterThan(0);
-        expect(result.final.order.slice(second + 1), `seed ${seed}`).toEqual(["next"]);
+      if (scenario.secondPrompt) {
+        const prompts = result.final.order.flatMap((entry, index) =>
+          entry.startsWith("prompt:") ? [index] : [],
+        );
+        const second = prompts.at(-1) ?? -1;
+        expect(result.final.order[second], `seed ${seed}`).toBe(`prompt:${scenario.secondPrompt}`);
+        expect(result.final.order.slice(second + 1), `seed ${seed}`).toEqual([
+          tagOf(scenario.texts.at(-1) ?? ""),
+        ]);
       }
       if (scenario.settles) expect(result.live, `seed ${seed}`).toEqual([]);
     }
@@ -449,6 +586,7 @@ describe("a recorded Hermes 0.19 turn", () => {
         ops,
         texts: [answer],
         toolIds: ["write_file:0", "terminal:0"],
+        copies: [],
         settles: true,
       });
       expect(result.failures, `lags ${lag}`).toEqual([]);
@@ -698,33 +836,6 @@ describe("prompts that are not the person's", () => {
     expect(settleLiveFrames(live, stored).settled).toBe(true);
   });
 
-  it("takes a sent prompt and its stored copy for one prompt", () => {
-    // The stored copy came back with the same words, but was not yet matched
-    // with the sent one (which stays at the end until it is).
-    const stored: HermesSessionMessage[] = [
-      { id: "m1", role: "user", content: "Lance le banc." },
-      { id: "m2", role: "assistant", content: "C'est lancé." },
-      { id: "m3", role: "user", content: "Process bg-1 finished." },
-      {
-        id: "pending:user:1",
-        role: "user",
-        content: "Lance le banc.",
-        timestamp: new Date(BASE_S * 1000).toISOString(),
-      },
-    ];
-    const live = [
-      frame("message.start", {}, 1),
-      frame("message.delta", { text: "C'est lancé." }, 2),
-      frame("message.complete", { text: "C'est lancé.", status: "complete" }, 3),
-      frame("message.start", {}, 4),
-      frame("message.delta", { text: "Fini." }, 5),
-    ];
-    expect(shown(buildHermesSessionChatTurns(stored, live)).texts).toEqual([
-      "C'est lancé.",
-      "Fini.",
-    ]);
-  });
-
   it("gives a turn the gateway chained none of the stored rows before its prompt", () => {
     const earlier: HermesSessionMessage[] = [
       user,
@@ -785,7 +896,7 @@ describe("a turn that failed or was stopped", () => {
   it("lets the stored copy replace a stopped turn, its interrupted result shown", () => {
     expect(turnRunning(steps)).toBe(true);
     // What stopHermesSession records before it lets the listener go.
-    const stopped = [...steps, frame("message.complete", { [STOPPED_TURN]: true }, 5)];
+    const stopped = [...steps, frame("message.complete", { [ENDED_BY_APP]: "stopped" }, 5)];
     expect(turnRunning(stopped)).toBe(false);
     expect(settleLiveFrames(stopped, stored)).toEqual({ frames: [], settled: true });
     const parts = buildHermesSessionChatTurns(stored, []).flatMap((turn) => turn.parts);
@@ -814,6 +925,112 @@ describe("a turn that failed or was stopped", () => {
     expect(settleLiveFrames(finished, stored).settled).toBe(false);
     // Kept, it would render below the stored prompt; the next turn stays.
     expect(settleLiveFrames([...finished, ...next], later).frames).toEqual(next);
+  });
+});
+
+describe("what the live copy already shows", () => {
+  const user: HermesSessionMessage = { id: "u", role: "user", content: "Go" };
+  const frame = (type: string, payload: Record<string, unknown>, second: number) => ({
+    type,
+    session_id: SESSION,
+    payload,
+    receivedAt: new Date((BASE_S + second) * 1000).toISOString(),
+  });
+
+  it("shows the reasoning of a reply once", () => {
+    const live = [
+      frame("message.start", {}, 1),
+      frame("reasoning.delta", { text: "Je pèse les options." }, 2),
+      frame("message.delta", { text: "Voici." }, 3),
+      frame("message.complete", { text: "Voici.", status: "complete" }, 4),
+    ];
+    const stored: HermesSessionMessage[] = [
+      user,
+      { id: "a", role: "assistant", content: "Voici.", reasoning: "Je pèse les options." },
+    ];
+    const reasoning = buildHermesSessionChatTurns(stored, live)
+      .flatMap((turn) => turn.parts)
+      .filter((part) => part.type === "reasoning");
+    expect(reasoning).toHaveLength(1);
+  });
+
+  it("shows one version of a reply whose stored copy is worded otherwise", () => {
+    const live = [
+      frame("message.start", {}, 1),
+      frame("message.delta", { text: "La réponse entière, mot pour mot." }, 2),
+      frame(
+        "message.complete",
+        { text: "La réponse entière, mot pour mot.", status: "complete" },
+        3,
+      ),
+    ];
+    const stored: HermesSessionMessage[] = [
+      user,
+      { id: "a", role: "assistant", content: "La réponse coupée" },
+    ];
+    expect(shown(buildHermesSessionChatTurns(stored, live)).texts).toEqual([
+      "La réponse entière, mot pour mot.",
+    ]);
+  });
+
+  it("never shows an empty reply's status as its words", () => {
+    const live = [
+      frame("message.start", {}, 1),
+      frame("message.complete", { status: "complete" }, 2),
+    ];
+    expect(shown(buildHermesSessionChatTurns([user], live)).texts).toEqual([]);
+  });
+});
+
+describe("a turn whose terminal frame never came", () => {
+  const user: HermesSessionMessage = { id: "u", role: "user", content: "Go" };
+  const frame = (type: string, payload: Record<string, unknown>, second: number) => ({
+    type,
+    session_id: SESSION,
+    payload,
+    receivedAt: new Date((BASE_S + second) * 1000).toISOString(),
+  });
+  // The gateway dropped during the reply (the Mac slept, Hermes restarted);
+  // Hermes finished the turn and stored it.
+  const cut = [
+    frame("message.start", {}, 1),
+    frame("tool.start", { tool_id: "call_1", name: "read_file" }, 2),
+    frame("message.delta", { text: "Voici le résumé : tro" }, 3),
+  ];
+  const stored: HermesSessionMessage[] = [
+    user,
+    { id: "a", role: "assistant", content: "", tool_calls: [{ id: "call_1" }] },
+    { id: "t", role: "tool", tool_call_id: "call_1", content: "ok" },
+    { id: "f", role: "assistant", content: "Voici le résumé : trois points." },
+  ];
+
+  it("is ended by the app once the run is settled, and its stored copy replaces it", () => {
+    // Running, it is never touched: the turn may still be going.
+    expect(settleLiveFrames(cut, stored)).toEqual({ frames: cut, settled: false });
+    // What settleSessionRun and the gateway recovery record (endRunningTurn).
+    const ended = [...cut, frame("message.complete", { [ENDED_BY_APP]: "lost" }, 4)];
+    expect(turnRunning(cut)).toBe(true);
+    expect(turnRunning(ended)).toBe(false);
+    expect(settleLiveFrames(ended, stored)).toEqual({ frames: [], settled: true });
+    const view = shown(buildHermesSessionChatTurns(stored, []));
+    expect(view.texts).toEqual(["Voici le résumé : trois points."]);
+  });
+
+  it("lets a rewrite take back a reply not stored yet", () => {
+    const finished = [
+      frame("message.start", {}, 1),
+      frame("message.delta", { text: "Une réponse à refaire." }, 2),
+      frame("message.complete", { text: "Une réponse à refaire.", status: "complete" }, 3),
+    ];
+    // A send waits for it; a regenerate (forgetFinishedTurns) does not.
+    expect(liveFramesForNewPrompt(finished, [user], { turnInProgress: false })).toEqual(finished);
+    expect(
+      liveFramesForNewPrompt(finished, [user], { turnInProgress: true, waitForReply: false }),
+    ).toEqual([]);
+  });
+
+  it("lets a send drop a turn left open", () => {
+    expect(liveFramesForNewPrompt(cut, stored, { turnInProgress: false })).toEqual([]);
   });
 });
 

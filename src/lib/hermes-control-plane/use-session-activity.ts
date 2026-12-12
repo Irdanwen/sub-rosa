@@ -344,6 +344,9 @@ export type SessionRunReconcilerOptions = {
   pollEnabled: boolean;
   /** Fetches one session's stored transcript on each poll tick. */
   refreshSession: (sessionId: string) => Promise<unknown>;
+  /** Ends a live turn whose terminal frame never came (the gateway dropped
+   * while the runtime finished it); true when there was one. */
+  endLiveTurn?: (sessionId: string) => boolean;
 };
 
 export function useSessionRunReconciler({
@@ -355,6 +358,7 @@ export function useSessionRunReconciler({
   sessionTitle,
   pollEnabled,
   refreshSession,
+  endLiveTurn,
 }: SessionRunReconcilerOptions) {
   const { clearSessionActivity, workingSessionIds, workingSessionIdsRef } = activity;
   // Consecutive runtime-reconcile polls in which a locally-working session was
@@ -368,6 +372,10 @@ export function useSessionRunReconciler({
    * mid-tool-loop as failed rather than letting it settle silently. */
   function settleSessionRun(sessionId: string, summary: string, reason: string) {
     const activityCounts = clearSessionActivity(sessionId);
+    // The run ended without its terminal frame: end the live turn too, or its
+    // rows keep running above the stored copy until the next send, and fetch
+    // that copy now (no poll runs for a session that no longer works).
+    if (endLiveTurn?.(sessionId)) void refreshSession(sessionId);
     // Only this turn's failure counts: an error the user has sent past is over.
     const turnFailed = liveErrorsOfCurrentTurn(sessionId).length > 0;
     // Which authority ended this run is the first question to ask when a chat

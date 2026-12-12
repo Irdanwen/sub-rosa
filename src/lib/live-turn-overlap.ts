@@ -56,6 +56,14 @@ function chainedAfterPrompt(turn: LiveTurn): string | undefined {
   return undefined;
 }
 
+/** What the chat shows of a session: the stored rows the live frames do not
+ * already show, and which live texts give way to a stored copy that runs
+ * further (by text, as the render built them). */
+export type LiveTurnView = {
+  messages: HermesSessionMessage[];
+  hidesLiveText: (text: string) => boolean;
+};
+
 /** What `coveredTurns` says of one live turn. */
 export type CoveredTurn = {
   turn: LiveTurn;
@@ -67,7 +75,7 @@ export type CoveredTurn = {
   laterStored: boolean;
   /** Its stored rows hold everything it shows. */
   covered: boolean;
-  /** Its last text (the reply proper) is stored. */
+  /** Its last text (the reply proper) is stored, word for word. */
   replyStored: boolean;
 };
 
@@ -77,14 +85,16 @@ function endedCleanly(turn: LiveTurn) {
   const last = turn.frames.at(-1);
   if (last?.type !== "message.complete") return false;
   const payload = last.payload as Record<string, unknown> | undefined;
-  if (payload?.[STOPPED_TURN] === true) return false;
+  if (payload?.[ENDED_BY_APP] !== undefined) return false;
   return payload?.status === undefined || payload.status === "complete";
 }
 
-/** Marks the `message.complete` the app records when the person stops a turn
- * (the listener goes before any terminal frame can arrive). It carries no
- * text, so it renders nothing. */
-export const STOPPED_TURN = "subrosa_stopped";
+/** Marks the `message.complete` the app records for a turn whose own terminal
+ * frame will never arrive: the person stopped it (the listener goes first), or
+ * the runtime finished it while the gateway was gone. Its value says which
+ * (`AppEndedTurn`). It carries no text, so it renders nothing. */
+export const ENDED_BY_APP = "subrosa_ended";
+export type AppEndedTurn = "stopped" | "lost";
 
 /** The chat runtime's own reading of each side, so the overlap sees exactly
  * what the render shows. */
@@ -164,19 +174,9 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
    * prompt this app sent after a live turn began is not that turn's: it is a
    * later one (sent during or after it), so it bounds the turn instead. */
   function turnWindows(messages: HermesSessionMessage[], turns: LiveTurn[]): TurnWindow[] {
-    // A sent prompt whose stored copy has come back (the same words) but was
-    // not yet recognized as such is one prompt, not two.
-    const storedPrompts = new Set(
-      messages
-        .filter((message) => deps.isPrompt(message) && deps.pendingSentAt(message) === undefined)
-        .map((message) => deps.storedText(message)),
-    );
     const prompts: number[] = [];
     messages.forEach((message, index) => {
-      if (!deps.isPrompt(message)) return;
-      const sent = deps.pendingSentAt(message) !== undefined;
-      if (sent && storedPrompts.has(deps.storedText(message))) return;
-      prompts.push(index);
+      if (deps.isPrompt(message)) prompts.push(index);
     });
     const windows: TurnWindow[] = new Array(turns.length);
     let end = messages.length;
@@ -249,14 +249,34 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     return { live, pairs };
   }
 
+  /** The row a turn's stored rows end on, when it holds a text and calls no
+   * tool, and the turn's last live text is paired with nothing: that row is
+   * the stored copy of the reply. */
+  function differingReplyCopy(
+    messages: HermesSessionMessage[],
+    window: TurnWindow,
+    live: LivePiece[],
+    pairs: Map<number, StoredPiece>,
+  ): number | undefined {
+    let reply = live.length - 1;
+    while (reply >= 0 && live[reply]?.verbatim === undefined) reply -= 1;
+    if (reply < 0 || pairs.has(reply)) return undefined;
+    let last = window.end - 1;
+    while (last >= window.start && messages[last]?.role !== "assistant") last -= 1;
+    const message = messages[last];
+    if (last < window.start || !message) return undefined;
+    if (deps.toolCalls(message).length || !deps.storedText(message)) return undefined;
+    const paired = [...pairs.values()].some((stored) => stored.row >= last);
+    return paired ? undefined : last;
+  }
+
   /** The stored transcript minus what the live frames already show: a stored
    * text only where the live copy shows all of it, a tool call (and its
    * result) where the live frames show that call. */
-  function withoutWhatLiveFramesShow(
-    messages: HermesSessionMessage[],
-    events: LiveHermesEvent[],
-  ): HermesSessionMessage[] {
-    if (!events.length) return messages;
+  function liveTurnView(messages: HermesSessionMessage[], events: LiveHermesEvent[]): LiveTurnView {
+    const nothingHidden = { messages, hidesLiveText: () => false };
+    if (!events.length) return nothingHidden;
+    const hiddenLiveTexts = new Set<string>();
     const hiddenTexts = new Set<number>();
     const hiddenCalls = new Map<number, Set<string>>();
     const hiddenReasoning = new Set<number>();
@@ -276,10 +296,23 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
           hiddenCalls.set(stored.row, calls);
         } else if (stored.text === live[index]?.text) {
           hiddenTexts.add(stored.row);
+        } else if (live[index]?.text) {
+          // The stored copy runs further than the live one (frames lag, or the
+          // rest never came): it is shown, and the live text gives way.
+          hiddenLiveTexts.add(live[index]?.text ?? "");
         }
       });
+      // A finished turn whose reply has no stored match: the row its own turn
+      // ended on is that reply's stored copy, worded otherwise (cut, rewritten).
+      // One version is shown, the one the person read.
+      const copy = turn.closed ? differingReplyCopy(messages, window, live, pairs) : undefined;
+      if (copy !== undefined) {
+        hiddenTexts.add(copy);
+        if (reasoning) hiddenReasoning.add(copy);
+      }
     });
-    if (!hiddenTexts.size && !hiddenCalls.size) return messages;
+    const hidesLiveText = (text: string) => hiddenLiveTexts.has(squashed(text));
+    if (!hiddenTexts.size && !hiddenCalls.size) return { messages, hidesLiveText };
     // A result belongs to the latest row that made its call.
     const callRow = new Map<string, number>();
     const kept: HermesSessionMessage[] = [];
@@ -313,7 +346,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
           : {}),
       });
     });
-    return kept;
+    return { messages: kept, hidesLiveText };
   }
 
   /** Whether Hermes has stored a prompt at or after `from`: a later turn's. */
@@ -330,7 +363,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
    * covered when they hold everything its frames show, in order: each live
    * text in a stored assistant row that contains it word for word (whitespace
    * runs aside) or extends it, each live tool among the stored tool calls; and,
-   * when the frames show a text, the stored turn has ended on it
+   * when the frames show a text, the turn's own stored rows have ended it
    * (`hermesMessagesShowCompletedTurn`). Only then may the stored copy replace
    * the live one. A stored copy that lost the stream's spaces (the gateway
    * joins trimmed chunks) does not count, so the latest reply stays word for
@@ -350,11 +383,17 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       const relaxed = turn.closed && !clean;
       const laterStored = storedPromptFrom(messages, window.end);
       const { live, pairs } = align(messages, turn, window);
-      // The reply proper is the turn's last text: once it is stored, what is
-      // still missing is history Hermes may have summarized away.
+      // The reply proper is the turn's last text: once it is stored word for
+      // word, what is still missing is history Hermes may have summarized away.
       let replyIndex = live.length - 1;
       while (replyIndex >= 0 && live[replyIndex]?.verbatim === undefined) replyIndex -= 1;
-      const replyStored = replyIndex < 0 || pairs.has(replyIndex);
+      const replyCopy = pairs.get(replyIndex);
+      const replyStored =
+        replyIndex < 0 ||
+        (replyCopy !== undefined &&
+          collapsed(replyCopy.verbatim ?? "").startsWith(
+            collapsed(live[replyIndex]?.verbatim ?? ""),
+          ));
       let lastRow = -1;
       for (const [pieceIndex, piece] of live.entries()) {
         const stored = pairs.get(pieceIndex);
@@ -368,7 +407,8 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       }
       if (lastRow < 0 || relaxed)
         return { turn, opens, clean, laterStored, covered: true, replyStored };
-      const covered = deps.completedTurn(messages.slice(0, lastRow + 1));
+      // The turn's own stored rows must end it (an empty reply is a row too).
+      const covered = deps.completedTurn(messages.slice(0, window.end));
       return { turn, opens, clean, laterStored, covered, replyStored };
     });
   }
@@ -379,5 +419,5 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     return Boolean(last && !last.closed && opensTurn(last));
   }
 
-  return { liveReplyPieces, coveredTurns, turnRunning, withoutWhatLiveFramesShow };
+  return { liveReplyPieces, coveredTurns, turnRunning, liveTurnView };
 }

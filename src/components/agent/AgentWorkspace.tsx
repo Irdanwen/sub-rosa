@@ -1649,6 +1649,7 @@ export function AgentWorkspace({
       hermesSessionItemsRef.current.find((session) => session.id === sessionId)?.title,
     pollEnabled: bridge.running,
     refreshSession: refreshHermesSession,
+    endLiveTurn: (sessionId) => liveEventBuffer.endRunningTurn(sessionId, "lost"),
   });
   const hydratedTaskIdsRef = useRef<Set<string>>(new Set());
   // Tasks whose hydration fetch has resolved (hydratedTaskIdsRef only says
@@ -5029,8 +5030,10 @@ export function AgentWorkspace({
     withLiveSession,
     isBusy: (id) => workingSessionIdsRef.current.has(id) || waitingSessionIdsRef.current.has(id),
     storedMessages: (id) => hermesSessionMessagesRef.current[id] ?? [],
-    replaceStoredMessages: (id, kept) =>
-      setHermesSessionMessages((all) => ({ ...all, [id]: kept })),
+    replaceStoredMessages: (id, kept) => {
+      liveEventBuffer.forgetFinishedTurns(id);
+      setHermesSessionMessages((all) => ({ ...all, [id]: kept }));
+    },
     send: (id, text, model, images, typed) =>
       submitHermesSession(
         ...turnRewrites.sendArgs(hermesSessionItemsRef.current, id, text, model, images, typed),

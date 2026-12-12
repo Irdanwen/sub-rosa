@@ -13,7 +13,7 @@
  */
 import { useState } from "react";
 import { dispatchAgentSessionStatus } from "../agent-events";
-import { type LiveHermesEvent, turnRunning, withRestoredLiveEvents } from "../agent-chat-runtime";
+import { type LiveHermesEvent, withRestoredLiveEvents } from "../agent-chat-runtime";
 import { sessionUnrestricted } from "../agent-session-modes";
 import { messageFromError } from "../errors";
 import { hermesActivityStore } from "../hermes-activity-store";
@@ -22,7 +22,6 @@ import { normalizeSteerText, steeringLiveEvent } from "../hermes-session-steer";
 import { hermesTraceBuffer } from "../hermes-trace-buffer";
 import { t } from "../i18n";
 import { hermesModeFor } from "./events";
-import { STOPPED_TURN } from "../live-turn-overlap";
 import { createHermesMethods } from "./methods";
 import { isSessionGoneError, sessionRuntimeGoneMessage } from "./session-errors";
 import type { HermesGateways } from "./use-hermes-gateways";
@@ -255,13 +254,7 @@ export function useSessionCommands({
     // The listener goes before any terminal frame can arrive: record the end
     // of the turn here, so its rows stop running and its stored copy (with
     // what the interrupt left) can replace it.
-    if (turnRunning(buffer.liveEventsRef.current[sessionId] ?? [])) {
-      buffer.pushLiveEvent(sessionId, {
-        type: "message.complete",
-        session_id: sessionId,
-        payload: { [STOPPED_TURN]: true },
-      });
-    }
+    buffer.endRunningTurn(sessionId, "stopped");
     stream.detachSession(sessionId);
     // Interrupting tears the listener down before any cancelled terminal event
     // reaches the terminal handler, so clear the delivery-guarantee steers here
