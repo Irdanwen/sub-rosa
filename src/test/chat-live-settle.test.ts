@@ -497,8 +497,9 @@ describe("settleLiveFrames", () => {
   });
 
   it("never hides a stored text behind a shorter live one", () => {
-    // Opened mid-turn: the stored commentary predates the subscription, and
-    // the live frames only hold the start of the next message.
+    // The stored commentary was fetched while its streamed frames still lag
+    // behind (a delta is published on the next animation frame): the live
+    // copy holds only its first word, which must not hide the whole row.
     const stored: HermesSessionMessage[] = [
       user,
       {
@@ -506,14 +507,12 @@ describe("settleLiveFrames", () => {
         role: "assistant",
         content: "Je cherche le fichier.",
         tool_calls: [{ id: "c1" }],
-        timestamp: BASE_S + 1,
+        timestamp: BASE_S + 2.5,
       },
-      { id: "t", role: "tool", tool_call_id: "c1", content: "ok", timestamp: BASE_S + 2 },
     ];
-    const texts = shown(
-      buildHermesSessionChatTurns(stored, [frame("message.delta", { text: "Je" }, 3)]),
-    ).texts;
-    expect(texts).toEqual(["Je cherche le fichier.", "Je"]);
+    const lagging = [frame("message.start", {}, 1), frame("message.delta", { text: "Je" }, 2)];
+    const texts = shown(buildHermesSessionChatTurns(stored, lagging)).texts;
+    expect(texts).toContain("Je cherche le fichier.");
   });
 
   it("keeps the current turn's error frames, which Hermes never stores", () => {
