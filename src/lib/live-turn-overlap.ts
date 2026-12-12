@@ -179,13 +179,14 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
    * ended on it (`hermesMessagesShowCompletedTurn`). Only then may the stored
    * copy replace the live one. A stored copy that lost the stream's spaces
    * (the gateway joins trimmed chunks) does not count, so the live one stays at
-   * the end of the chat, word for word; `wordForWord: false` lets it count,
-   * for a send, after which the reply is no longer the last thing shown.
+   * the end of the chat, word for word. `atSend` relaxes both conditions: once
+   * the person sends again, the finished reply is no longer the last thing
+   * shown, and kept live it would render below the next prompt once stored.
    */
   function storedTurnCoversLive(
     messages: HermesSessionMessage[],
     events: LiveHermesEvent[],
-    options: { wordForWord?: boolean } = {},
+    options: { atSend?: boolean } = {},
   ): boolean {
     const live = liveReplyPieces(events);
     if (!live.length) return true;
@@ -196,13 +197,15 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       if (!stored) return false;
       if (piece.verbatim !== undefined) {
         const holds =
-          options.wordForWord === false ||
+          options.atSend === true ||
           collapsed(stored.verbatim ?? "").startsWith(collapsed(piece.verbatim));
         if (!holds) return false;
         lastRow = Math.max(lastRow, stored.row);
       }
     }
-    return lastRow < 0 || deps.completedTurn(messages.slice(0, lastRow + 1));
+    return (
+      lastRow < 0 || options.atSend === true || deps.completedTurn(messages.slice(0, lastRow + 1))
+    );
   }
 
   return { liveReplyPieces, storedTurnCoversLive, withoutWhatLiveFramesShow };

@@ -441,6 +441,49 @@ describe("settleLiveFrames", () => {
     expect(settleLiveFrames(chained, [user, final])).toEqual({ frames: chained, settled: true });
   });
 
+  it("keeps a turn that died mid-loop live until the next send", () => {
+    const died = [
+      frame("message.delta", { text: "Je lance la commande." }, 1),
+      frame("message.interim", { text: "Je lance la commande.", already_streamed: true }, 2),
+      frame("tool.start", { tool_id: "c1", name: "terminal" }, 3),
+      frame("tool.complete", { tool_id: "c1", name: "terminal", result: "ok" }, 4),
+      frame("error", { message: "upstream failed" }, 5),
+    ];
+    const stored: HermesSessionMessage[] = [
+      user,
+      {
+        id: "a",
+        role: "assistant",
+        content: "Je lance la commande.",
+        tool_calls: [{ id: "c1" }],
+        timestamp: BASE_S + 3,
+      },
+      { id: "t", role: "tool", tool_call_id: "c1", content: "ok", timestamp: BASE_S + 4 },
+    ];
+    expect(settleLiveFrames(died, stored)).toEqual({ frames: died, settled: false });
+    expect(liveFramesForNewPrompt(died, stored, { turnInProgress: false })).toEqual([]);
+  });
+
+  it("never hides a stored text behind a shorter live one", () => {
+    // Opened mid-turn: the stored commentary predates the subscription, and
+    // the live frames only hold the start of the next message.
+    const stored: HermesSessionMessage[] = [
+      user,
+      {
+        id: "a",
+        role: "assistant",
+        content: "Je cherche le fichier.",
+        tool_calls: [{ id: "c1" }],
+        timestamp: BASE_S + 1,
+      },
+      { id: "t", role: "tool", tool_call_id: "c1", content: "ok", timestamp: BASE_S + 2 },
+    ];
+    const texts = shown(
+      buildHermesSessionChatTurns(stored, [frame("message.delta", { text: "Je" }, 3)]),
+    ).texts;
+    expect(texts).toEqual(["Je cherche le fichier.", "Je"]);
+  });
+
   it("keeps the current turn's error frames, which Hermes never stores", () => {
     const error = frame("error", { message: "upstream failed" }, 5);
     const final = {

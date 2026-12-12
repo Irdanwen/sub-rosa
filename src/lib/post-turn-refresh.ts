@@ -78,9 +78,11 @@ export function settleLiveFrames(
  * sent right after a reply would erase that reply until Hermes stores it. It
  * renders above the new prompt (a pending prompt is stamped on the frames'
  * clock) and goes at the next refresh that finds it stored, or at the next
- * send. A stored copy that only lost spaces counts here: kept, the live copy
- * would render below the new turn once that prompt is stored. Older turns go regardless, as a send always did, and so do errors (a
- * rejected send puts them back). A turn still running keeps its frames.
+ * send. Here a stored copy that only lost spaces, or a turn that died
+ * mid-loop, counts as stored: kept live, it would render below the new turn
+ * once that prompt is stored. Older turns go regardless, as a send always did,
+ * and so do errors (a rejected send puts them back). A turn still running keeps
+ * its frames.
  */
 export function liveFramesForNewPrompt(
   frames: LiveHermesEvent[],
@@ -93,7 +95,7 @@ export function liveFramesForNewPrompt(
   const waiting =
     finished &&
     liveReplyPieces(finished.frames).length > 0 &&
-    !storedTurnCoversLive(stored, finished.frames, { wordForWord: false })
+    !storedTurnCoversLive(stored, finished.frames, { atSend: true })
       ? finished
       : undefined;
   const running = turns.at(-1)?.closed === false ? turns.at(-1) : undefined;
