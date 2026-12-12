@@ -4939,7 +4939,9 @@ describe("AgentWorkspace", () => {
     // The turn is over: no row keeps running, and the stored reply shows once.
     await waitFor(() => expect(screen.getAllByText("Benchmark done.")).toHaveLength(1));
     await waitFor(() =>
-      expect(document.querySelector('.agent-timeline [data-status="running"]')).toBeNull(),
+      expect(
+        document.querySelector('.agent-timeline .agent-tool-disclosure[data-status="running"]'),
+      ).toBeNull(),
     );
     await flushDeferredSessionWork();
   });
@@ -5163,11 +5165,160 @@ describe("AgentWorkspace", () => {
         expect(screen.getAllByText("Here is the summary: three points.")).toHaveLength(1),
       );
       expect(screen.queryByText("Here is the summary: thr")).toBeNull();
-      expect(document.querySelector('.agent-timeline [data-status="running"]')).toBeNull();
+      expect(
+        document.querySelector('.agent-timeline .agent-tool-disclosure[data-status="running"]'),
+      ).toBeNull();
+      // In the turn's own order: the tool step, then the reply (the stored
+      // copy replaced the live one, not just drawn above it).
+      const toolRow = document.querySelector(".agent-timeline [data-status]");
+      const reply = screen.getByText("Here is the summary: three points.");
+      expect(toolRow).not.toBeNull();
+      expect(
+        (toolRow as Element).compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }
   }, 15000);
+
+  it("ends the turn Stop interrupts: no row keeps running", async () => {
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await sendFirstTurn(user, "first question");
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({
+      type: "tool.start",
+      session_id: "runtime-session-1",
+      payload: { tool_id: "call_5", name: "terminal" },
+    });
+    await waitFor(() =>
+      expect(
+        document.querySelector('.agent-timeline .agent-tool-disclosure[data-status="running"]'),
+      ).not.toBeNull(),
+    );
+    await user.click(await screen.findByRole("button", { name: "Stop Sub Rosa" }));
+    // The listener goes before any terminal frame: the app ends the turn.
+    await waitFor(() =>
+      expect(
+        document.querySelector('.agent-timeline .agent-tool-disclosure[data-status="running"]'),
+      ).toBeNull(),
+    );
+    await flushDeferredSessionWork();
+  });
+
+  it("keeps a turn started after a socket drop apart from the turn it cut", async () => {
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+    mocks.gatewayRequest.mockImplementation((method: string) => {
+      if (method === "session.resume") return Promise.resolve({ session_id: "runtime-session-1" });
+      return Promise.resolve({});
+    });
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await sendFirstTurn(user, "first question");
+    const askedAt = new Date().toISOString();
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({
+      type: "message.interim",
+      session_id: "runtime-session-1",
+      payload: { text: "Reading the note first." },
+    });
+    emitGatewayEvent({
+      type: "tool.start",
+      session_id: "runtime-session-1",
+      payload: { tool_id: "call_8", name: "read_file" },
+    });
+    expect(await screen.findByText("Reading the note first.")).toBeInTheDocument();
+    // The socket drops; Hermes finishes the turn and its goal loop starts the next.
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      { id: "m1", role: "user", content: "first question", timestamp: askedAt },
+      {
+        id: "m2",
+        role: "assistant",
+        content: "Reading the note first.",
+        tool_calls: [{ id: "call_8", function: { name: "read_file", arguments: "{}" } }],
+        timestamp: askedAt,
+      },
+      { id: "m3", role: "tool", tool_call_id: "call_8", content: "ok", timestamp: askedAt },
+      { id: "m4", role: "assistant", content: "The note has three parts.", timestamp: askedAt },
+    ]);
+    await act(async () => {
+      for (const handler of mocks.gatewayCloseHandlers) handler();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await waitFor(() =>
+      expect(mocks.gatewayRequest).toHaveBeenCalledWith("session.resume", expect.anything()),
+    );
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: "runtime-session-1",
+      payload: { text: "Now the second part." },
+    });
+    expect(await screen.findByText("Now the second part.")).toBeInTheDocument();
+    // The cut turn is over: its row no longer runs, its words show once.
+    await waitFor(() =>
+      expect(
+        document.querySelector('.agent-timeline .agent-tool-disclosure[data-status="running"]'),
+      ).toBeNull(),
+    );
+    expect(screen.getAllByText("Reading the note first.")).toHaveLength(1);
+    // In its own order: the cut turn's step, then its reply, then the new turn.
+    const step = screen.getByText("Reading the note first.");
+    const reply = screen.getByText("The note has three parts.");
+    await waitFor(() =>
+      expect(step.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(),
+    );
+    await flushDeferredSessionWork();
+  });
+
+  it("keeps a working session's turn running across a socket drop", async () => {
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+    mocks.gatewayRequest.mockImplementation((method: string) => {
+      if (method === "session.resume") return Promise.resolve({ session_id: "runtime-session-1" });
+      return Promise.resolve({});
+    });
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await sendFirstTurn(user, "first question");
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({
+      type: "tool.start",
+      session_id: "runtime-session-1",
+      payload: { tool_id: "call_6", name: "terminal" },
+    });
+    await waitFor(() =>
+      expect(
+        document.querySelector('.agent-timeline .agent-tool-disclosure[data-status="running"]'),
+      ).not.toBeNull(),
+    );
+    await act(async () => {
+      for (const handler of mocks.gatewayCloseHandlers) handler();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await waitFor(() =>
+      expect(mocks.gatewayRequest).toHaveBeenCalledWith("session.resume", expect.anything()),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    // The turn may well go on: the reconnection ends nothing that is working.
+    expect(
+      document.querySelector('.agent-timeline .agent-tool-disclosure[data-status="running"]'),
+    ).not.toBeNull();
+    // And it does: its frames keep one turn.
+    emitGatewayEvent({
+      type: "tool.complete",
+      session_id: "runtime-session-1",
+      payload: { tool_id: "call_6", name: "terminal", result: "ok" },
+    });
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: "runtime-session-1",
+      payload: { text: "All done." },
+    });
+    expect(await screen.findByText("All done.")).toBeInTheDocument();
+    expect(screen.getAllByText("All done.")).toHaveLength(1);
+    await flushDeferredSessionWork();
+  });
 
   it("does not carry an earlier turn's error into the next one", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

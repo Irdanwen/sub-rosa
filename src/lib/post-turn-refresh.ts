@@ -4,6 +4,7 @@ import {
   type LiveHermesEvent,
   liveReplyPieces,
 } from "./agent-chat-runtime";
+import { isPromptSent, PROMPT_SENT } from "./live-turn-overlap";
 import type { HermesSessionMessage } from "./tauri";
 
 /**
@@ -46,16 +47,25 @@ export function settleLiveFrames(
 ): { frames: LiveHermesEvent[]; settled: boolean } {
   const kept: LiveHermesEvent[] = [];
   let settled = true;
+  let turnKept = false;
   for (const { turn, opens, covered, laterStored } of coveredTurns(stored, frames)) {
     // Frames that open no turn (the `session.info` the gateway sends after
-    // one) go with the turn they follow; a failure among them stays. A turn
-    // over once Hermes stored a later prompt goes too: kept, it would render
-    // below that prompt, and Hermes will store nothing more for it.
+    // one) go with the turn they follow; a failure among them stays, and so
+    // does the mark of a prompt sent after a turn still kept (it tells that
+    // turn from the next one). A turn over once Hermes stored a later prompt
+    // goes too: kept, it would render below that prompt, and Hermes will
+    // store nothing more for it.
     if (!opens || (turn.closed && (covered || laterStored))) {
-      kept.push(...currentTurnLiveErrors(turn.frames, stored));
+      kept.push(
+        ...turn.frames.filter(
+          (frame) =>
+            (turnKept && isPromptSent(frame)) || currentTurnLiveErrors([frame], stored).length > 0,
+        ),
+      );
       continue;
     }
     kept.push(...turn.frames);
+    turnKept = true;
     if (liveReplyPieces(turn.frames).length) settled = false;
   }
   return { frames: kept.length === frames.length ? frames : kept, settled };
@@ -63,24 +73,24 @@ export function settleLiveFrames(
 
 /**
  * The live frames a session keeps when the person sends a new prompt (or a
- * steer). A finished turn's frames go once its stored copy covers them; the
- * latest finished turn whose copy has not arrived yet stays, or a follow-up
- * sent right after a reply would erase that reply until Hermes stores it. It
+ * steer). A finished turn's frames go once its reply is stored word for word;
+ * the latest finished turn whose reply is not yet stays, or a follow-up sent
+ * right after a reply would erase that reply until Hermes stores it. It
  * renders above the new prompt (a pending prompt is stamped on the frames'
- * clock) and goes at the next refresh that finds it stored, or at the next
- * send. Here a reply whose stored copy only lost spaces, or whose earlier
- * steps Hermes summarized away, counts as stored: kept live, it would render
- * below the new turn once that prompt is stored. Older turns go regardless, as a send always did,
- * and so do errors (a rejected send puts them back). A turn still running keeps
- * its frames.
+ * clock) and goes at the next refresh that finds it stored, once the new
+ * prompt is stored, or at the next send. A stopped or failed turn's last words
+ * are never stored, so they are not waited for. Older turns go regardless, as
+ * a send always did, and so do errors (a rejected send puts them back). A turn
+ * still running keeps its frames. `promptSent` marks the send in the buffer
+ * (`PROMPT_SENT`), after what it keeps; `waitForReply: false` (a rewrite)
+ * waits for no reply.
  */
 export function liveFramesForNewPrompt(
   frames: LiveHermesEvent[],
   stored: HermesSessionMessage[],
-  options: { turnInProgress: boolean; waitForReply?: boolean },
+  options: { turnInProgress: boolean; waitForReply?: boolean; promptSent?: boolean },
 ): LiveHermesEvent[] {
-  if (!frames.length) return frames;
-  const turns = coveredTurns(stored, frames);
+  const turns = frames.length ? coveredTurns(stored, frames) : [];
   const finished = turns.filter(({ turn }) => turn.closed).at(-1);
   // Only a reply that ended normally is still to be stored; a stopped or
   // failed turn's last words never will be.
@@ -90,10 +100,28 @@ export function liveFramesForNewPrompt(
       : undefined;
   const last = turns.at(-1)?.turn;
   const running = last?.closed === false ? last : undefined;
+  // The marks of prompts already sent after the turn that is kept.
+  const sentAfter = waiting
+    ? turns
+        .slice(turns.findIndex(({ turn }) => turn === waiting) + 1)
+        .filter(({ turn }) => turn !== running)
+        .flatMap(({ turn }) => turn.frames.filter(isPromptSent))
+    : [];
   const kept = [
     ...(waiting?.frames ?? []),
+    ...sentAfter,
     ...(options.turnInProgress && running ? running.frames : []),
   ];
+  // The mark matters only after a turn kept waiting for its stored copy.
+  if (options.promptSent && waiting) {
+    kept.push({
+      type: PROMPT_SENT,
+      session_id: "",
+      payload: {},
+      receivedAt: new Date().toISOString(),
+    });
+    return kept;
+  }
   return kept.length === frames.length ? frames : kept;
 }
 

@@ -11,15 +11,21 @@ import type { HermesSessionMessage } from "./tauri";
 //
 // Each live turn is matched only with the stored rows of its own turn: the rows
 // after the prompt that opened it, up to the next live turn's prompt. The live
-// turns are counted back from the latest prompt, in Hermes' own order, never by
-// clock (a row's stamp and a frame's arrival are on different clocks, a busy
-// webview receives frames late, and a context compaction restamps old rows).
-// A prompt this app sent and Hermes has not stored yet is stamped on the
-// frames' clock, so it can be told apart from the turn it was sent during or
-// after. Matching by content alone lined a running turn up with an earlier
-// turn that looked the same (a model that numbers its tool calls per call
-// reuses `terminal:0` every turn), hid that turn's history, and settled the
-// new reply on the old one.
+// turns are counted back from the latest prompt, in Hermes' own order. Matching
+// by content alone lined a running turn up with an earlier turn that looked the
+// same (a model that numbers its tool calls per call reuses `terminal:0` every
+// turn), hid that turn's history, and settled the new reply on the old one.
+//
+// Clocks decide two things only, each where it holds:
+// - a prompt this app sent and Hermes has not stored yet is stamped on the
+//   frames' own clock, so it tells the turn it was sent during or after apart;
+// - a stored prompt Hermes wrote after a finished turn's last frame is a later
+//   prompt, but only when this app sent one after that turn (`PROMPT_SENT`
+//   marks it in the buffer). Hermes stamps a row on this machine's clock when
+//   it writes it, and a late frame only makes a turn's end later; where that
+//   fails (a compaction restamps the rows it keeps, a prompt written late, a
+//   clock that jumps), a prompt the person did send is all it can misplace.
+// Everything else goes by Hermes' order alone.
 
 /** One thing the live frames show: a text (compared with its whitespace removed,
  * since the gateway may trim chunk boundaries) or a tool row keyed by its
@@ -37,10 +43,64 @@ type TurnWindow = { start: number; end: number };
 /** The frames of a turn proper: what the model says or does, and what it asks. */
 const TURN_FRAME = /^(message|thinking|reasoning|tool|subagent|approval|clarify|sudo|secret)\./;
 
+/** A local frame the app adds to a session's buffer when the person sends a
+ * prompt: it renders nothing, and says a later prompt follows what came
+ * before it (see the clock note at the top). */
+export const PROMPT_SENT = "subrosa.prompt_sent";
+
 /** Marks the opening frame of a turn the gateway started on its own (a
  * finished background job, the goal loop) with the latest prompt already
  * answered at that moment: the turn's own prompt is a later one. */
 export const CHAINED_AFTER_PROMPT = "subrosa_after_prompt";
+
+function appEnded(event: LiveHermesEvent | undefined): AppEndedTurn | undefined {
+  if (event?.type !== "message.complete") return undefined;
+  const why = (event.payload as Record<string, unknown> | undefined)?.[ENDED_BY_APP];
+  return why === "stopped" || why === "lost" ? why : undefined;
+}
+
+/**
+ * The buffer a new frame joins, or `null` when the frame has nothing left to
+ * join. An end the app recorded because the run looked over (`lost`) is taken
+ * back when a frame of that same turn still comes: the turn was alive (the
+ * poll raced it, or the gateway came back mid-turn), and its frames keep one
+ * turn rather than starting a second one cut from its own opening. A normal
+ * terminal frame that comes once no turn is open (late, after the app ended
+ * the turn) is dropped: the turn it ends is over and settled on its stored copy.
+ */
+export function bufferForFrame(
+  events: LiveHermesEvent[],
+  event: LiveHermesEvent,
+  isTerminal: (type: string) => boolean,
+): LiveHermesEvent[] | null {
+  let last = events.length - 1;
+  while (
+    last >= 0 &&
+    !TURN_FRAME.test(events[last]?.type ?? "") &&
+    !isPromptSent(events[last] as LiveHermesEvent)
+  ) {
+    last -= 1;
+  }
+  const tail = events[last];
+  const ended = appEnded(tail);
+  if (ended === "lost" && TURN_FRAME.test(event.type) && event.type !== "message.start") {
+    return [...events.slice(0, last), ...events.slice(last + 1)];
+  }
+  const turnOpen = tail !== undefined && TURN_FRAME.test(tail.type) && !isTerminal(tail.type);
+  const payload = event.payload as Record<string, unknown> | undefined;
+  const cleanEnd =
+    event.type === "message.complete" &&
+    payload?.[ENDED_BY_APP] === undefined &&
+    (payload?.status === undefined || payload.status === "complete");
+  if (cleanEnd && !turnOpen && (ended !== undefined || last < 0 || isTerminal(tail?.type ?? ""))) {
+    return null;
+  }
+  return events;
+}
+
+export function isPromptSent(event: LiveHermesEvent) {
+  return event.type === PROMPT_SENT;
+}
 
 function opensTurn(turn: LiveTurn) {
   return turn.frames.some(
@@ -199,14 +259,18 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
         windows[index] = { start: messages.length, end: messages.length };
         continue;
       }
-      const startedAt = frameTime(turn.frames[0]);
-      const endedAt = turn.closed ? frameTime(turn.frames.at(-1)) : Number.POSITIVE_INFINITY;
+      // Its first frame of its own (a send's mark may come first).
+      const startedAt = frameTime(turn.frames.find((event) => TURN_FRAME.test(event.type)));
+      // A stored prompt written after the turn ended is a later one only when
+      // the person sent a later prompt (see the clock note at the top).
+      const sentLater = turns.slice(index + 1).some((next) => next.frames.some(isPromptSent));
+      const endedAt =
+        turn.closed && sentLater ? frameTime(turn.frames.at(-1)) : Number.POSITIVE_INFINITY;
       while (cursor >= 0) {
         const message = messages[prompts[cursor] as number] as HermesSessionMessage;
         const sentAt = deps.pendingSentAt(message);
         // A prompt sent after the turn began, or one Hermes wrote after the
-        // turn had ended (its clock runs on this machine; a late frame only
-        // makes the end later, never earlier), is a later prompt.
+        // turn had ended once a later one was sent, is a later prompt.
         const later =
           sentAt !== undefined ? sentAt > startedAt : (deps.rowTime(message) ?? 0) > endedAt;
         if (!later) break;

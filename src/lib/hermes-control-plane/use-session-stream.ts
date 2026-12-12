@@ -46,7 +46,12 @@ import { t } from "../i18n";
 import type { HermesSessionMessage } from "../tauri";
 import { classifyHermesEvent } from "./event-classifier";
 import { hermesModeFor } from "./events";
-import { type AppEndedTurn, CHAINED_AFTER_PROMPT, ENDED_BY_APP } from "../live-turn-overlap";
+import {
+  type AppEndedTurn,
+  CHAINED_AFTER_PROMPT,
+  ENDED_BY_APP,
+  isPromptSent,
+} from "../live-turn-overlap";
 import { liveFramesForNewPrompt } from "../post-turn-refresh";
 import type { HermesGateways } from "./use-hermes-gateways";
 import {
@@ -109,13 +114,18 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
   // finished turn left in the live buffer, except a reply not stored yet (see
   // liveFramesForNewPrompt). Returns whether anything went, so a send can
   // fetch the stored copy right away.
-  function dropFinishedLiveTurns(sessionId: string, turnInProgress: boolean) {
+  function dropFinishedLiveTurns(sessionId: string, turnInProgress: boolean, promptSent = false) {
     const events = liveEventsRef.current[sessionId] ?? [];
-    const kept = liveFramesForNewPrompt(events, storedMessages(sessionId), { turnInProgress });
+    const kept = liveFramesForNewPrompt(events, storedMessages(sessionId), {
+      turnInProgress,
+      promptSent,
+    });
     if (kept === events) return false;
     liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: kept };
     liveEventsPublisher.flush();
-    return true;
+    // Whether frames went (a send's mark alone fetches nothing).
+    const frames = (list: LiveHermesEvent[]) => list.filter((event) => !isPromptSent(event)).length;
+    return frames(kept) !== frames(events);
   }
 
   // A turn the gateway starts on its own runs on a prompt Hermes stores about
@@ -232,6 +242,8 @@ export function useSessionStream({
   // Per-mode: both gateways can drop together (network reconnect), and one
   // mode's in-flight recovery must not swallow the other's only onClose.
   const gatewayRecoveringRef = useRef<Set<boolean>>(new Set());
+  // Sessions whose socket dropped: a turn running then may have ended unseen.
+  const cutSessionIdsRef = useRef<Set<string>>(new Set());
   // A subscription outlives the render that attached it (it spans turns), so
   // the turn-end callbacks are read through a ref: a caller that reads React
   // state in them sees the latest value, never the one of the attach render.
@@ -385,9 +397,22 @@ export function useSessionStream({
       if (chained && buffer.dropFinishedLiveTurns(storedSessionId, true)) {
         void refreshSession(storedSessionId, { keepLiveFrames: true });
       }
+      // A turn that starts while the last one never ended (its terminal frame
+      // went with a dropped socket) means the last one is over: end it, so
+      // the new turn's frames do not join it. Such a turn may be the gateway's
+      // own (the goal loop), its prompt not stored yet: mark it as one.
+      const afterCut =
+        event.type === "message.start" && cutSessionIdsRef.current.has(storedSessionId);
+      if ((chained || afterCut) && buffer.endRunningTurn(storedSessionId, "lost")) {
+        // Its stored copy can replace it now.
+        void refreshSession(storedSessionId);
+      }
+      if (event.type === "message.start" || isTerminalHermesEvent(event.type)) {
+        cutSessionIdsRef.current.delete(storedSessionId);
+      }
       buffer.appendLiveEvent(
         storedSessionId,
-        chained ? buffer.chainedTurnStart(storedSessionId, liveEvent) : liveEvent,
+        chained || afterCut ? buffer.chainedTurnStart(storedSessionId, liveEvent) : liveEvent,
       );
       const toolEventPhase = hermesToolEventPhase(event.type);
       if (toolEventPhase === "complete") {
@@ -506,6 +531,8 @@ export function useSessionStream({
       ].filter((sessionId) => sessionUnrestricted(sessionId) === fullMode),
     );
     if (!recoverableSessionIds.size) return;
+    // The drop may have taken a turn's terminal frame with it.
+    for (const sessionId of recoverableSessionIds) cutSessionIdsRef.current.add(sessionId);
     gatewayRecoveringRef.current.add(fullMode);
     try {
       const gateway = await gateways.ensureHermesGateway(fullMode);

@@ -36,7 +36,7 @@ import {
   ruleApprovalDescription,
 } from "./code/rule-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
-import { createLiveTurnOverlap } from "./live-turn-overlap";
+import { bufferForFrame, createLiveTurnOverlap } from "./live-turn-overlap";
 import type { ToolCallSource } from "./code/tool-rows";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
@@ -1477,9 +1477,13 @@ export const HERMES_LIVE_EVENT_LIMIT = 200;
  * reads it, and on a merged frame it would describe only the last chunk.
  */
 export function appendLiveHermesEvent(
-  events: LiveHermesEvent[],
+  buffered: LiveHermesEvent[],
   event: LiveHermesEvent,
 ): LiveHermesEvent[] {
+  // A frame of a turn the app ended as lost takes that end back; a late end
+  // of a turn already over is dropped (live-turn-overlap.ts).
+  const events = bufferForFrame(buffered, event, isTerminalHermesEvent);
+  if (!events) return buffered;
   const previous = events.at(-1);
   if (
     previous &&

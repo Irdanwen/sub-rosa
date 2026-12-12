@@ -375,7 +375,8 @@ export function useSessionRunReconciler({
     // The run ended without its terminal frame: end the live turn too, or its
     // rows keep running above the stored copy until the next send, and fetch
     // that copy now (no poll runs for a session that no longer works).
-    if (endLiveTurn?.(sessionId)) void refreshSession(sessionId);
+    // (Not without a bridge to read it from.)
+    if (endLiveTurn?.(sessionId) && reason !== "bridge-not-running") void refreshSession(sessionId);
     // Only this turn's failure counts: an error the user has sent past is over.
     const turnFailed = liveErrorsOfCurrentTurn(sessionId).length > 0;
     // Which authority ended this run is the first question to ask when a chat

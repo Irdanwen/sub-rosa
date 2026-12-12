@@ -4788,7 +4788,7 @@ export function AgentWorkspace({
     // Hermes never stores a failure: kept aside for a rejected send to put back.
     const liveErrorsBeforeSend = liveErrorsOfCurrentTurn(storedSessionId);
     // The reply those frames showed may not be stored yet: fetch it now, not at the next poll.
-    if (dropFinishedLiveTurns(storedSessionId, turnInProgress)) {
+    if (dropFinishedLiveTurns(storedSessionId, turnInProgress, true)) {
       void refreshHermesSession(storedSessionId);
     }
     const pendingUserMessage: HermesSessionMessage = {

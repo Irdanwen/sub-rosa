@@ -13,7 +13,7 @@ import {
   settleLiveFrames,
 } from "../lib/post-turn-refresh";
 import recordedRun from "../lib/code/fixtures/hermes-v0.19-run.frames.json";
-import { CHAINED_AFTER_PROMPT, ENDED_BY_APP } from "../lib/live-turn-overlap";
+import { CHAINED_AFTER_PROMPT, ENDED_BY_APP, PROMPT_SENT } from "../lib/live-turn-overlap";
 import type { HermesSessionMessage } from "../lib/tauri";
 
 // The chat must never erase what it has shown. A tool-using turn reaches the
@@ -463,9 +463,13 @@ function replay(scenario: Scenario) {
       }
     } else if (op.kind === "send") {
       tick += 1;
+      // As the app's send does (dropFinishedLiveTurns), which marks the send.
       live = liveFramesForNewPrompt(live, [...fetched, ...pending], {
         turnInProgress: op.inProgress,
+        promptSent: true,
       });
+      const mark = live.at(-1);
+      if (mark?.type === PROMPT_SENT) live = [...live.slice(0, -1), { ...mark, receivedAt: at() }];
       pending = [
         ...pending,
         { id: "pending:user:2", role: "user", content: op.content, timestamp: at() },
@@ -1030,6 +1034,8 @@ describe("a turn whose terminal frame never came", () => {
       frame("message.start", {}, 1),
       frame("message.delta", { text: "Trois points clés." }, 2),
       frame("message.complete", { text: "Trois points clés.", status: "complete" }, 3),
+      // The person sent the next prompt (the app marks it).
+      frame(PROMPT_SENT, {}, 4),
     ];
     const stored: HermesSessionMessage[] = [
       { ...user, timestamp: BASE_S },
@@ -1058,6 +1064,46 @@ describe("a turn whose terminal frame never came", () => {
     expect(
       liveFramesForNewPrompt(finished, [user], { turnInProgress: true, waitForReply: false }),
     ).toEqual([]);
+  });
+
+  it("takes back an end the poll recorded too early when the turn goes on", () => {
+    const early = [...cut, frame("message.complete", { [ENDED_BY_APP]: "lost" }, 4)];
+    const goesOn = appendLiveHermesEvent(early, frame("message.delta", { text: "is points." }, 5));
+    // One turn: the end is gone and the reply reads from its start.
+    expect(goesOn.some((event) => event.type === "message.complete")).toBe(false);
+    expect(shown(buildHermesSessionChatTurns([user], goesOn)).texts).toEqual([
+      "Voici le résumé : trois points.",
+    ]);
+    // A new turn is a new turn: the end stays.
+    const next = appendLiveHermesEvent(early, frame("message.start", {}, 5));
+    expect(next.filter((event) => event.type === "message.complete")).toHaveLength(1);
+  });
+
+  it("lets a late terminal frame end its turn, and drops one whose turn is gone", () => {
+    const ended = [...cut, frame("message.complete", { [ENDED_BY_APP]: "lost" }, 4)];
+    const late = frame("message.complete", { text: "Voici le résumé : trois points." }, 5);
+    // Still buffered: the real end replaces the one the app recorded.
+    expect(appendLiveHermesEvent(ended, late)).toEqual([...cut, late]);
+    // Settled already: the turn is over and shown from its stored copy.
+    const settledEnd = [frame("message.complete", { text: "Fini." }, 3)];
+    expect(appendLiveHermesEvent(settledEnd, late)).toBe(settledEnd);
+    expect(appendLiveHermesEvent([], late)).toEqual([]);
+    // A failure stays: Hermes never stores it.
+    const failed = frame("message.complete", { text: "Error: boom", status: "error" }, 5);
+    expect(appendLiveHermesEvent([], failed)).toHaveLength(1);
+  });
+
+  it("keeps what a stopped reply streamed when its prompt is stored late", () => {
+    // Stopped before Hermes wrote the prompt: it is stamped after the turn's
+    // end, but the person sent nothing later, so it is still this turn's.
+    const stopped = [
+      frame("message.start", {}, 1),
+      frame("message.delta", { text: "Début de réponse" }, 2),
+      frame("message.complete", { [ENDED_BY_APP]: "stopped" }, 3),
+    ];
+    const late: HermesSessionMessage[] = [{ ...user, timestamp: BASE_S + 9 }];
+    expect(settleLiveFrames(stopped, late).frames).toEqual(stopped);
+    expect(shown(buildHermesSessionChatTurns(late, stopped)).texts).toEqual(["Début de réponse"]);
   });
 
   it("lets a send drop a turn left open", () => {
