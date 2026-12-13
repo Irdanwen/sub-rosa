@@ -13,7 +13,7 @@ import {
   settleLiveFrames,
 } from "../lib/post-turn-refresh";
 import recordedRun from "../lib/code/fixtures/hermes-v0.19-run.frames.json";
-import { CHAINED_AFTER_PROMPT, ENDED_BY_APP, PROMPT_SENT } from "../lib/live-turn-overlap";
+import { CHAINED_AFTER_PROMPT, CUT, ENDED_BY_APP, PROMPT_SENT } from "../lib/live-turn-overlap";
 import type { HermesSessionMessage } from "../lib/tauri";
 
 // The chat must never erase what it has shown. A tool-using turn reaches the
@@ -1127,6 +1127,19 @@ describe("a turn whose terminal frame never came", () => {
     expect(
       appendLiveHermesEvent(across, other).filter((e) => e.type === "message.complete"),
     ).toHaveLength(1);
+  });
+
+  it("reads a commentary sealed after a cut against what streamed after it", () => {
+    // Before the drop, the first letter of one commentary; after it, another
+    // commentary whose seal arrives (the first one's went with the socket).
+    const frames = [
+      frame("message.start", {}, 1),
+      frame("message.delta", { text: "c" }, 2),
+      frame(CUT, { prompts: 1 }, 3),
+      frame("message.delta", { text: "c1 puis ok." }, 4),
+      frame("message.interim", { text: "c1 puis ok.", already_streamed: true }, 5),
+    ];
+    expect(shown(buildHermesSessionChatTurns([user], frames)).texts).toEqual(["c", "c1 puis ok."]);
   });
 
   it("marks a send after a turn that waits for its stored copy", () => {
