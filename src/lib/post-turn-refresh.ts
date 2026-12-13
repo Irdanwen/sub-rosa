@@ -1,10 +1,15 @@
 import {
+  appendLiveHermesEvent,
   coveredTurns,
+  isTerminalHermesEvent,
+  promptBeforeChainedTurn,
+  resolveCut,
+  turnRunning,
   currentTurnLiveErrors,
   type LiveHermesEvent,
   liveReplyPieces,
 } from "./agent-chat-runtime";
-import { isPromptSent, PROMPT_SENT } from "./live-turn-overlap";
+import { CHAINED_AFTER_PROMPT, ENDED_BY_APP, isPromptSent, PROMPT_SENT } from "./live-turn-overlap";
 import type { HermesSessionMessage } from "./tauri";
 
 /**
@@ -42,9 +47,11 @@ export const POST_TURN_REFRESH_DELAYS_MS = [300, 1000, 3000, 6000, 12_000, 20_00
  * (the post-turn series stops there).
  */
 export function settleLiveFrames(
-  frames: LiveHermesEvent[],
+  buffered: LiveHermesEvent[],
   stored: HermesSessionMessage[],
 ): { frames: LiveHermesEvent[]; settled: boolean } {
+  // Where the socket dropped, the transcript says whether the turn ended.
+  const frames = resolveCut(buffered, stored);
   const kept: LiveHermesEvent[] = [];
   let settled = true;
   let turnKept = false;
@@ -68,20 +75,22 @@ export function settleLiveFrames(
     turnKept = true;
     if (liveReplyPieces(turn.frames).length) settled = false;
   }
-  return { frames: kept.length === frames.length ? frames : kept, settled };
+  return {
+    frames: kept.length === buffered.length && frames === buffered ? buffered : kept,
+    settled,
+  };
 }
 
 /**
  * The live frames a session keeps when the person sends a new prompt (or a
  * steer). A finished turn's frames go once its reply is stored word for word;
- * the latest finished turn whose reply is not yet stays, or a follow-up sent
- * right after a reply would erase that reply until Hermes stores it. It
- * renders above the new prompt (a pending prompt is stamped on the frames'
- * clock) and goes at the next refresh that finds it stored, once the new
- * prompt is stored, or at the next send. A stopped or failed turn's last words
- * are never stored, so they are not waited for. Older turns go regardless, as
- * a send always did, and so do errors (a rejected send puts them back). A turn
- * still running keeps its frames. `promptSent` marks the send in the buffer
+ * a finished turn whose reply is not yet stays, or a follow-up sent right
+ * after a reply would erase that reply until Hermes stores it. It renders
+ * above the new prompt (a pending prompt is stamped on the frames' clock) and
+ * goes at the next refresh that finds it stored, or once a later prompt is
+ * stored. A stopped or failed turn's last words are never stored, so they are
+ * not waited for. Errors go, as a send always did (a rejected send puts them
+ * back). A turn still running keeps its frames. `promptSent` marks the send in the buffer
  * (`PROMPT_SENT`), after what it keeps; `waitForReply: false` (a rewrite)
  * waits for no reply.
  */
@@ -91,27 +100,25 @@ export function liveFramesForNewPrompt(
   options: { turnInProgress: boolean; waitForReply?: boolean; promptSent?: boolean },
 ): LiveHermesEvent[] {
   const turns = frames.length ? coveredTurns(stored, frames) : [];
-  const finished = turns.filter(({ turn }) => turn.closed).at(-1);
-  // Only a reply that ended normally is still to be stored; a stopped or
-  // failed turn's last words never will be.
-  const waiting =
-    options.waitForReply !== false && finished && finished.clean && !finished.replyStored
-      ? finished.turn
-      : undefined;
   const last = turns.at(-1)?.turn;
   const running = last?.closed === false ? last : undefined;
-  // The marks of prompts already sent after the turn that is kept.
-  const sentAfter = waiting
-    ? turns
-        .slice(turns.findIndex(({ turn }) => turn === waiting) + 1)
-        .filter(({ turn }) => turn !== running)
-        .flatMap(({ turn }) => turn.frames.filter(isPromptSent))
-    : [];
-  const kept = [
-    ...(waiting?.frames ?? []),
-    ...sentAfter,
-    ...(options.turnInProgress && running ? running.frames : []),
-  ];
+  const kept: LiveHermesEvent[] = [];
+  let waiting = false;
+  for (const { turn, clean, replyStored } of turns) {
+    if (turn === running) {
+      if (options.turnInProgress) kept.push(...turn.frames);
+      continue;
+    }
+    // Only a reply that ended normally is still to be stored; a stopped or
+    // failed turn's last words never will be.
+    if (turn.closed && clean && !replyStored && options.waitForReply !== false) {
+      kept.push(...turn.frames);
+      waiting = true;
+      continue;
+    }
+    // The marks of prompts already sent after a turn that is kept.
+    if (waiting) kept.push(...turn.frames.filter(isPromptSent));
+  }
   // The mark matters only after a turn kept waiting for its stored copy.
   if (options.promptSent && waiting) {
     kept.push({
@@ -123,6 +130,65 @@ export function liveFramesForNewPrompt(
     return kept;
   }
   return kept.length === frames.length ? frames : kept;
+}
+
+/**
+ * What a gateway frame does to a session's live buffer, as the stream hook
+ * applies it (pure, so it is tested as it runs):
+ * - a turn the gateway starts on its own (a `message.start` while the session
+ *   is neither working nor waiting) drops what finished turns left, as a send
+ *   does, and asks for a fetch that keeps the live frames (`refreshKeeping`);
+ * - a turn that starts while the last one never ended (chained, or after a
+ *   dropped socket) ends that one (`lost`, or `cut` across the drop) and asks
+ *   for a fetch that settles it (`refreshSettling`);
+ * - such a turn is marked as chained (`promptBeforeChainedTurn`): its prompt is
+ *   not stored yet, and the rows before it are not its own;
+ * - the cut is over at the next `message.start` or terminal frame.
+ */
+export function liveFramesOnGatewayFrame(
+  frames: LiveHermesEvent[],
+  event: LiveHermesEvent,
+  stored: HermesSessionMessage[],
+  session: { working: boolean; cut: boolean },
+): {
+  frames: LiveHermesEvent[];
+  refreshKeeping: boolean;
+  refreshSettling: boolean;
+  cutOver: boolean;
+} {
+  let next = frames;
+  let refreshKeeping = false;
+  let refreshSettling = false;
+  const starts = event.type === "message.start";
+  const chained = starts && !session.working;
+  const afterCut = starts && session.cut;
+  if (chained) {
+    const kept = liveFramesForNewPrompt(next, stored, { turnInProgress: true });
+    refreshKeeping = kept !== next;
+    next = kept;
+  }
+  if ((chained || afterCut) && turnRunning(next)) {
+    next = appendLiveHermesEvent(next, {
+      type: "message.complete",
+      session_id: event.session_id,
+      payload: { [ENDED_BY_APP]: afterCut ? "cut" : "lost" },
+      receivedAt: event.receivedAt,
+    });
+    refreshSettling = true;
+  }
+  let joining = event;
+  if (chained || afterCut) {
+    const after = promptBeforeChainedTurn(stored, next);
+    if (after) {
+      joining = { ...event, payload: { ...(event.payload ?? {}), [CHAINED_AFTER_PROMPT]: after } };
+    }
+  }
+  return {
+    frames: appendLiveHermesEvent(next, joining),
+    refreshKeeping,
+    refreshSettling,
+    cutOver: starts || isTerminalHermesEvent(event.type),
+  };
 }
 
 export type PostTurnRefresher = {

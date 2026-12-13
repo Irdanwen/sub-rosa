@@ -36,7 +36,7 @@ import {
   ruleApprovalDescription,
 } from "./code/rule-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
-import { bufferForFrame, createLiveTurnOverlap } from "./live-turn-overlap";
+import { bufferForFrame, CUT, createLiveTurnOverlap } from "./live-turn-overlap";
 import type { ToolCallSource } from "./code/tool-rows";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
@@ -387,7 +387,14 @@ const liveTurnOverlap = createLiveTurnOverlap({
   completedTurn: (messages) => hermesMessagesShowCompletedTurn(messages),
 });
 const liveTurnView = liveTurnOverlap.liveTurnView;
-export const { liveReplyPieces, coveredTurns, turnRunning } = liveTurnOverlap;
+export const {
+  liveReplyPieces,
+  coveredTurns,
+  turnRunning,
+  resolveCut,
+  promptCount,
+  promptBeforeChainedTurn,
+} = liveTurnOverlap;
 
 // A turn that stopped mid agent-loop leaves the transcript ending on a tool
 // result the model never responded to: the follow-up model call failed and the
@@ -678,6 +685,23 @@ function appendLiveHermesEvents(
   // back into it instead of duplicating the text as a second turn.
   let lastInterimAssistant: AgentChatTurn | null = null;
   const toolCreatedTurns = new Set<AgentChatTurn>();
+  // Frames went missing where a socket dropped (CUT): what streams after it
+  // starts a text of its own, and does not run on from the text before; a
+  // sealed commentary after it is read against that text alone (what came
+  // before may be another message whose seal was lost).
+  let afterCut = false;
+  const textsAfterCut = new WeakSet<AgentChatPart>();
+  const sealSinceCut = (turn: AgentChatTurn, sealed: string) => {
+    let at = turn.parts.length - 1;
+    while (at >= 0 && !textsAfterCut.has(turn.parts[at] as AgentChatPart)) at -= 1;
+    if (at < 0) {
+      completeAssistantTextPart(turn.parts, sealed);
+      return;
+    }
+    const since = turn.parts.slice(at);
+    completeAssistantTextPart(since, sealed);
+    turn.parts = [...turn.parts.slice(0, at), ...since];
+  };
 
   for (const event of events) {
     const text = eventText(event);
@@ -708,9 +732,20 @@ function appendLiveHermesEvents(
       continue;
     }
 
+    if (event.type === CUT) {
+      afterCut = true;
+      continue;
+    }
+
     if (event.type === "message.delta") {
       currentAssistant ??= createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);
       currentAssistant.status = "running";
+      if (afterCut) {
+        const fresh: AgentChatTextPart = { type: "text", text: "", status: "running" };
+        currentAssistant.parts.push(fresh);
+        textsAfterCut.add(fresh);
+      }
+      afterCut = false;
       appendAssistantTextPart(currentAssistant.parts, deltaEventText(event), "running");
       continue;
     }
@@ -722,7 +757,7 @@ function appendLiveHermesEvents(
       // back in instead of duplicating the text.
       if (text) {
         currentAssistant ??= createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);
-        completeAssistantTextPart(currentAssistant.parts, text);
+        sealSinceCut(currentAssistant, text);
         currentAssistant.status = "complete";
         completeRunningParts(currentAssistant.parts);
         lastInterimAssistant = currentAssistant;

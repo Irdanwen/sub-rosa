@@ -5299,6 +5299,95 @@ describe("AgentWorkspace", () => {
     await flushDeferredSessionWork();
   });
 
+  it("keeps a turn the gateway chained during a socket drop apart from the turn it cut", async () => {
+    // The goal loop starts the next turn while the app is disconnected: the
+    // cut turn's end and the next turn's opening frames are both lost.
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+    mocks.gatewayRequest.mockImplementation((method: string) => {
+      if (method === "session.resume") return Promise.resolve({ session_id: "runtime-session-1" });
+      return Promise.resolve({});
+    });
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await sendFirstTurn(user, "first question");
+    const askedAt = new Date().toISOString();
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({
+      type: "message.interim",
+      session_id: "runtime-session-1",
+      payload: { text: "Checking the sources." },
+    });
+    emitGatewayEvent({
+      type: "tool.start",
+      session_id: "runtime-session-1",
+      payload: { tool_id: "call_4", name: "read_file" },
+    });
+    expect(await screen.findByText("Checking the sources.")).toBeInTheDocument();
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      { id: "m1", role: "user", content: "first question", timestamp: askedAt },
+      {
+        id: "m2",
+        role: "assistant",
+        content: "Checking the sources.",
+        tool_calls: [{ id: "call_4", function: { name: "read_file", arguments: "{}" } }],
+        timestamp: askedAt,
+      },
+      { id: "m3", role: "tool", tool_call_id: "call_4", content: "ok", timestamp: askedAt },
+      { id: "m4", role: "assistant", content: "Two sources agree.", timestamp: askedAt },
+      { id: "m5", role: "user", content: "[Goal] Keep going.", timestamp: askedAt },
+    ]);
+    await act(async () => {
+      for (const handler of mocks.gatewayCloseHandlers) handler();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    await waitFor(() =>
+      expect(mocks.gatewayRequest).toHaveBeenCalledWith("session.resume", expect.anything()),
+    );
+    // The next turn goes on, mid-reply, with no `message.start`.
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: "runtime-session-1",
+      payload: { text: "Third source found." },
+    });
+    expect(await screen.findByText("Third source found.")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        document.querySelector('.agent-timeline .agent-tool-disclosure[data-status="running"]'),
+      ).toBeNull(),
+    );
+    expect(screen.getAllByText("Checking the sources.")).toHaveLength(1);
+    // The new turn's words sit under the goal's prompt, apart from the cut turn.
+    const prompt = await screen.findByText("[Goal] Keep going.");
+    const next = screen.getByText("Third source found.");
+    expect(prompt.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await flushDeferredSessionWork();
+  });
+
+  it("marks a send after a reply not stored yet, so the reply stays above it", async () => {
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await sendFirstTurn(user, "first question");
+    const askedAt = new Date().toISOString();
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      { id: "m1", role: "user", content: "first question", timestamp: askedAt },
+    ]);
+    streamReply("Answer one.");
+    await waitFor(() => expect(screen.queryByLabelText("Stop Sub Rosa")).toBeNull());
+    await user.type(screen.getByRole("textbox"), "second question");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    // Hermes stores the reply and the next prompt before that turn's first frame.
+    const later = new Date(Date.now() + 5000).toISOString();
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      { id: "m1", role: "user", content: "first question", timestamp: askedAt },
+      { id: "m2", role: "assistant", content: "Answer one.", timestamp: askedAt },
+      { id: "m3", role: "user", content: "second question", timestamp: later },
+    ]);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1300)));
+    expect(screen.getAllByText("Answer one.")).toHaveLength(1);
+    await flushDeferredSessionWork();
+  });
+
   it("keeps a working session's turn running across a socket drop", async () => {
     const user = userEvent.setup();
     mocks.listHermesSessionMessages.mockResolvedValue([]);

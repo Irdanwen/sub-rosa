@@ -31,6 +31,7 @@ import {
   currentTurnLiveErrors,
   isTerminalHermesEvent,
   type LiveHermesEvent,
+  promptCount,
   turnRunning,
 } from "../agent-chat-runtime";
 import { sessionUnrestricted } from "../agent-session-modes";
@@ -46,13 +47,8 @@ import { t } from "../i18n";
 import type { HermesSessionMessage } from "../tauri";
 import { classifyHermesEvent } from "./event-classifier";
 import { hermesModeFor } from "./events";
-import {
-  type AppEndedTurn,
-  CHAINED_AFTER_PROMPT,
-  ENDED_BY_APP,
-  isPromptSent,
-} from "../live-turn-overlap";
-import { liveFramesForNewPrompt } from "../post-turn-refresh";
+import { type AppEndedTurn, bufferAtCut, ENDED_BY_APP, isPromptSent } from "../live-turn-overlap";
+import { liveFramesForNewPrompt, liveFramesOnGatewayFrame } from "../post-turn-refresh";
 import type { HermesGateways } from "./use-hermes-gateways";
 import {
   agentStatusFromHermesEvent,
@@ -99,6 +95,16 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     }
   }
 
+  /** Puts a session's frames as a frame of `type` left them. */
+  function setLiveFrames(key: string, frames: LiveHermesEvent[], type: string) {
+    liveEventsRef.current = { ...liveEventsRef.current, [key]: frames };
+    if (STREAMED_DELTA.test(type)) {
+      liveEventsPublisher.schedule();
+    } else {
+      liveEventsPublisher.flush();
+    }
+  }
+
   /** A frame the app synthesizes (an answered approval, a steer): shown now. */
   function pushLiveEvent(key: string, event: HermesGatewayEvent) {
     const liveEvent = { ...event, receivedAt: new Date().toISOString() };
@@ -128,19 +134,14 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     return frames(kept) !== frames(events);
   }
 
-  // A turn the gateway starts on its own runs on a prompt Hermes stores about
-  // when it starts, before or after this frame. Its opening frame carries the
-  // latest prompt already answered: the turn's own prompt is a later one, so
-  // the stored rows before it are never taken for its own (live-turn-overlap).
-  function chainedTurnStart(sessionId: string, event: LiveHermesEvent): LiveHermesEvent {
-    let prompt: string | undefined;
-    let answered: string | undefined;
-    for (const message of storedMessages(sessionId)) {
-      if (message.role === "user") prompt = message.id;
-      else if (message.role === "assistant" && prompt) answered = prompt;
-    }
-    if (!answered) return event;
-    return { ...event, payload: { ...(event.payload ?? {}), [CHAINED_AFTER_PROMPT]: answered } };
+  // Where a session's socket dropped: frames were missed there (bufferAtCut).
+  function markCut(sessionId: string) {
+    const events = liveEventsRef.current[sessionId] ?? [];
+    const prompts = promptCount(storedMessages(sessionId));
+    const kept = bufferAtCut(events, prompts, new Date().toISOString(), isTerminalHermesEvent);
+    if (kept === events) return;
+    liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: kept };
+    liveEventsPublisher.flush();
   }
 
   // A turn whose terminal frame will never arrive (stopped, or finished while
@@ -179,8 +180,10 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     pushLiveEvent,
     dropFinishedLiveTurns,
     endRunningTurn,
+    markCut,
+    setLiveFrames,
+    storedMessages,
     forgetFinishedTurns,
-    chainedTurnStart,
     liveErrorsOfCurrentTurn,
   };
 }
@@ -390,30 +393,22 @@ export function useSessionStream({
       // goal loop) has no send to clear the finished turn's frames, which would
       // render again under the prompt the gateway stores. Clear them as a send
       // does and fetch their stored copy.
-      const chained =
-        event.type === "message.start" &&
-        !workingSessionIdsRef.current.has(storedSessionId) &&
-        !waitingSessionIdsRef.current.has(storedSessionId);
-      if (chained && buffer.dropFinishedLiveTurns(storedSessionId, true)) {
-        void refreshSession(storedSessionId, { keepLiveFrames: true });
-      }
-      // A turn that starts while the last one never ended (its terminal frame
-      // went with a dropped socket) means the last one is over: end it, so
-      // the new turn's frames do not join it. Such a turn may be the gateway's
-      // own (the goal loop), its prompt not stored yet: mark it as one.
-      const afterCut =
-        event.type === "message.start" && cutSessionIdsRef.current.has(storedSessionId);
-      if ((chained || afterCut) && buffer.endRunningTurn(storedSessionId, "lost")) {
-        // Its stored copy can replace it now.
-        void refreshSession(storedSessionId);
-      }
-      if (event.type === "message.start" || isTerminalHermesEvent(event.type)) {
-        cutSessionIdsRef.current.delete(storedSessionId);
-      }
-      buffer.appendLiveEvent(
-        storedSessionId,
-        chained || afterCut ? buffer.chainedTurnStart(storedSessionId, liveEvent) : liveEvent,
+      const outcome = liveFramesOnGatewayFrame(
+        buffer.liveEventsRef.current[storedSessionId] ?? [],
+        liveEvent,
+        buffer.storedMessages(storedSessionId),
+        {
+          working:
+            workingSessionIdsRef.current.has(storedSessionId) ||
+            waitingSessionIdsRef.current.has(storedSessionId),
+          cut: cutSessionIdsRef.current.has(storedSessionId),
+        },
       );
+      buffer.setLiveFrames(storedSessionId, outcome.frames, liveEvent.type);
+      if (outcome.cutOver) cutSessionIdsRef.current.delete(storedSessionId);
+      if (outcome.refreshKeeping) void refreshSession(storedSessionId, { keepLiveFrames: true });
+      // The ended turn's stored copy can replace it now.
+      if (outcome.refreshSettling) void refreshSession(storedSessionId);
       const toolEventPhase = hermesToolEventPhase(event.type);
       if (toolEventPhase === "complete") {
         // Hermes drains every accepted steer into the tool result it just
@@ -531,8 +526,12 @@ export function useSessionStream({
       ].filter((sessionId) => sessionUnrestricted(sessionId) === fullMode),
     );
     if (!recoverableSessionIds.size) return;
-    // The drop may have taken a turn's terminal frame with it.
-    for (const sessionId of recoverableSessionIds) cutSessionIdsRef.current.add(sessionId);
+    // The drop may have taken a turn's terminal frame with it, and the opening
+    // of the next turn: mark where frames went missing.
+    for (const sessionId of recoverableSessionIds) {
+      cutSessionIdsRef.current.add(sessionId);
+      buffer.markCut(sessionId);
+    }
     gatewayRecoveringRef.current.add(fullMode);
     try {
       const gateway = await gateways.ensureHermesGateway(fullMode);
@@ -575,7 +574,7 @@ export function useSessionStream({
         !workingSessionIdsRef.current.has(sessionId) &&
         !waitingSessionIdsRef.current.has(sessionId)
       ) {
-        buffer.endRunningTurn(sessionId, "lost");
+        buffer.endRunningTurn(sessionId, "cut");
       }
       void refreshSession(sessionId);
     }

@@ -56,35 +56,70 @@ export const CHAINED_AFTER_PROMPT = "subrosa_after_prompt";
 function appEnded(event: LiveHermesEvent | undefined): AppEndedTurn | undefined {
   if (event?.type !== "message.complete") return undefined;
   const why = (event.payload as Record<string, unknown> | undefined)?.[ENDED_BY_APP];
-  return why === "stopped" || why === "lost" ? why : undefined;
+  return why === "stopped" || why === "lost" || why === "cut" ? why : undefined;
+}
+
+function isCut(event: LiveHermesEvent | undefined) {
+  return event?.type === CUT;
+}
+
+function toolId(event: LiveHermesEvent | undefined) {
+  if (!event?.type.startsWith("tool.")) return undefined;
+  const payload = event.payload as Record<string, unknown> | undefined;
+  const id = payload?.tool_id ?? payload?.id ?? payload?.call_id ?? payload?.tool_call_id;
+  return typeof id === "string" && id ? id : undefined;
 }
 
 /**
  * The buffer a new frame joins, or `null` when the frame has nothing left to
- * join. An end the app recorded because the run looked over (`lost`) is taken
- * back when a frame of that same turn still comes: the turn was alive (the
- * poll raced it, or the gateway came back mid-turn), and its frames keep one
- * turn rather than starting a second one cut from its own opening. A normal
- * terminal frame that comes once no turn is open (late, after the app ended
- * the turn) is dropped: the turn it ends is over and settled on its stored copy.
+ * join.
+ *
+ * An end the app recorded is taken back only when the frame proves it belongs
+ * to the turn that end closed: the turn was alive after all, and its frames
+ * keep one turn rather than a second one cut from its own opening. What counts
+ * as proof depends on how the turn was ended:
+ * - `lost`, by the poll while the socket stayed up: no frame was missed, and a
+ *   new turn always opens on `message.start`, so any frame of a turn proper
+ *   proves it, except a subagent's (a background subagent reports to the
+ *   session after its turn is over);
+ * - `cut`, across a dropped socket: frames were missed, a new turn may have
+ *   started unseen, so only a tool frame for a call the turn made proves it.
+ * A turn the person stopped is never taken back.
+ *
+ * A normal terminal frame that comes once no turn is open (late, after the app
+ * ended the turn) is dropped: the turn it ends is over and settled on its
+ * stored copy.
  */
 export function bufferForFrame(
   events: LiveHermesEvent[],
   event: LiveHermesEvent,
   isTerminal: (type: string) => boolean,
 ): LiveHermesEvent[] | null {
+  // The last frame that says where the turn stands (a subagent's report says
+  // nothing of it: a background one comes after its turn is over).
   let last = events.length - 1;
   while (
     last >= 0 &&
-    !TURN_FRAME.test(events[last]?.type ?? "") &&
+    (!TURN_FRAME.test(events[last]?.type ?? "") || events[last]?.type.startsWith("subagent.")) &&
     !isPromptSent(events[last] as LiveHermesEvent)
   ) {
     last -= 1;
   }
   const tail = events[last];
   const ended = appEnded(tail);
-  if (ended === "lost" && TURN_FRAME.test(event.type) && event.type !== "message.start") {
-    return [...events.slice(0, last), ...events.slice(last + 1)];
+  if (ended === "lost" || ended === "cut") {
+    // The frames of the turn that end closed.
+    let start = last - 1;
+    while (start >= 0 && !isTerminal(events[start]?.type ?? "")) start -= 1;
+    const turn = events.slice(start + 1, last);
+    const cut = ended === "cut" || turn.some(isCut);
+    const id = toolId(event);
+    const proves = cut
+      ? id !== undefined && turn.some((frame) => toolId(frame) === id)
+      : TURN_FRAME.test(event.type) &&
+        event.type !== "message.start" &&
+        !event.type.startsWith("subagent.");
+    if (proves) return [...events.slice(0, last), ...events.slice(last + 1)];
   }
   const turnOpen = tail !== undefined && TURN_FRAME.test(tail.type) && !isTerminal(tail.type);
   const payload = event.payload as Record<string, unknown> | undefined;
@@ -98,14 +133,56 @@ export function bufferForFrame(
   return events;
 }
 
+/**
+ * Marks where a session's socket dropped (`CUT`), on the buffer the app keeps:
+ * frames were missed there, the running turn may have ended unseen, and a new
+ * one may have started. A turn still running gets a local frame at that point,
+ * holding how many prompts the app knew of; one the app had ended as lost is
+ * now ended across a cut. `settleLiveFrames` resolves the mark once the stored
+ * transcript says which it was.
+ */
+export function bufferAtCut(
+  events: LiveHermesEvent[],
+  prompts: number,
+  at: string,
+  isTerminal: (type: string) => boolean,
+): LiveHermesEvent[] {
+  let last = events.length - 1;
+  while (last >= 0 && !TURN_FRAME.test(events[last]?.type ?? "")) last -= 1;
+  const tail = events[last];
+  if (!tail) return events;
+  if (appEnded(tail) === "lost") {
+    const payload = { ...(tail.payload as Record<string, unknown>), [ENDED_BY_APP]: "cut" };
+    return [...events.slice(0, last), { ...tail, payload }, ...events.slice(last + 1)];
+  }
+  if (isTerminal(tail.type) || events.slice(last).some(isCut)) return events;
+  return [...events, { type: CUT, session_id: "", payload: { prompts }, receivedAt: at }];
+}
+
 export function isPromptSent(event: LiveHermesEvent) {
   return event.type === PROMPT_SENT;
 }
 
+/** Whether a stretch of frames is a turn of its own. A subagent left running
+ * in the background reports to the session after its turn is over: its frames
+ * alone open no turn (they render, and go at the next settle). */
 function opensTurn(turn: LiveTurn) {
   return turn.frames.some(
-    (event) => TURN_FRAME.test(event.type) && event.type !== "message.complete",
+    (event) =>
+      TURN_FRAME.test(event.type) &&
+      event.type !== "message.complete" &&
+      !event.type.startsWith("subagent."),
   );
+}
+
+/** How many prompts the app knew of when the socket dropped during this turn. */
+function promptsAtCut(turn: LiveTurn): number | undefined {
+  for (const event of turn.frames) {
+    if (!isCut(event) && appEnded(event) !== "cut") continue;
+    const prompts = (event.payload as Record<string, unknown> | undefined)?.prompts;
+    if (typeof prompts === "number") return prompts;
+  }
+  return undefined;
 }
 
 function chainedAfterPrompt(turn: LiveTurn): string | undefined {
@@ -154,7 +231,10 @@ function endedCleanly(turn: LiveTurn) {
  * the runtime finished it while the gateway was gone. Its value says which
  * (`AppEndedTurn`). It carries no text, so it renders nothing. */
 export const ENDED_BY_APP = "subrosa_ended";
-export type AppEndedTurn = "stopped" | "lost";
+export type AppEndedTurn = "stopped" | "lost" | "cut";
+
+/** A local frame where a session's socket dropped (`bufferAtCut`). */
+export const CUT = "subrosa.cut";
 
 /** The chat runtime's own reading of each side, so the overlap sees exactly
  * what the render shows. */
@@ -259,6 +339,13 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
         windows[index] = { start: messages.length, end: messages.length };
         continue;
       }
+      // Likewise a turn whose start went with a dropped socket, after the turn
+      // that socket cut: its prompt is one the app does not know of yet.
+      const before = index > 0 ? promptsAtCut(turns[index - 1] as LiveTurn) : undefined;
+      if (before !== undefined && cursor < before) {
+        windows[index] = { start: messages.length, end: messages.length };
+        continue;
+      }
       // Its first frame of its own (a send's mark may come first).
       const startedAt = frameTime(turn.frames.find((event) => TURN_FRAME.test(event.type)));
       // A stored prompt written after the turn ended is a later one only when
@@ -276,6 +363,14 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
         if (!later) break;
         end = prompts[cursor] as number;
         cursor -= 1;
+      }
+      // A turn cut by a dropped socket knows how many prompts there were when
+      // the socket dropped: its own was the last of them, and any after it are
+      // later (the runtime moved on while the app could not see it).
+      const known = promptsAtCut(turn);
+      if (known !== undefined && known >= 1 && cursor > known - 1) {
+        end = prompts[known] as number;
+        cursor = known - 1;
       }
       const prompt = cursor >= 0 ? (prompts[cursor] as number) : -1;
       windows[index] = { start: prompt + 1, end };
@@ -376,7 +471,10 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       // A finished turn whose reply has no stored match: the row its own turn
       // ended on is that reply's stored copy, worded otherwise (cut, rewritten).
       // One version is shown, the one the person read.
-      const copy = turn.closed ? differingReplyCopy(messages, window, live, pairs) : undefined;
+      const copy =
+        turn.closed && endedCleanly(turn)
+          ? differingReplyCopy(messages, window, live, pairs)
+          : undefined;
       if (copy !== undefined) {
         hiddenTexts.add(copy);
         if (reasoning) hiddenReasoning.add(copy);
@@ -490,5 +588,77 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     return Boolean(last && !last.closed && opensTurn(last));
   }
 
-  return { liveReplyPieces, coveredTurns, turnRunning, liveTurnView };
+  /**
+   * The prompt a turn the gateway starts on its own comes after. Hermes 0.19
+   * sends such a turn's `message.start` before it writes the prompt, so it is
+   * the latest prompt the app knows of when a finished turn is still in the
+   * buffer (that turn's, even if its reply was not read yet); with none, it is
+   * the latest one answered (a prompt with no reply yet is this turn's own,
+   * when the poll settled the run before its first frame).
+   */
+  function promptBeforeChainedTurn(messages: HermesSessionMessage[], events: LiveHermesEvent[]) {
+    const finished = liveTurns(events).some((turn) => turn.closed && opensTurn(turn));
+    let latest: string | undefined;
+    let answered: string | undefined;
+    for (const message of messages) {
+      if (deps.isPrompt(message)) latest = message.id;
+      else if (message.role === "assistant" && latest) answered = latest;
+    }
+    return finished ? latest : answered;
+  }
+
+  /** How many prompts a transcript holds (stored and sent). */
+  function promptCount(messages: HermesSessionMessage[]) {
+    return messages.filter((message) => deps.isPrompt(message)).length;
+  }
+
+  /**
+   * The buffer once its last cut mark (`bufferAtCut`) is read against the
+   * transcript. A prompt the app did not know of at the cut means the runtime
+   * moved on during it: the cut turn ended there, and the frames after the mark
+   * open the next turn. Otherwise it waits: until the turn ends, a later
+   * prompt is the only sign the runtime moved on. A prompt the person sent after
+   * the cut does not count until Hermes stores it, and Hermes stores a queued
+   * prompt only once the turn before it is over.
+   */
+  function resolveCut(events: LiveHermesEvent[], messages: HermesSessionMessage[]) {
+    let index = -1;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (isCut(events[i])) {
+        index = i;
+        break;
+      }
+    }
+    if (index < 0) return events;
+    const after = events.slice(index + 1);
+    if (after.some((event) => deps.isTerminal(event.type))) return events;
+    const mark = events[index] as LiveHermesEvent;
+    const known = Number((mark.payload as Record<string, unknown>)?.prompts ?? 0);
+    const cutAt = Date.parse(mark.receivedAt);
+    const prompts = messages.filter((message) => {
+      if (!deps.isPrompt(message)) return false;
+      const sentAt = deps.pendingSentAt(message);
+      return sentAt === undefined || !(sentAt > cutAt);
+    }).length;
+    if (prompts > known) {
+      const end: LiveHermesEvent = {
+        type: "message.complete",
+        session_id: events[index]?.session_id ?? "",
+        payload: { [ENDED_BY_APP]: "cut", prompts: known },
+        receivedAt: events[index]?.receivedAt ?? new Date(0).toISOString(),
+      };
+      return [...events.slice(0, index), end, ...after];
+    }
+    return events;
+  }
+
+  return {
+    liveReplyPieces,
+    coveredTurns,
+    turnRunning,
+    liveTurnView,
+    resolveCut,
+    promptCount,
+    promptBeforeChainedTurn,
+  };
 }

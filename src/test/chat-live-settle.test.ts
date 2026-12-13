@@ -1106,6 +1106,44 @@ describe("a turn whose terminal frame never came", () => {
     expect(shown(buildHermesSessionChatTurns(late, stopped)).texts).toEqual(["Début de réponse"]);
   });
 
+  it("takes back a lost end only for a frame that proves it is the same turn", () => {
+    const polled = [...cut, frame("message.complete", { [ENDED_BY_APP]: "lost" }, 4)];
+    // A background subagent reports after its turn: it proves nothing.
+    const report = frame("subagent.progress", { subagent_id: "bg", summary: "En cours" }, 5);
+    expect(appendLiveHermesEvent(polled, report).at(-2)?.type).toBe("message.complete");
+    // Across a dropped socket, a delta may be the next turn's: it proves nothing.
+    const across = [...cut, frame("message.complete", { [ENDED_BY_APP]: "cut" }, 4)];
+    const delta = frame("message.delta", { text: "suite" }, 5);
+    expect(
+      appendLiveHermesEvent(across, delta).filter((e) => e.type === "message.complete"),
+    ).toHaveLength(1);
+    // A tool frame for a call the turn made proves it.
+    const done = frame("tool.complete", { tool_id: "call_1", name: "read_file", result: "ok" }, 5);
+    expect(appendLiveHermesEvent(across, done).some((e) => e.type === "message.complete")).toBe(
+      false,
+    );
+    // A call the turn never made does not.
+    const other = frame("tool.complete", { tool_id: "call_9", name: "read_file", result: "ok" }, 5);
+    expect(
+      appendLiveHermesEvent(across, other).filter((e) => e.type === "message.complete"),
+    ).toHaveLength(1);
+  });
+
+  it("marks a send after a turn that waits for its stored copy", () => {
+    const done = [
+      frame("message.start", {}, 1),
+      frame("message.delta", { text: "Pas encore stockée." }, 2),
+      frame("message.complete", { text: "Pas encore stockée.", status: "complete" }, 3),
+    ];
+    const kept = liveFramesForNewPrompt(done, [user], { turnInProgress: false, promptSent: true });
+    expect(kept.slice(0, 3)).toEqual(done);
+    expect(kept.at(-1)?.type).toBe(PROMPT_SENT);
+    // Nothing waits: no mark.
+    expect(liveFramesForNewPrompt([], [user], { turnInProgress: false, promptSent: true })).toEqual(
+      [],
+    );
+  });
+
   it("lets a send drop a turn left open", () => {
     expect(liveFramesForNewPrompt(cut, stored, { turnInProgress: false })).toEqual([]);
   });
