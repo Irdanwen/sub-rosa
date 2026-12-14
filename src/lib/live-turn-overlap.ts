@@ -168,6 +168,11 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
         current.end = turnEnd(event);
         current.endSeq = event.seq;
         current.endEpoch = event.epoch;
+        // Hermes' own end, with what the turn said: the turn showed something.
+        const said = (event.payload as Record<string, unknown> | undefined)?.text;
+        if (current.contentSeq === undefined && typeof said === "string" && said.trim()) {
+          current.contentSeq = event.seq;
+        }
       } else {
         current.closed = false;
         current.end = undefined;
