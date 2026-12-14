@@ -487,6 +487,40 @@ describe("useSessionCommands", () => {
     expect(result.current.activity.workingSessionIds.has("s1")).toBe(true);
   });
 
+  it("forgets the prompt a rejected submit recorded: the next turn is not its", async () => {
+    const fake = fakeGateway((method) => {
+      if (method === "prompt.submit") throw new Error("upstream refused");
+      return {};
+    });
+    const { result } = renderHook(() => useCommands(fake.client));
+    act(() => {
+      result.current.buffer.dropFinishedLiveTurns("s1", false, { id: "pending:1", text: "hello" });
+    });
+    await act(async () => {
+      await result.current.commands
+        .runPromptTurn({
+          gateway: fake.client,
+          runtimeSessionId: "rt-1",
+          storedSessionId: "s1",
+          sessionDisplayTitle: "Session",
+          displayContent: "hello",
+          promptSubmitContent: "hello",
+          liveErrorsBeforeSend: [],
+          acquireGateway: async () => fake.client,
+        })
+        .catch(() => undefined);
+    });
+    // A turn the gateway starts on its own afterwards runs a prompt of its own.
+    act(() => {
+      result.current.buffer.receiveFrame(
+        "s1",
+        { type: "message.start", session_id: "rt-1", receivedAt: new Date().toISOString() },
+        false,
+      );
+    });
+    expect(result.current.buffer.liveEventsRef.current.s1?.at(-1)?.prompt).toBeUndefined();
+  });
+
   it("keeps the running turn when the gateway answers busy", async () => {
     const fake = fakeGateway((method) => {
       if (method === "prompt.submit") throw new HermesGatewayError("session busy", 4009);
