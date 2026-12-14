@@ -714,15 +714,16 @@ function appendLiveHermesEvents(
     let at = toolAt;
     for (let index = turn.parts.length - 1; index > toolAt; index -= 1) {
       if (!stepParts.has(turn.parts[index] as AgentChatPart)) continue;
-      const before = turn.parts
-        .slice(toolAt + 1, index)
-        .find(
-          (part): part is AgentChatTextPart => part.type === "text" && Boolean(part.text.trim()),
-        );
+      // The text just before the break: the sealed text runs on from it when
+      // the break was the model's own paragraph.
+      let previous = index - 1;
+      while (previous > toolAt && turn.parts[previous]?.type !== "text") previous -= 1;
+      const before = previous > toolAt ? (turn.parts[previous] as AgentChatTextPart) : undefined;
       const runsOn =
         before !== undefined &&
+        Boolean(before.text.trim()) &&
         sealed.replace(/\s+/g, "").startsWith(before.text.replace(/\s+/g, ""));
-      if (!runsOn) at = index - 1;
+      at = runsOn ? previous - 1 : index - 1;
       break;
     }
     let since = turn.parts.slice(at + 1);
