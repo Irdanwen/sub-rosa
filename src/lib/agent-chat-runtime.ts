@@ -820,8 +820,17 @@ function appendLiveHermesEvents(
           if (part.type === "tool" && !isSubagentPart(part)) break;
           at -= 1;
         }
-        const since = currentAssistant.parts.slice(at + 1);
-        completeAssistantTextPart(since, text);
+        let since = currentAssistant.parts.slice(at + 1);
+        const texts = since.filter((part) => part.type === "text");
+        if (texts.length > 1) {
+          // The final reply was cut in two where the socket dropped: the
+          // complete text is the whole of it, in one place.
+          const first = since.indexOf(texts[0] as AgentChatPart);
+          since = since.filter((part) => part.type !== "text");
+          since.splice(first, 0, { type: "text", text, status: "complete" });
+        } else {
+          completeAssistantTextPart(since, text);
+        }
         currentAssistant.parts = [...currentAssistant.parts.slice(0, at + 1), ...since];
       } else if (text) {
         completeAssistantTextPart(currentAssistant.parts, text);
