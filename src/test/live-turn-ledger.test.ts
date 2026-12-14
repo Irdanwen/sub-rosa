@@ -238,7 +238,7 @@ describe("a reconnection", () => {
     expect(state.frames.at(-1)?.epoch).toBe(1);
   });
 
-  it("gives back no text that crosses a tool step", () => {
+  it("gives back only the current step's text past a tool step, as a text of its own", () => {
     const state = run(
       [
         {
@@ -253,8 +253,14 @@ describe("a reconnection", () => {
       ],
       { state: opened() },
     );
-    expect(textOf(state.frames, "0:1")).toBe("Voici le résumé : trois ");
     expect(state.ledger.open).toBe("0:1");
+    const given = state.frames.at(-1);
+    expect(given).toMatchObject({
+      type: "message.delta",
+      turn: "0:1",
+      payload: { text: "Ensuite" },
+    });
+    expect((given?.payload as { inflight?: boolean }).inflight).toBeUndefined();
   });
 
   it("ends the open turn unseen when the runtime runs another one", () => {
@@ -272,7 +278,13 @@ describe("a reconnection", () => {
     );
     const end = state.frames.find((frame) => frame.type === "message.complete");
     expect(end).toMatchObject({ turn: "0:1", epoch: 0, payload: { status: "unseen" } });
-    expect(state.frames.at(-1)?.turn).toBe("1:0");
+    // The running turn opens the epoch with what it streamed and its prompt.
+    const opening = state.frames.find((frame) => frame.turn === "1:0");
+    expect(opening).toMatchObject({
+      payload: { text: "Je continue" },
+      promptText: "[Continuing toward your standing goal]",
+    });
+    expect(textOf(state.frames, "1:0")).toBe("Je continue avec la suite.");
   });
 
   it("ends the open turn unseen when the runtime is idle, and ignores a frame without a start", () => {
@@ -309,7 +321,11 @@ describe("a reconnection", () => {
       [{ resync: { running: true, message_count: 8, inflight: { assistant: "Voici le résumé" } } }],
       { state },
     );
-    expect(state.ledger.open).toBeUndefined();
+    expect(state.ledger.open).toBe("3:0");
+    expect(state.frames.find((frame) => frame.type === "message.complete")).toMatchObject({
+      turn: "0:1",
+      payload: { status: "unseen" },
+    });
   });
 
   it("takes a resume that says nothing of the turn as no answer", () => {

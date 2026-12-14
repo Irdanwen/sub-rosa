@@ -373,11 +373,13 @@ function findLastIndex<T>(list: T[], test: (item: T) => boolean) {
  * the text: everything the open turn streamed must open `inflight.assistant`.
  * `stored`: the transcript the app holds, where a turn's prompt row is.
  *
- * The missed text is added only when the buffer still holds the whole turn,
- * and when it holds no paragraph break: Hermes opens
- * the text after a tool step with one (`_stream_needs_break`), so a missed
- * text without one stayed in the step the app last saw. A missed text with one
- * is left to the stored copy, and what streams next starts a text of its own.
+ * The missed text is given back only when the buffer still holds the whole
+ * turn. Hermes opens the text after a tool step with a paragraph break
+ * (`_stream_needs_break`): a missed text without one stayed in the step the
+ * app last saw and runs on from it; past one, only the current step's text is
+ * given back, as a text of its own (the steps between are the stored copy's).
+ * A turn found running that is not the open one opens the epoch (`E:0`), with
+ * its current step's text and the prompt `inflight.user` names.
  */
 export function ledgerResync(
   ledger: TurnLedger,
@@ -421,33 +423,65 @@ export function ledgerResync(
     );
     if (at >= 0) reopened = [...frames.slice(0, at), ...frames.slice(at + 1)];
   }
-  if (!candidate) return { ledger: next, frames };
-  const streamed = reopened
-    .filter((frame) => frame.turn === candidate && frame.type === "message.delta")
+  const inflight = resumed.inflight?.assistant ?? "";
+  const runningWords = resumed.inflight?.user;
+  const own = candidate ? reopened.filter((frame) => frame.turn === candidate) : [];
+  const streamed = own
+    .filter((frame) => frame.type === "message.delta")
     .map(deltaText)
     .join("");
-  const inflight = resumed.inflight?.assistant ?? "";
-  const own = reopened.filter((frame) => frame.turn === candidate);
   const promptId = own.find((frame) => frame.prompt)?.prompt;
   const promptRow = promptId ? stored.find((message) => message.id === promptId) : undefined;
   const promptWords =
     own.find((frame) => frame.promptText)?.promptText ??
     (promptRow ? promptTextOf(promptRow) : undefined);
-  const runningWords = resumed.inflight?.user;
   const same =
-    base && base.endsSince === 0 && typeof resumed.message_count === "number"
+    candidate !== undefined &&
+    (base && base.endsSince === 0 && typeof resumed.message_count === "number"
       ? resumed.message_count === base.messageCount
       : (promptWords === undefined ||
           !runningWords ||
           collapsedWords(promptWords) === collapsedWords(runningWords)) &&
-        squashed(inflight).startsWith(squashed(streamed));
+        squashed(inflight).startsWith(squashed(streamed)));
+  const seed = (key: string, text: string, extra: Partial<LiveHermesEvent>) =>
+    text.trim()
+      ? (list: LiveHermesEvent[]) =>
+          appendLiveHermesEvent(list, {
+            type: "message.delta",
+            session_id: "",
+            payload: { text },
+            receivedAt: new Date().toISOString(),
+            turn: key,
+            epoch: next.epoch,
+            seq: next.seq,
+            ...extra,
+          })
+      : (list: LiveHermesEvent[]) => list;
   if (!same) {
-    if (!open) return { ledger: next, frames };
-    next.open = undefined;
-    next.lastEnd = "resync";
-    return { ledger: next, frames: ended(frames, open, UNSEEN_END, next, ledger.epoch) };
+    // Another turn runs, the one this epoch opens on (`E:0`): it shows the
+    // text of the step it is in (after its last paragraph break), and runs
+    // the prompt `inflight.user` names.
+    let kept = frames;
+    if (open) {
+      next.lastEnd = "resync";
+      kept = ended(frames, open, UNSEEN_END, next, ledger.epoch);
+    }
+    const key = turnKey(next.epoch, 0);
+    next.open = key;
+    next.openHasContent = true;
+    next.last = key;
+    next.lastPrompt = undefined;
+    next.lastEnd = undefined;
+    const step = inflight.includes("\n\n")
+      ? inflight.slice(inflight.lastIndexOf("\n\n") + 2)
+      : inflight;
+    return {
+      ledger: next,
+      frames: seed(key, step, runningWords ? { promptText: runningWords } : {})(kept),
+    };
   }
-  next.open = candidate;
+  const key = candidate as string;
+  next.open = key;
   next.openHasContent = true;
   next.lastEnd = undefined;
   // Only a turn whose frames are all still held (its `message.start` with
@@ -455,22 +489,20 @@ export function ledgerResync(
   const whole = own.some((frame) => frame.type === "message.start");
   if (!whole || !inflight.startsWith(streamed)) return { ledger: next, frames: reopened };
   let missed = inflight.slice(streamed.length);
-  const lastOwn = reopened.filter((frame) => frame.turn === candidate).at(-1);
-  if (lastOwn?.type.startsWith("tool.") && missed.startsWith("\n\n")) missed = missed.slice(2);
-  if (!missed || missed.includes("\n\n")) return { ledger: next, frames: reopened };
-  return {
-    ledger: next,
-    frames: appendLiveHermesEvent(reopened, {
-      type: "message.delta",
-      session_id: "",
-      payload: { text: missed, inflight: true },
-      receivedAt: new Date().toISOString(),
-      turn: candidate,
-      epoch: next.epoch,
-      seq: next.seq,
-      ...(candidate === next.last && next.lastPrompt
-        ? { prompt: next.lastPrompt.id, promptText: next.lastPrompt.text }
-        : {}),
-    }),
-  };
+  if (own.at(-1)?.type.startsWith("tool.") && missed.startsWith("\n\n")) missed = missed.slice(2);
+  const prompt =
+    key === next.last && next.lastPrompt
+      ? { prompt: next.lastPrompt.id, promptText: next.lastPrompt.text }
+      : {};
+  // Within the step the app last saw, the missed text runs on from it; past
+  // a step, only the text of the current step is given back, as a text of
+  // its own (the steps between are the stored copy's to show).
+  if (!missed.includes("\n\n")) {
+    return {
+      ledger: next,
+      frames: seed(key, missed, { ...prompt, payload: { text: missed, inflight: true } })(reopened),
+    };
+  }
+  const step = missed.slice(missed.lastIndexOf("\n\n") + 2);
+  return { ledger: next, frames: seed(key, step, prompt)(reopened) };
 }
