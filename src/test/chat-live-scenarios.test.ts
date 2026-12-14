@@ -33,14 +33,11 @@ const RL = (label: string): Op => ({ k: "refresh", label });
 const COMM = "Je vais lire le fichier note.md pour voir.";
 const FINAL = "Voici le résumé : trois points clés, puis la conclusion.";
 const NEXT = "Je continue avec la deuxième partie.";
-const THIRD = "Troisième étape terminée, objectif atteint.";
 const A1 = row("a1", "assistant", COMM, { tool_calls: [call("call_1")] });
 const T1 = row("t1", "tool", "ok", { tool_call_id: "call_1" });
 const FIN = row("fin", "assistant", FINAL);
 const U2 = row("u2", "user", "[Objectif] Continue.");
 const F2 = row("f2", "assistant", NEXT);
-const U3 = row("u3", "user", "[Objectif] Continue encore.");
-const F3 = row("f3", "assistant", THIRD);
 const H: Row[] = [U0, A0, U1];
 
 const toolStart: Op[] = [
@@ -62,17 +59,6 @@ const t1End: Op[] = [
   f("message.complete", { text: FINAL, status: "complete" }),
   f("session.info", { running: false }),
 ];
-// Un tour lancé par le gateway (boucle d'objectif) : deux message.start (site d'appel puis
-// _run_prompt_submit), prompt stocké avant l'appel au modèle.
-const goalTurn = (u: Row, text: string, fin: Row, refreshEach = true): Op[] => [
-  { k: "store", rows: [u] },
-  f("message.start"),
-  f("message.start"),
-  ...deltas(text).flatMap((d) => (refreshEach ? [d, R0] : [d])),
-  { k: "store", rows: [fin] },
-  f("message.complete", { text, status: "complete" }),
-  f("session.info", { running: false }),
-];
 const series: Op[] = [RL("série"), R0, R0];
 const EXP_T1 = [
   "U:Bonjour.",
@@ -83,7 +69,6 @@ const EXP_T1 = [
   `A:${FINAL}`,
 ];
 const EXP_T2 = [...EXP_T1, `U:${U2.content}`, `A:${NEXT}`];
-const EXP_T3 = [...EXP_T2, `U:${U3.content}`, `A:${THIRD}`];
 
 type Sc = { name: string; history?: Row[]; ops: Op[]; async?: boolean; expect?: string[] };
 const scenarios: Sc[] = [];
@@ -122,7 +107,6 @@ function p1ToolTurn(
   const out = opts.refreshEvery === false ? seq : withRefreshes(seq);
   return [...out, R0, R0, R0];
 }
-const P1_EXP = ["U:Résume la note.", "T:call_1:complete", `A:${COMM}`, `A:${FINAL}`];
 
 const HB: Row[] = [U0, A0];
 scenarios.push({

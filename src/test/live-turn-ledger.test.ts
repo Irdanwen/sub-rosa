@@ -260,7 +260,7 @@ describe("a reconnection", () => {
       turn: "0:1",
       payload: { text: "Ensuite" },
     });
-    expect((given?.payload as { inflight?: boolean }).inflight).toBeUndefined();
+    expect((given?.payload as { inflight?: boolean } | undefined)?.inflight).toBeUndefined();
   });
 
   it("ends the open turn unseen when the runtime runs another one", () => {

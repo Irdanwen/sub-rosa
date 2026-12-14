@@ -1,720 +1,720 @@
 {
- "source": "Hermes 0.19.0 (NousResearch/hermes-agent 3ef6bbd2, the runtime the release bundles), dashboard /api/ws against a local fake OpenAI-compatible upstream, no network; recorded by _pilot/fin/d1/p5/drive.py. A socket is dropped during a final answer, then during a goal continuation turn; each reconnection resumes the session (session.resume).",
- "steps": [
-  {
-   "k": "connect",
-   "conn": 1
-  },
-  {
-   "k": "send",
-   "text": "Résume la note."
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "session.info",
-   "payload": {
-    "running": true
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.start",
-   "payload": {}
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "thinking.delta",
-   "payload": {
-    "text": "ಠ_ಠ reasoning..."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "thinking.delta",
-   "payload": {
-    "text": ""
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.delta",
-   "payload": {
-    "text": "Je vais "
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.delta",
-   "payload": {
-    "text": "lire le "
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.delta",
-   "payload": {
-    "text": "fichier "
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.delta",
-   "payload": {
-    "text": "note.md "
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.delta",
-   "payload": {
-    "text": "pour voi"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.delta",
-   "payload": {
-    "text": "r."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "tool.generating",
-   "payload": {
-    "name": "read_file"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "thinking.delta",
-   "payload": {
-    "text": ""
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "reasoning.available",
-   "payload": {
-    "text": "Je vais lire le fichier note.md pour voir."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.interim",
-   "payload": {
-    "text": "Je vais lire le fichier note.md pour voir.",
-    "already_streamed": true
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "tool.start",
-   "payload": {
-    "tool_id": "call_fake_1",
-    "name": "read_file",
-    "context": "Reading note.md"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "tool.complete",
-   "payload": {
-    "tool_id": "call_fake_1",
-    "name": "read_file",
-    "args": {
-     "path": "note.md"
-    },
-    "duration_s": 0.3152787685394287,
-    "result": {
-     "content": "1|Une note : trois points clés et une conclusion.\n2|",
-     "total_lines": 1,
-     "file_size": 49,
-     "truncated": false,
-     "is_binary": false,
-     "is_image": false
-    }
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "thinking.delta",
-   "payload": {
-    "text": "(¬_¬) cogitating..."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "thinking.delta",
-   "payload": {
-    "text": ""
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.delta",
-   "payload": {
-    "text": "\n\nVoici le"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.delta",
-   "payload": {
-    "text": " résumé "
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 1,
-   "type": "message.delta",
-   "payload": {
-    "text": ": trois "
-   }
-  },
-  {
-   "k": "drop"
-  },
-  {
-   "k": "connect",
-   "conn": 2
-  },
-  {
-   "k": "resync",
-   "method": "session.resume",
-   "payload": {
-    "running": true,
-    "message_count": 0,
-    "inflight": {
-     "assistant": "Je vais lire le fichier note.md pour voir.\n\nVoici le résumé : trois points clés, puis la con",
-     "streaming": true,
-     "user": "Résume la note."
-    }
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "clusion "
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "de la no"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "te."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "thinking.delta",
-   "payload": {
-    "text": ""
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "reasoning.available",
-   "payload": {
-    "text": "Voici le résumé : trois points clés, puis la conclusion de la note."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.complete",
-   "payload": {
-    "text": "Voici le résumé : trois points clés, puis la conclusion de la note.",
-    "status": "complete"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "session.title",
-   "payload": {
-    "session_id": "20261214_153609_54db3f",
-    "title": "Titre court"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "session.info",
-   "payload": {
-    "running": false
-   }
-  },
-  {
-   "k": "stored",
-   "rows": [
+  "source": "Hermes 0.19.0 (NousResearch/hermes-agent 3ef6bbd2, the runtime the release bundles), dashboard /api/ws against a local fake OpenAI-compatible upstream, no network; recorded by _pilot/fin/d1/p5/drive.py. A socket is dropped during a final answer, then during a goal continuation turn; each reconnection resumes the session (session.resume).",
+  "steps": [
     {
-     "id": 1,
-     "role": "user",
-     "content": "Résume la note.",
-     "timestamp": 1797258973.5813062
+      "k": "connect",
+      "conn": 1
     },
     {
-     "id": 2,
-     "role": "assistant",
-     "content": "Je vais lire le fichier note.md pour voir.",
-     "tool_calls": [
-      {
-       "id": "call_fake_1",
-       "call_id": "call_fake_1",
-       "response_item_id": "fc_fake_1",
-       "type": "function",
-       "function": {
-        "name": "read_file",
-        "arguments": "{\"path\": \"note.md\"}"
-       }
+      "k": "send",
+      "text": "Résume la note."
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "session.info",
+      "payload": {
+        "running": true
       }
-     ],
-     "timestamp": 1797258976.1334379
     },
     {
-     "id": 3,
-     "role": "tool",
-     "content": "{\"content\": \"1|Une note : trois points clés et une conclusion.\\n2|\", \"total_lines\": 1, \"file_size\": 49, \"truncated\": false, \"is_binary\": false, \"is_image\": false}",
-     "tool_call_id": "call_fake_1",
-     "timestamp": 1797258976.45932
+      "k": "frame",
+      "conn": 1,
+      "type": "message.start",
+      "payload": {}
     },
     {
-     "id": 4,
-     "role": "assistant",
-     "content": "Voici le résumé : trois points clés, puis la conclusion de la note.",
-     "timestamp": 1797258979.7763999
-    }
-   ]
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.start",
-   "payload": {}
-  },
-  {
-   "k": "send",
-   "text": "Écris trois parties."
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "thinking.delta",
-   "payload": {
-    "text": "ヽ(>∀<☆)☆ processing..."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "thinking.delta",
-   "payload": {
-    "text": ""
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "Première"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": " partie "
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "écrite :"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": " le cont"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "exte et "
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "les enje"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "ux."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "thinking.delta",
-   "payload": {
-    "text": ""
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "reasoning.available",
-   "payload": {
-    "text": "Première partie écrite : le contexte et les enjeux."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.complete",
-   "payload": {
-    "text": "Première partie écrite : le contexte et les enjeux.",
-    "status": "complete"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "status.update",
-   "payload": {
-    "kind": "goal",
-    "text": "↻ Continuing toward goal (1/20): fake judge"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "session.info",
-   "payload": {
-    "running": false
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.start",
-   "payload": {}
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.start",
-   "payload": {}
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "thinking.delta",
-   "payload": {
-    "text": "ಠ_ಠ mulling..."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "thinking.delta",
-   "payload": {
-    "text": ""
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "Je conti"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": "nue avec"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 2,
-   "type": "message.delta",
-   "payload": {
-    "text": " la deux"
-   }
-  },
-  {
-   "k": "stored",
-   "rows": [
-    {
-     "id": 1,
-     "role": "user",
-     "content": "Résume la note.",
-     "timestamp": 1797258973.5813062
-    },
-    {
-     "id": 2,
-     "role": "assistant",
-     "content": "Je vais lire le fichier note.md pour voir.",
-     "tool_calls": [
-      {
-       "id": "call_fake_1",
-       "call_id": "call_fake_1",
-       "response_item_id": "fc_fake_1",
-       "type": "function",
-       "function": {
-        "name": "read_file",
-        "arguments": "{\"path\": \"note.md\"}"
-       }
+      "k": "frame",
+      "conn": 1,
+      "type": "thinking.delta",
+      "payload": {
+        "text": "ಠ_ಠ reasoning..."
       }
-     ],
-     "timestamp": 1797258976.1334379
     },
     {
-     "id": 3,
-     "role": "tool",
-     "content": "{\"content\": \"1|Une note : trois points clés et une conclusion.\\n2|\", \"total_lines\": 1, \"file_size\": 49, \"truncated\": false, \"is_binary\": false, \"is_image\": false}",
-     "tool_call_id": "call_fake_1",
-     "timestamp": 1797258976.45932
-    },
-    {
-     "id": 4,
-     "role": "assistant",
-     "content": "Voici le résumé : trois points clés, puis la conclusion de la note.",
-     "timestamp": 1797258979.7763999
-    },
-    {
-     "id": 5,
-     "role": "user",
-     "content": "Écris trois parties.",
-     "timestamp": 1797258980.5812569
-    },
-    {
-     "id": 6,
-     "role": "assistant",
-     "content": "Première partie écrite : le contexte et les enjeux.",
-     "timestamp": 1797258983.1431732
-    },
-    {
-     "id": 7,
-     "role": "user",
-     "content": "[Continuing toward your standing goal]\nGoal: Écris trois parties.\n\nContinue working toward this goal. Take the next concrete step. If you believe the goal is complete, state so explicitly and stop. If you are blocked and need input from the user, say so clearly and stop.",
-     "timestamp": 1797258983.286612
-    }
-   ]
-  },
-  {
-   "k": "drop"
-  },
-  {
-   "k": "connect",
-   "conn": 3
-  },
-  {
-   "k": "resync",
-   "method": "session.resume",
-   "payload": {
-    "running": true,
-    "message_count": 6,
-    "inflight": {
-     "assistant": "Je continue avec la deuxième partie, puis je ter",
-     "streaming": true,
-     "user": "[Continuing toward your standing goal]\nGoal: Écris trois parties.\n\nContinue working toward this goal. Take the next concrete step. If you believe the goal is complete, state so explicitly and stop. If you are blocked and need input from the user, say so clearly and stop."
-    }
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 3,
-   "type": "message.delta",
-   "payload": {
-    "text": "mine la "
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 3,
-   "type": "message.delta",
-   "payload": {
-    "text": "troisièm"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 3,
-   "type": "message.delta",
-   "payload": {
-    "text": "e."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 3,
-   "type": "thinking.delta",
-   "payload": {
-    "text": ""
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 3,
-   "type": "reasoning.available",
-   "payload": {
-    "text": "Je continue avec la deuxième partie, puis je termine la troisième."
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 3,
-   "type": "message.complete",
-   "payload": {
-    "text": "Je continue avec la deuxième partie, puis je termine la troisième.",
-    "status": "complete"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 3,
-   "type": "status.update",
-   "payload": {
-    "kind": "goal",
-    "text": "✓ Goal achieved: fake judge"
-   }
-  },
-  {
-   "k": "frame",
-   "conn": 3,
-   "type": "session.info",
-   "payload": {
-    "running": false
-   }
-  },
-  {
-   "k": "stored",
-   "rows": [
-    {
-     "id": 1,
-     "role": "user",
-     "content": "Résume la note.",
-     "timestamp": 1797258973.5813062
-    },
-    {
-     "id": 2,
-     "role": "assistant",
-     "content": "Je vais lire le fichier note.md pour voir.",
-     "tool_calls": [
-      {
-       "id": "call_fake_1",
-       "call_id": "call_fake_1",
-       "response_item_id": "fc_fake_1",
-       "type": "function",
-       "function": {
-        "name": "read_file",
-        "arguments": "{\"path\": \"note.md\"}"
-       }
+      "k": "frame",
+      "conn": 1,
+      "type": "thinking.delta",
+      "payload": {
+        "text": ""
       }
-     ],
-     "timestamp": 1797258976.1334379
     },
     {
-     "id": 3,
-     "role": "tool",
-     "content": "{\"content\": \"1|Une note : trois points clés et une conclusion.\\n2|\", \"total_lines\": 1, \"file_size\": 49, \"truncated\": false, \"is_binary\": false, \"is_image\": false}",
-     "tool_call_id": "call_fake_1",
-     "timestamp": 1797258976.45932
+      "k": "frame",
+      "conn": 1,
+      "type": "message.delta",
+      "payload": {
+        "text": "Je vais "
+      }
     },
     {
-     "id": 4,
-     "role": "assistant",
-     "content": "Voici le résumé : trois points clés, puis la conclusion de la note.",
-     "timestamp": 1797258979.7763999
+      "k": "frame",
+      "conn": 1,
+      "type": "message.delta",
+      "payload": {
+        "text": "lire le "
+      }
     },
     {
-     "id": 5,
-     "role": "user",
-     "content": "Écris trois parties.",
-     "timestamp": 1797258980.5812569
+      "k": "frame",
+      "conn": 1,
+      "type": "message.delta",
+      "payload": {
+        "text": "fichier "
+      }
     },
     {
-     "id": 6,
-     "role": "assistant",
-     "content": "Première partie écrite : le contexte et les enjeux.",
-     "timestamp": 1797258983.1431732
+      "k": "frame",
+      "conn": 1,
+      "type": "message.delta",
+      "payload": {
+        "text": "note.md "
+      }
     },
     {
-     "id": 7,
-     "role": "user",
-     "content": "[Continuing toward your standing goal]\nGoal: Écris trois parties.\n\nContinue working toward this goal. Take the next concrete step. If you believe the goal is complete, state so explicitly and stop. If you are blocked and need input from the user, say so clearly and stop.",
-     "timestamp": 1797258983.286612
+      "k": "frame",
+      "conn": 1,
+      "type": "message.delta",
+      "payload": {
+        "text": "pour voi"
+      }
     },
     {
-     "id": 8,
-     "role": "assistant",
-     "content": "Je continue avec la deuxième partie, puis je termine la troisième.",
-     "timestamp": 1797258986.601842
+      "k": "frame",
+      "conn": 1,
+      "type": "message.delta",
+      "payload": {
+        "text": "r."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "tool.generating",
+      "payload": {
+        "name": "read_file"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "thinking.delta",
+      "payload": {
+        "text": ""
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "reasoning.available",
+      "payload": {
+        "text": "Je vais lire le fichier note.md pour voir."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "message.interim",
+      "payload": {
+        "text": "Je vais lire le fichier note.md pour voir.",
+        "already_streamed": true
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "tool.start",
+      "payload": {
+        "tool_id": "call_fake_1",
+        "name": "read_file",
+        "context": "Reading note.md"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "tool.complete",
+      "payload": {
+        "tool_id": "call_fake_1",
+        "name": "read_file",
+        "args": {
+          "path": "note.md"
+        },
+        "duration_s": 0.3152787685394287,
+        "result": {
+          "content": "1|Une note : trois points clés et une conclusion.\n2|",
+          "total_lines": 1,
+          "file_size": 49,
+          "truncated": false,
+          "is_binary": false,
+          "is_image": false
+        }
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "thinking.delta",
+      "payload": {
+        "text": "(¬_¬) cogitating..."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "thinking.delta",
+      "payload": {
+        "text": ""
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "message.delta",
+      "payload": {
+        "text": "\n\nVoici le"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "message.delta",
+      "payload": {
+        "text": " résumé "
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 1,
+      "type": "message.delta",
+      "payload": {
+        "text": ": trois "
+      }
+    },
+    {
+      "k": "drop"
+    },
+    {
+      "k": "connect",
+      "conn": 2
+    },
+    {
+      "k": "resync",
+      "method": "session.resume",
+      "payload": {
+        "running": true,
+        "message_count": 0,
+        "inflight": {
+          "assistant": "Je vais lire le fichier note.md pour voir.\n\nVoici le résumé : trois points clés, puis la con",
+          "streaming": true,
+          "user": "Résume la note."
+        }
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "clusion "
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "de la no"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "te."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "thinking.delta",
+      "payload": {
+        "text": ""
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "reasoning.available",
+      "payload": {
+        "text": "Voici le résumé : trois points clés, puis la conclusion de la note."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.complete",
+      "payload": {
+        "text": "Voici le résumé : trois points clés, puis la conclusion de la note.",
+        "status": "complete"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "session.title",
+      "payload": {
+        "session_id": "20261214_153609_54db3f",
+        "title": "Titre court"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "session.info",
+      "payload": {
+        "running": false
+      }
+    },
+    {
+      "k": "stored",
+      "rows": [
+        {
+          "id": 1,
+          "role": "user",
+          "content": "Résume la note.",
+          "timestamp": 1797258973.5813062
+        },
+        {
+          "id": 2,
+          "role": "assistant",
+          "content": "Je vais lire le fichier note.md pour voir.",
+          "tool_calls": [
+            {
+              "id": "call_fake_1",
+              "call_id": "call_fake_1",
+              "response_item_id": "fc_fake_1",
+              "type": "function",
+              "function": {
+                "name": "read_file",
+                "arguments": "{\"path\": \"note.md\"}"
+              }
+            }
+          ],
+          "timestamp": 1797258976.1334379
+        },
+        {
+          "id": 3,
+          "role": "tool",
+          "content": "{\"content\": \"1|Une note : trois points clés et une conclusion.\\n2|\", \"total_lines\": 1, \"file_size\": 49, \"truncated\": false, \"is_binary\": false, \"is_image\": false}",
+          "tool_call_id": "call_fake_1",
+          "timestamp": 1797258976.45932
+        },
+        {
+          "id": 4,
+          "role": "assistant",
+          "content": "Voici le résumé : trois points clés, puis la conclusion de la note.",
+          "timestamp": 1797258979.7763999
+        }
+      ]
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.start",
+      "payload": {}
+    },
+    {
+      "k": "send",
+      "text": "Écris trois parties."
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "thinking.delta",
+      "payload": {
+        "text": "ヽ(>∀<☆)☆ processing..."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "thinking.delta",
+      "payload": {
+        "text": ""
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "Première"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": " partie "
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "écrite :"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": " le cont"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "exte et "
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "les enje"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "ux."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "thinking.delta",
+      "payload": {
+        "text": ""
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "reasoning.available",
+      "payload": {
+        "text": "Première partie écrite : le contexte et les enjeux."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.complete",
+      "payload": {
+        "text": "Première partie écrite : le contexte et les enjeux.",
+        "status": "complete"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "status.update",
+      "payload": {
+        "kind": "goal",
+        "text": "↻ Continuing toward goal (1/20): fake judge"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "session.info",
+      "payload": {
+        "running": false
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.start",
+      "payload": {}
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.start",
+      "payload": {}
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "thinking.delta",
+      "payload": {
+        "text": "ಠ_ಠ mulling..."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "thinking.delta",
+      "payload": {
+        "text": ""
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "Je conti"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": "nue avec"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 2,
+      "type": "message.delta",
+      "payload": {
+        "text": " la deux"
+      }
+    },
+    {
+      "k": "stored",
+      "rows": [
+        {
+          "id": 1,
+          "role": "user",
+          "content": "Résume la note.",
+          "timestamp": 1797258973.5813062
+        },
+        {
+          "id": 2,
+          "role": "assistant",
+          "content": "Je vais lire le fichier note.md pour voir.",
+          "tool_calls": [
+            {
+              "id": "call_fake_1",
+              "call_id": "call_fake_1",
+              "response_item_id": "fc_fake_1",
+              "type": "function",
+              "function": {
+                "name": "read_file",
+                "arguments": "{\"path\": \"note.md\"}"
+              }
+            }
+          ],
+          "timestamp": 1797258976.1334379
+        },
+        {
+          "id": 3,
+          "role": "tool",
+          "content": "{\"content\": \"1|Une note : trois points clés et une conclusion.\\n2|\", \"total_lines\": 1, \"file_size\": 49, \"truncated\": false, \"is_binary\": false, \"is_image\": false}",
+          "tool_call_id": "call_fake_1",
+          "timestamp": 1797258976.45932
+        },
+        {
+          "id": 4,
+          "role": "assistant",
+          "content": "Voici le résumé : trois points clés, puis la conclusion de la note.",
+          "timestamp": 1797258979.7763999
+        },
+        {
+          "id": 5,
+          "role": "user",
+          "content": "Écris trois parties.",
+          "timestamp": 1797258980.5812569
+        },
+        {
+          "id": 6,
+          "role": "assistant",
+          "content": "Première partie écrite : le contexte et les enjeux.",
+          "timestamp": 1797258983.1431732
+        },
+        {
+          "id": 7,
+          "role": "user",
+          "content": "[Continuing toward your standing goal]\nGoal: Écris trois parties.\n\nContinue working toward this goal. Take the next concrete step. If you believe the goal is complete, state so explicitly and stop. If you are blocked and need input from the user, say so clearly and stop.",
+          "timestamp": 1797258983.286612
+        }
+      ]
+    },
+    {
+      "k": "drop"
+    },
+    {
+      "k": "connect",
+      "conn": 3
+    },
+    {
+      "k": "resync",
+      "method": "session.resume",
+      "payload": {
+        "running": true,
+        "message_count": 6,
+        "inflight": {
+          "assistant": "Je continue avec la deuxième partie, puis je ter",
+          "streaming": true,
+          "user": "[Continuing toward your standing goal]\nGoal: Écris trois parties.\n\nContinue working toward this goal. Take the next concrete step. If you believe the goal is complete, state so explicitly and stop. If you are blocked and need input from the user, say so clearly and stop."
+        }
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 3,
+      "type": "message.delta",
+      "payload": {
+        "text": "mine la "
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 3,
+      "type": "message.delta",
+      "payload": {
+        "text": "troisièm"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 3,
+      "type": "message.delta",
+      "payload": {
+        "text": "e."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 3,
+      "type": "thinking.delta",
+      "payload": {
+        "text": ""
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 3,
+      "type": "reasoning.available",
+      "payload": {
+        "text": "Je continue avec la deuxième partie, puis je termine la troisième."
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 3,
+      "type": "message.complete",
+      "payload": {
+        "text": "Je continue avec la deuxième partie, puis je termine la troisième.",
+        "status": "complete"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 3,
+      "type": "status.update",
+      "payload": {
+        "kind": "goal",
+        "text": "✓ Goal achieved: fake judge"
+      }
+    },
+    {
+      "k": "frame",
+      "conn": 3,
+      "type": "session.info",
+      "payload": {
+        "running": false
+      }
+    },
+    {
+      "k": "stored",
+      "rows": [
+        {
+          "id": 1,
+          "role": "user",
+          "content": "Résume la note.",
+          "timestamp": 1797258973.5813062
+        },
+        {
+          "id": 2,
+          "role": "assistant",
+          "content": "Je vais lire le fichier note.md pour voir.",
+          "tool_calls": [
+            {
+              "id": "call_fake_1",
+              "call_id": "call_fake_1",
+              "response_item_id": "fc_fake_1",
+              "type": "function",
+              "function": {
+                "name": "read_file",
+                "arguments": "{\"path\": \"note.md\"}"
+              }
+            }
+          ],
+          "timestamp": 1797258976.1334379
+        },
+        {
+          "id": 3,
+          "role": "tool",
+          "content": "{\"content\": \"1|Une note : trois points clés et une conclusion.\\n2|\", \"total_lines\": 1, \"file_size\": 49, \"truncated\": false, \"is_binary\": false, \"is_image\": false}",
+          "tool_call_id": "call_fake_1",
+          "timestamp": 1797258976.45932
+        },
+        {
+          "id": 4,
+          "role": "assistant",
+          "content": "Voici le résumé : trois points clés, puis la conclusion de la note.",
+          "timestamp": 1797258979.7763999
+        },
+        {
+          "id": 5,
+          "role": "user",
+          "content": "Écris trois parties.",
+          "timestamp": 1797258980.5812569
+        },
+        {
+          "id": 6,
+          "role": "assistant",
+          "content": "Première partie écrite : le contexte et les enjeux.",
+          "timestamp": 1797258983.1431732
+        },
+        {
+          "id": 7,
+          "role": "user",
+          "content": "[Continuing toward your standing goal]\nGoal: Écris trois parties.\n\nContinue working toward this goal. Take the next concrete step. If you believe the goal is complete, state so explicitly and stop. If you are blocked and need input from the user, say so clearly and stop.",
+          "timestamp": 1797258983.286612
+        },
+        {
+          "id": 8,
+          "role": "assistant",
+          "content": "Je continue avec la deuxième partie, puis je termine la troisième.",
+          "timestamp": 1797258986.601842
+        }
+      ]
+    },
+    {
+      "k": "resync",
+      "method": "session.activate",
+      "payload": {
+        "running": false,
+        "message_count": 8,
+        "inflight": null
+      }
     }
-   ]
-  },
-  {
-   "k": "resync",
-   "method": "session.activate",
-   "payload": {
-    "running": false,
-    "message_count": 8,
-    "inflight": null
-   }
-  }
- ]
+  ]
 }

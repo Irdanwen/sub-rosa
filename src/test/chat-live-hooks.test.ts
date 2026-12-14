@@ -209,6 +209,7 @@ describe("the chat's live frames through the session hooks", () => {
       const bad = [...res.anomalies];
       if (res.liveLeft) bad.push(`FIN: ${res.liveLeft} live frames left`);
       if (bad.length) failures.push(`${g.name}\n  ${bad.slice(0, 4).join("\n  ")}`);
+      // biome-ignore lint/suspicious/noConsole: the trace CHAT_LIVE_TRACE asks for
       if (TRACE && Number(TRACE) === seed) console.log(res.trace.join("\n"));
     }
     expect(failures.slice(0, 5), `${failures.length} sessions failed`).toEqual([]);
