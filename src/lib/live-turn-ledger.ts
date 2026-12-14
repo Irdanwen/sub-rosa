@@ -370,7 +370,8 @@ function findLastIndex<T>(list: T[], test: (item: T) => boolean) {
  * resume, an unchanged `message_count` says it is (Hermes adds a turn to its
  * history when the turn ends) and a changed one that it is not. Otherwise its
  * prompt, when the app knows it (`inflight.user` is the running turn's), and
- * the text: everything the open turn streamed must open `inflight.assistant`.
+ * the text: everything the open turn streamed must open `inflight.assistant`
+ * (or be in it, when the buffer no longer holds the turn's start).
  * `stored`: the transcript the app holds, where a turn's prompt row is.
  *
  * The missed text is given back only when the buffer still holds the whole
@@ -435,6 +436,13 @@ export function ledgerResync(
   const promptWords =
     own.find((frame) => frame.promptText)?.promptText ??
     (promptRow ? promptTextOf(promptRow) : undefined);
+  // Only a turn whose frames are all still held (its `message.start` with
+  // them) knows what it streamed from its start; of one the buffer let go of
+  // in part, what it still holds must be in `inflight.assistant`.
+  const whole = own.some((frame) => frame.type === "message.start");
+  const sameText = whole
+    ? squashed(inflight).startsWith(squashed(streamed))
+    : squashed(inflight).includes(squashed(streamed));
   const same =
     candidate !== undefined &&
     (base && base.endsSince === 0 && typeof resumed.message_count === "number"
@@ -442,7 +450,7 @@ export function ledgerResync(
       : (promptWords === undefined ||
           !runningWords ||
           collapsedWords(promptWords) === collapsedWords(runningWords)) &&
-        squashed(inflight).startsWith(squashed(streamed)));
+        sameText);
   const seed = (key: string, text: string, extra: Partial<LiveHermesEvent>) =>
     text.trim()
       ? (list: LiveHermesEvent[]) =>
@@ -484,9 +492,6 @@ export function ledgerResync(
   next.open = key;
   next.openHasContent = true;
   next.lastEnd = undefined;
-  // Only a turn whose frames are all still held (its `message.start` with
-  // them) knows what it streamed; one the buffer let go of in part does not.
-  const whole = own.some((frame) => frame.type === "message.start");
   if (!whole || !inflight.startsWith(streamed)) return { ledger: next, frames: reopened };
   let missed = inflight.slice(streamed.length);
   if (own.at(-1)?.type.startsWith("tool.") && missed.startsWith("\n\n")) missed = missed.slice(2);
