@@ -1029,6 +1029,56 @@ describe("what the live copy already shows", () => {
   });
 });
 
+describe("a turn that went on across a dropped socket", () => {
+  const user: HermesSessionMessage = { id: "u", role: "user", content: "Go" };
+  const at = (type: string, payload: Record<string, unknown>, epoch: number): LiveHermesEvent => ({
+    type,
+    session_id: SESSION,
+    payload,
+    receivedAt: new Date().toISOString(),
+    turn: "0:1",
+    epoch,
+  });
+  const texts = (frames: LiveHermesEvent[]) =>
+    shown(buildHermesSessionChatTurns([user], frames)).texts;
+
+  it("starts the final as a text of its own when the step before it was missed", () => {
+    // The commentary streamed, the resume gave back its end; the tool step
+    // went with the socket; the final opens on Hermes' paragraph break.
+    const frames = [
+      at("message.start", {}, 0),
+      at("message.delta", { text: "Je lis" }, 0),
+      at("message.delta", { text: " la note.", inflight: true, resumed: true }, 1),
+      at("message.delta", { text: "\n\nVoici le résumé." }, 1),
+    ];
+    expect(texts(frames)).toEqual(["Je lis la note.", "Voici le résumé."]);
+    // Its end is the final alone: the commentary stays.
+    const ended = [...frames, at("message.complete", { text: "Voici le résumé." }, 1)];
+    expect(texts(ended)).toEqual(["Je lis la note.", "Voici le résumé."]);
+  });
+
+  it("reads a final that runs on across the model's own paragraph whole at its end", () => {
+    const frames = [
+      at("message.start", {}, 0),
+      at("message.delta", { text: "Premier" }, 0),
+      at("message.delta", { text: " paragraphe.", inflight: true, resumed: true }, 1),
+      at("message.delta", { text: "\n\nSecond paragraphe." }, 1),
+      at("message.complete", { text: "Premier paragraphe.\n\nSecond paragraphe." }, 1),
+    ];
+    expect(texts(frames)).toEqual(["Premier paragraphe.\n\nSecond paragraphe."]);
+  });
+
+  it("makes a final split where the socket dropped whole at its end", () => {
+    const frames = [
+      at("message.start", {}, 0),
+      at("message.delta", { text: "Voici le rés" }, 0),
+      at("message.delta", { text: "ts clés." }, 1),
+      at("message.complete", { text: "Voici le résumé : trois points clés." }, 1),
+    ];
+    expect(texts(frames)).toEqual(["Voici le résumé : trois points clés."]);
+  });
+});
+
 describe("a turn the app ended itself", () => {
   const user: HermesSessionMessage = { id: "u", role: "user", content: "Go" };
   const start = (): { ledger: TurnLedger; frames: LiveHermesEvent[] } => {

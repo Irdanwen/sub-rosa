@@ -24,6 +24,7 @@ function run(
     | { resync: ResumePayload | null }
     | { end: "stopped" | "runtime" }
     | { send: string }
+    | { forget: true }
   )[],
   options: { working?: boolean; state?: State } = {},
 ): State {
@@ -50,6 +51,8 @@ function run(
     } else if ("end" in step) {
       const ended = ledgerEnd(ledger, frames, step.end);
       if (ended) ({ ledger, frames } = ended);
+    } else if ("forget" in step) {
+      ledger = ledgerSend(ledger, null);
     } else {
       ledger = ledgerSend(ledger, { id: `pending:${step.send}`, text: step.send });
     }
@@ -181,6 +184,11 @@ describe("the turn a frame belongs to", () => {
     expect(frames.filter((frame) => frame.turn === "0:2").every((frame) => !frame.prompt)).toBe(
       true,
     );
+  });
+
+  it("binds no turn to a prompt whose submit was rejected", () => {
+    const { frames } = run([{ send: "Merci." }, { forget: true }, ["message.start"]]);
+    expect(frames.at(-1)?.prompt).toBeUndefined();
   });
 
   it("opens the submitted prompt's turn on its first frame when its start did not come", () => {
@@ -331,6 +339,97 @@ describe("a reconnection", () => {
   it("takes a resume that says nothing of the turn as no answer", () => {
     const state = run([{ resync: { message_count: 2 } }], { state: opened() });
     expect(state.ledger).toMatchObject({ epoch: 1, open: "0:1" });
+  });
+
+  it("reads the submitted prompt on its visible words (a context block aside)", () => {
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            inflight: {
+              user: "Résume la note.\n\n--- Attached Context ---\n@note.md: une note.",
+              assistant: "Voici le résumé : trois points",
+            },
+          },
+        },
+      ],
+      { state: opened() },
+    );
+    expect(state.ledger.open).toBe("0:1");
+  });
+
+  it("runs no turn on a resume of the after-turn (running, no inflight)", () => {
+    const state = run(
+      [{ resync: { running: true, inflight: null } }, ["message.delta", { text: "x" }]],
+      { state: opened() },
+    );
+    expect(state.ledger.open).toBeUndefined();
+    expect(state.frames.at(-1)).toMatchObject({ type: "message.complete", turn: "0:1" });
+  });
+
+  it("shows nothing more of a stopped turn a resume finds winding down", () => {
+    const stopped = run([{ end: "stopped" }], { state: opened() });
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois points" },
+          },
+        },
+        ["message.delta", { text: "points" }],
+        ["message.complete", { text: "Voici.", status: "interrupted" }],
+      ],
+      { state: stopped },
+    );
+    expect(state.ledger.open).toBeUndefined();
+    expect(state.frames.filter((frame) => frame.type === "message.delta")).toHaveLength(1);
+  });
+
+  it("plays a frame after a continued turn's idle end in that turn, not in a new one", () => {
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois points" },
+          },
+        },
+        { end: "runtime" },
+        ["message.delta", { text: " clés." }],
+      ],
+      { state: opened() },
+    );
+    expect(state.ledger.open).toBe("0:1");
+    expect(state.frames.some((frame) => frame.turn === "1:0")).toBe(false);
+  });
+
+  it("never reads a turn that showed no text and ran no prompt of this app's as the one running", () => {
+    const goal = run([["message.start"], ["message.start"], ["tool.start", { tool_id: "g1" }]], {
+      working: false,
+    });
+    const state = run(
+      [{ resync: { running: true, inflight: { user: "[Goal]", assistant: "Étape deux" } } }],
+      { state: goal },
+    );
+    expect(state.frames.find((frame) => frame.type === "message.complete")).toMatchObject({
+      turn: "0:1",
+      payload: { status: "unseen" },
+    });
+    expect(state.ledger.open).toBe("1:0");
+    // Nothing given back: the stored copy may already hold that step.
+    expect(state.frames.some((frame) => frame.turn === "1:0")).toBe(false);
+  });
+
+  it("reads a turn that showed no text but ran this app's prompt as the one running", () => {
+    const sent = run([{ send: "Résume la note." }, ["message.start"]]);
+    const state = run(
+      [{ resync: { running: true, inflight: { user: "Résume la note.", assistant: "Voici" } } }],
+      { state: sent },
+    );
+    expect(state.ledger.open).toBe("0:1");
+    expect(textOf(state.frames, "0:1")).toBe("Voici");
   });
 
   it("forgets a prompt submitted before the drop (its turn may have run unseen)", () => {
