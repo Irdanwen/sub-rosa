@@ -71,22 +71,39 @@ function generate(seed: number): Gen {
   const falseIdle = r() < 0.45 ? 1 + (r() < 0.3 ? 1 : 0) : 0;
   const cut = r() < 0.5;
   // Where the connection comes back: 0 between turns, 1 during a tool of the
-  // first turn, 2 after a chained turn started (its message.start lost).
-  const reconnectAt = cut ? Math.floor(r() * 3) : -1;
+  // first turn, 2 after a chained turn started (its message.start lost), 3
+  // after the last tool ended and before the final's first word.
+  const reconnectAt = cut ? Math.floor(r() * 4) : -1;
+  // The send path adds a context block to what Hermes is given.
+  const context = r() < 0.3;
+  // The final reply has paragraphs of its own.
+  const paragraphs = r() < 0.3;
+  // Every goal turn runs the same continuation prompt.
+  const sameGoal = r() < 0.5;
   const chainedTurns = r() < 0.6 ? 1 + (r() < 0.4 ? 1 : 0) : 0;
   const lateEnd = !cut && r() < 0.35;
   const background = r() < 0.3;
   if (falseIdle) flags.push(`faux-idle×${falseIdle}`);
-  if (cut) flags.push(`coupure@${["entre", "outil", "debut-T2"][reconnectAt]}`);
+  if (cut) flags.push(`coupure@${["entre", "outil", "debut-T2", "apres-outil"][reconnectAt]}`);
+  if (context) flags.push("contexte");
+  if (paragraphs) flags.push("paragraphes");
   if (chainedTurns) flags.push(`enchaînés×${chainedTurns}`);
   if (lateEnd) flags.push("fin-tardive");
   if (background) flags.push("sous-agent-de-fond");
   if (async) flags.push("async");
   const expect: string[] = ["U:Bonjour.", "A:Bonjour ! Que puis-je faire ?", "U:Résume la note."];
-  ops.push({ k: "send", text: "Résume la note." });
+  ops.push({
+    k: "send",
+    text: "Résume la note.",
+    ...(context
+      ? { submitted: "Résume la note.\n\n--- Attached Context ---\n@note.md: une note." }
+      : {}),
+  });
   maybeRefresh();
   const steps = (r() < 0.8 ? 1 : 0) + (r() < 0.4 ? 1 : 0);
-  const finalText = sentence("final");
+  const finalText = paragraphs
+    ? `${sentence("final")}\n\n${sentence("ensuite")}`
+    : sentence("final");
   let framesSeen = 0;
   const totalEstimate = 6 * steps + finalText.length / 4 + 2;
   const cutAt = cut ? Math.floor(r() * totalEstimate * 0.8) + 1 : -1;
@@ -100,6 +117,11 @@ function generate(seed: number): Gen {
       ops.push({ k: "reconnect" });
       reconnected = true;
       maybeRefresh();
+      if (r() < 0.3) {
+        // The runtime is reported idle too early after the reconnection.
+        flags.push("faux-idle-apres-reprise");
+        ops.push({ k: "settle", reason: "faux" });
+      }
     }
   };
   const frame = (op: Op) => {
@@ -145,6 +167,7 @@ function generate(seed: number): Gen {
     expect.push(`T:${id}:complete`);
     if (comm) expect.push(`A:${comm}`);
   }
+  if (reconnectAt === 3 && dropped) reconnect();
   for (const d of chunked(finalText)) frame(d);
   ops.push({ k: "store", rows: [row("fin", "assistant", finalText)] });
   if (lateEnd) {
@@ -163,14 +186,18 @@ function generate(seed: number): Gen {
   }
   if (
     reconnectAt === 0 ||
-    (reconnectAt === 1 && !reconnected) ||
+    ((reconnectAt === 1 || reconnectAt === 3) && !reconnected) ||
     (reconnectAt === 2 && !chainedTurns)
   ) {
     reconnect();
     if (!chainedTurns) ops.push(R0, { k: "settle" });
   }
   for (let c = 0; c < chainedTurns; c += 1) {
-    const u = row(`u${c + 2}`, "user", `[Objectif] Continue ${c + 2}.`);
+    const u = row(
+      `u${c + 2}`,
+      "user",
+      sameGoal ? "[Objectif] Continue." : `[Objectif] Continue ${c + 2}.`,
+    );
     const reply = sentence(["Kappa", "Lambda"][c] ?? "Mu");
     ops.push(f("message.start"), f("message.start"));
     // Hermes stores the goal's prompt after the turn started.

@@ -3,6 +3,7 @@ import {
   isTerminalHermesEvent,
   type LiveHermesEvent,
   turnRunning,
+  visiblePromptText,
 } from "./agent-chat-runtime";
 import { liveFramesForNewPrompt } from "./post-turn-refresh";
 import type { HermesSessionMessage } from "./tauri";
@@ -26,18 +27,37 @@ import type { HermesSessionMessage } from "./tauri";
 //   call"), so every frame of a turn after `message.start` means its prompt is
 //   stored; and a turn's last row is stored before its terminal frame.
 //
-// A frame outside an open turn is never guessed into one:
+// What the protocol does not say, and how the ledger reads it:
+// - `inflight.user` is the text submitted to Hermes (with any context block
+//   the send path appends), not the words shown: prompts are compared on
+//   their visible words, and one holding the other counts as the same;
+// - a goal's continuation prompt is the same words every turn: words alone
+//   never tell two goal turns apart, the text streamed does;
+// - Hermes opens the text after a tool step with a paragraph break
+//   (`_stream_needs_break`), but the model writes paragraph breaks too: a
+//   break is read as a possible step boundary only to choose what to show,
+//   never to decide a turn's identity;
+// - `running` stays true after a turn's end while the gateway judges a goal
+//   or names the session (`inflight` is cleared before `message.complete`):
+//   a resume with no `inflight` runs no turn.
+//
+// A frame outside an open turn is never guessed into one. In this order:
 // - `message.start` opens a turn (a second one before any content is the same
 //   turn);
-// - a frame of a turn proper is played in the current turn when the protocol
-//   says one runs: at the start of an epoch whose resume did not say "idle"
-//   (the turn running when the app reconnected), or after the app itself ended
-//   the latest turn because the runtime reported it idle (the frame proves the
-//   turn went on; no `message.start` can have been missed on that connection).
-//   Anywhere else it is ignored: after the turn's own terminal frame it can
-//   only be a replay, and after Stop the person asked for no more;
-// - a terminal frame outside an open turn is ignored (the end of a turn already
-//   over), except `error`, kept as a failure of its own;
+// - a frame of a turn proper after the app ended the latest turn because the
+//   runtime reported it idle, on this connection, is played in that turn (it
+//   proves the turn went on; no `message.start` can have been missed);
+// - one after a prompt this app submitted opens that prompt's turn (its
+//   `message.start` did not reach the listener);
+// - one at the start of an epoch whose resume did not say "idle", with no turn
+//   seen on it yet, opens the turn running when the app reconnected (`E:0`);
+// - anywhere else it is ignored: after the turn's own terminal frame it can
+//   only be a replay, after Stop the person asked for no more, and after a
+//   resume that found the stopped turn winding down, it is that turn's;
+// - a terminal frame outside an open turn ends the latest turn when the app
+//   ended it as idle on this connection (it is that turn's own end, in place
+//   of the app's); otherwise it is ignored (the end of a turn already over),
+//   except `error`, kept as a failure of its own;
 // - a subagent's frame, or one that is not a turn's (`session.info`,
 //   `status.update`), is kept with no turn.
 
@@ -68,8 +88,11 @@ export type TurnLedger = {
   last?: string;
   lastEnd?: "protocol" | "stopped" | "runtime" | "resync";
   lastEndEpoch?: number;
-  /** The resume that began this epoch said no turn runs. */
+  /** The resume that began this epoch said no turn runs (or only the stopped
+   * one, winding down). */
   idleAtEpochStart?: boolean;
+  /** A turn has been seen on this epoch (opened, or gone on into it). */
+  epochTurn?: boolean;
   /** A prompt this app submitted that no turn has started on yet. */
   sent?: { id: string; text: string };
   /** The prompt this app submitted for the latest turn, written on each of its
@@ -138,6 +161,7 @@ export function ledgerFromFrames(frames: LiveHermesEvent[]): TurnLedger {
     const [epoch, n] = frame.turn.split(":").map(Number);
     if (epoch === ledger.epoch && n !== undefined) ledger.starts = Math.max(ledger.starts, n);
     ledger.last = frame.turn;
+    if (frame.epoch === ledger.epoch) ledger.epochTurn = true;
     if (isTerminalHermesEvent(frame.type)) {
       ledger.open = undefined;
       ledger.lastEnd = "protocol";
@@ -212,6 +236,7 @@ export function ledgerOnFrame(
     next.lastPrompt = sent;
     next.lastEnd = undefined;
     next.idleAtEpochStart = false;
+    next.epochTurn = true;
     return {
       ledger: next,
       frames: appendLiveHermesEvent(kept, { ...frame, ...own(key) }),
@@ -262,30 +287,6 @@ export function ledgerOnFrame(
     next.openHasContent = true;
     return join(next.open);
   }
-  // The prompt this app submitted runs (its `message.start` did not reach
-  // this listener): the frame opens that turn.
-  if (next.sent) {
-    next.starts += 1;
-    const key = turnKey(next.epoch, next.starts);
-    next.lastPrompt = next.sent;
-    next.sent = undefined;
-    next.open = key;
-    next.openHasContent = true;
-    next.last = key;
-    next.lastEnd = undefined;
-    next.idleAtEpochStart = false;
-    return join(key);
-  }
-  // The turn running when this epoch began (none was announced on it).
-  if (next.starts === 0 && !next.idleAtEpochStart && !next.last?.startsWith(`${next.epoch}:`)) {
-    const key = turnKey(next.epoch, 0);
-    next.open = key;
-    next.openHasContent = true;
-    next.last = key;
-    next.lastPrompt = undefined;
-    next.lastEnd = undefined;
-    return join(key);
-  }
   // The app ended the latest turn because the runtime reported it idle, on
   // this connection: the frame proves it went on.
   if (next.last && next.lastEnd === "runtime" && next.lastEndEpoch === next.epoch) {
@@ -299,6 +300,32 @@ export function ledgerOnFrame(
     next.openHasContent = true;
     next.lastEnd = undefined;
     return { ...none, frames: appendLiveHermesEvent(reopened, { ...frame, ...own(key) }) };
+  }
+  // The prompt this app submitted runs (its `message.start` did not reach
+  // this listener): the frame opens that turn.
+  if (next.sent) {
+    next.starts += 1;
+    const key = turnKey(next.epoch, next.starts);
+    next.lastPrompt = next.sent;
+    next.sent = undefined;
+    next.open = key;
+    next.openHasContent = true;
+    next.last = key;
+    next.lastEnd = undefined;
+    next.idleAtEpochStart = false;
+    next.epochTurn = true;
+    return join(key);
+  }
+  // The turn running when this epoch began (none was announced on it).
+  if (!next.epochTurn && !next.idleAtEpochStart) {
+    const key = turnKey(next.epoch, 0);
+    next.open = key;
+    next.openHasContent = true;
+    next.last = key;
+    next.lastPrompt = undefined;
+    next.lastEnd = undefined;
+    next.epochTurn = true;
+    return join(key);
   }
   return none;
 }
@@ -328,9 +355,22 @@ export function ledgerEnd(
 }
 
 /** The app submits a prompt: the next turn to start runs it (Hermes runs a
- * queued prompt before any turn of its own). */
-export function ledgerSend(ledger: TurnLedger, sent: { id: string; text: string }): TurnLedger {
-  return { ...ledger, sent };
+ * queued prompt before any turn of its own). `null`: the submit was rejected,
+ * no turn will run it. */
+export function ledgerSend(
+  ledger: TurnLedger,
+  sent: { id: string; text: string } | null,
+): TurnLedger {
+  return { ...ledger, sent: sent ?? undefined };
+}
+
+/** Whether two prompts are the same, on their visible words (`inflight.user`
+ * holds the submitted text, with any context block the send path appends). */
+function samePrompt(a: string, b: string) {
+  const left = collapsedWords(visiblePromptText(a));
+  const right = collapsedWords(visiblePromptText(b));
+  if (!left || !right) return true;
+  return left === right || left.includes(right) || right.includes(left);
 }
 
 function deltaText(frame: LiveHermesEvent) {
@@ -394,6 +434,7 @@ export function ledgerResync(
     starts: 0,
     seq: ledger.seq + 1,
     idleAtEpochStart: false,
+    epochTurn: false,
     sent: undefined,
   };
   // A resume that says nothing of the turn (an older runtime) is no answer.
@@ -404,7 +445,10 @@ export function ledgerResync(
       ? { messageCount: resumed.message_count, endsSince: 0 }
       : undefined;
   const open = ledger.open;
-  if (!resumed.running) {
+  // `running` with no `inflight` is the gateway's after-turn (a goal's judge,
+  // the title): no turn runs.
+  const runs = resumed.running && Boolean(resumed.inflight);
+  if (!runs) {
     next.idleAtEpochStart = true;
     if (!open) return { ledger: next, frames };
     next.open = undefined;
@@ -412,17 +456,11 @@ export function ledgerResync(
     return { ledger: next, frames: ended(frames, open, UNSEEN_END, next, ledger.epoch) };
   }
   let reopened = frames;
+  // The latest turn, when no turn is open: the poll may have ended it too
+  // early, or the person stopped it and it is winding down.
   let candidate = open;
-  if (!candidate && ledger.last && ledger.lastEnd === "runtime") {
-    // The poll ended the latest turn as idle; the runtime runs a turn: maybe
-    // that one, which the poll then ended too early.
+  if (!candidate && ledger.last && (ledger.lastEnd === "runtime" || ledger.lastEnd === "stopped")) {
     candidate = ledger.last;
-    const key = candidate;
-    const at = findLastIndex(
-      frames,
-      (frame) => frame.turn === key && isTerminalHermesEvent(frame.type),
-    );
-    if (at >= 0) reopened = [...frames.slice(0, at), ...frames.slice(at + 1)];
   }
   const inflight = resumed.inflight?.assistant ?? "";
   const runningWords = resumed.inflight?.user;
@@ -435,6 +473,7 @@ export function ledgerResync(
   const promptRow = promptId ? stored.find((message) => message.id === promptId) : undefined;
   const promptWords =
     own.find((frame) => frame.promptText)?.promptText ??
+    (candidate === ledger.last ? ledger.lastPrompt?.text : undefined) ??
     (promptRow ? promptTextOf(promptRow) : undefined);
   // Only a turn whose frames are all still held (its `message.start` with
   // them) knows what it streamed from its start; of one the buffer let go of
@@ -447,17 +486,31 @@ export function ledgerResync(
     candidate !== undefined &&
     (base && base.endsSince === 0 && typeof resumed.message_count === "number"
       ? resumed.message_count === base.messageCount
-      : (promptWords === undefined ||
-          !runningWords ||
-          collapsedWords(promptWords) === collapsedWords(runningWords)) &&
+      : // A turn the buffer holds nothing of shows nothing to go on with.
+        own.length > 0 &&
+        (promptWords === undefined || !runningWords || samePrompt(promptWords, runningWords)) &&
         sameText);
+  if (same && !open && ledger.lastEnd === "stopped") {
+    // The stopped turn is winding down: what it still sends is not shown.
+    next.idleAtEpochStart = true;
+    return { ledger: next, frames };
+  }
+  if (same && !open && candidate) {
+    // The poll ended it too early: it goes on.
+    const key = candidate;
+    const at = findLastIndex(
+      frames,
+      (frame) => frame.turn === key && isTerminalHermesEvent(frame.type),
+    );
+    if (at >= 0) reopened = [...frames.slice(0, at), ...frames.slice(at + 1)];
+  }
   const seed = (key: string, text: string, extra: Partial<LiveHermesEvent>) =>
     text.trim()
       ? (list: LiveHermesEvent[]) =>
           appendLiveHermesEvent(list, {
             type: "message.delta",
             session_id: "",
-            payload: { text },
+            payload: { text, resumed: true },
             receivedAt: new Date().toISOString(),
             turn: key,
             epoch: next.epoch,
@@ -465,6 +518,7 @@ export function ledgerResync(
             ...extra,
           })
       : (list: LiveHermesEvent[]) => list;
+  next.epochTurn = true;
   if (!same) {
     // Another turn runs, the one this epoch opens on (`E:0`): it shows the
     // text of the step it is in (after its last paragraph break), and runs
@@ -483,9 +537,10 @@ export function ledgerResync(
     const step = inflight.includes("\n\n")
       ? inflight.slice(inflight.lastIndexOf("\n\n") + 2)
       : inflight;
+    const words = runningWords ? visiblePromptText(runningWords) : "";
     return {
       ledger: next,
-      frames: seed(key, step, runningWords ? { promptText: runningWords } : {})(kept),
+      frames: seed(key, step, words ? { promptText: words } : {})(kept),
     };
   }
   const key = candidate as string;
@@ -500,12 +555,16 @@ export function ledgerResync(
       ? { prompt: next.lastPrompt.id, promptText: next.lastPrompt.text }
       : {};
   // Within the step the app last saw, the missed text runs on from it; past
-  // a step, only the text of the current step is given back, as a text of
-  // its own (the steps between are the stored copy's to show).
+  // a paragraph break, only what follows the last one is given back, as a
+  // text of its own (a step between is the stored copy's to show; a
+  // paragraph of the model's comes back whole with the turn's final text).
   if (!missed.includes("\n\n")) {
     return {
       ledger: next,
-      frames: seed(key, missed, { ...prompt, payload: { text: missed, inflight: true } })(reopened),
+      frames: seed(key, missed, {
+        ...prompt,
+        payload: { text: missed, inflight: true, resumed: true },
+      })(reopened),
     };
   }
   const step = missed.slice(missed.lastIndexOf("\n\n") + 2);

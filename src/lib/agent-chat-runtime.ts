@@ -389,7 +389,7 @@ const liveTurnOverlap = createLiveTurnOverlap({
     !resolveHermesMessageText(message).trimStart().startsWith("[System:"),
   // A prompt sent from this app and not stored yet (see `pendingMessageIds`).
   isPending: (message) => message.id.startsWith("pending:"),
-  promptText: (message) => displayedComposerUserMessageText(resolveHermesMessageText(message)),
+  promptText: (message) => visiblePromptText(resolveHermesMessageText(message)),
   storedText: (message) => displayContentForHermesMessage(message),
   toolCalls: (message) => parseToolCalls(message.tool_calls),
   completedTurn: (messages) => hermesMessagesShowCompletedTurn(messages),
@@ -700,11 +700,17 @@ function appendLiveHermesEvents(
   // A sealed or final text of a turn that went on across a dropped socket is
   // the text of its current step: what follows its last tool row. Split in
   // two where the socket dropped, it is made whole there.
+  const stepParts = new WeakSet<AgentChatPart>();
   const completeStep = (turn: AgentChatTurn, sealed: string) => {
     let at = turn.parts.length - 1;
     while (at >= 0) {
       const part = turn.parts[at] as AgentChatPart;
       if (part.type === "tool" && !isSubagentPart(part)) break;
+      // A text that opened a new step (after a step whose frames were lost).
+      if (stepParts.has(part)) {
+        at -= 1;
+        break;
+      }
       at -= 1;
     }
     let since = turn.parts.slice(at + 1);
@@ -767,16 +773,27 @@ function appendLiveHermesEvents(
     const afterCut =
       lastEpoch !== undefined && event.epoch !== undefined && event.epoch !== lastEpoch;
     if (event.turn && event.epoch !== undefined) epochOfTurn.set(event.turn, event.epoch);
-    if (afterCut && event.turn) turnsAcrossCut.add(event.turn);
+    // So did a turn a resume gave text back to (`resumed`, live-turn-ledger.ts).
+    const resumed = (event.payload as Record<string, unknown> | undefined)?.resumed === true;
+    if ((afterCut || resumed) && event.turn) turnsAcrossCut.add(event.turn);
 
     if (event.type === "message.delta") {
       currentAssistant ??= createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);
       currentAssistant.status = "running";
       const missedText = (event.payload as Record<string, unknown> | undefined)?.inflight === true;
-      if (afterCut && !missedText) {
+      // In a turn that went on across a dropped socket, a text opening on a
+      // paragraph break may follow a tool step whose frames went missing: it
+      // starts a text of its own rather than run on from the commentary.
+      const newStep =
+        Boolean(event.turn && turnsAcrossCut.has(event.turn)) &&
+        deltaEventText(event).startsWith("\n\n") &&
+        [...currentAssistant.parts].reverse().find((part) => !isSubagentPart(part))?.type ===
+          "text";
+      if ((afterCut && !missedText) || newStep) {
         const fresh: AgentChatTextPart = { type: "text", text: "", status: "running" };
         currentAssistant.parts.push(fresh);
         textsAfterCut.add(fresh);
+        if (newStep) stepParts.add(fresh);
       }
       appendStreamedText(currentAssistant.parts, deltaEventText(event));
       continue;
@@ -1755,6 +1772,12 @@ function displayedUserPromptText(content: string) {
     text = next;
   }
   return text;
+}
+
+/** A prompt's words as the person typed them, from the text submitted or
+ * stored (context blocks and the send path's scaffolding removed). */
+export function visiblePromptText(content: string): string {
+  return displayedComposerUserMessageText(stripHermesContextMarkers(content));
 }
 
 export function displayedComposerUserMessageText(content: string): string {

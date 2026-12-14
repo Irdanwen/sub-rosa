@@ -38,6 +38,8 @@ import type { HermesSessionMessage } from "../../lib/tauri";
 // A test file that uses it mocks `@tauri-apps/api/event` and `core`.
 
 export const S = "sess";
+// @ts-expect-error process is available in the Vitest runtime.
+const DEBUG_FRAMES = Boolean(process.env.CHAT_LIVE_FRAMES);
 export const RT = "rt-1";
 export const BASE = 1_790_000_000;
 const SKEW = 1500;
@@ -50,7 +52,8 @@ export type Op =
   | { k: "rewrite"; rows: Row[] }
   | { k: "refresh"; label?: string; stale?: number }
   | { k: "flush" }
-  | { k: "send"; text: string }
+  /** `submitted`: the text Hermes is given, when the send path adds to it. */
+  | { k: "send"; text: string; submitted?: string }
   | { k: "stop" }
   | { k: "settle"; reason?: string }
   | { k: "drop" }
@@ -346,7 +349,7 @@ export async function replay(
       });
       if (went) await act(async () => void (await model.refresh(S)));
       pending = [...pending, { id, role: "user", content: op.text, timestamp: at() }];
-      hermes.next = op.text;
+      hermes.next = op.submitted ?? op.text;
       act(() => {
         h().activity.setSessionWorking(S, true);
         h().stream.attachSessionEventListener({
@@ -406,6 +409,16 @@ export async function replay(
       .map((e) => (e.turn ? (isTerminal(e.type) ? "|" : ".") : "_"))
       .join("");
     trace.push(`${label} | ${now.seq.join(" · ").slice(0, 600)}  {${marks}}`);
+    if (DEBUG_FRAMES) {
+      trace.push(
+        `    frames: ${live()
+          .map(
+            (e) =>
+              `${e.type}@${e.turn ?? "-"}${e.prompt ? `[${e.prompt}]` : ""}${e.promptText ? `{${e.promptText}}` : ""}`,
+          )
+          .join(" ")}`,
+      );
+    }
     prev = now;
   }
   const running = prev.seq.filter((s) => s.endsWith(":running"));

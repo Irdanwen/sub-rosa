@@ -187,6 +187,11 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     return true;
   }
 
+  /** A submit was rejected: no turn will run the prompt it recorded. */
+  function forgetSend(sessionId: string) {
+    ledgersRef.current[sessionId] = ledgerSend(ledgerOf(sessionId), null);
+  }
+
   // A turn whose terminal frame will never arrive is ended here: the person
   // stopped it (the listener goes first), or the runtime reported the session
   // idle without it. Its rows stop running and its stored copy can replace it
@@ -222,6 +227,7 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     appendLiveEvent,
     pushLiveEvent,
     dropFinishedLiveTurns,
+    forgetSend,
     endRunningTurn,
     receiveFrame,
     resync,

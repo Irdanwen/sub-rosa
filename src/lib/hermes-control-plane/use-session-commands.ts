@@ -168,6 +168,8 @@ export function useSessionCommands({
         message: messageFromError(err),
       });
       turn.onRejected?.();
+      // No turn will run this prompt: the next one the gateway starts is not its.
+      buffer.forgetSend(storedSessionId);
       // Hermes never stores a failure: the current turn's live errors go back.
       buffer.liveEventsRef.current = {
         ...buffer.liveEventsRef.current,
