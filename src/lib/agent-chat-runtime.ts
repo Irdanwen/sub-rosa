@@ -698,12 +698,10 @@ function appendLiveHermesEvents(
   // last tool row alone (Hermes' final reply is the text after its last step).
   const turnsAcrossCut = new Set<string>();
   // A sealed or final text of a turn that went on across a dropped socket is
-  // the text of its current step: what follows its last tool row, or the text
-  // that opened a new step on a paragraph break (a step whose frames were
-  // lost) unless the sealed text runs on from before that break (the break
-  // was the model's own paragraph). Split in two where the socket dropped, it
-  // is made whole there.
-  const stepParts = new WeakSet<AgentChatPart>();
+  // the text of its current step: the texts since its last tool row that it
+  // holds, back from the latest one (a text it does not hold is an earlier
+  // step's, whose tool frames went with the socket). Split where the socket
+  // dropped or where a paragraph break opened a new text, it is made whole.
   const completeStep = (turn: AgentChatTurn, sealed: string) => {
     let toolAt = turn.parts.length - 1;
     while (toolAt >= 0) {
@@ -711,21 +709,17 @@ function appendLiveHermesEvents(
       if (part.type === "tool" && !isSubagentPart(part)) break;
       toolAt -= 1;
     }
+    const whole = sealed.replace(/\s+/g, "");
     let at = toolAt;
+    let earliest: number | undefined;
     for (let index = turn.parts.length - 1; index > toolAt; index -= 1) {
-      if (!stepParts.has(turn.parts[index] as AgentChatPart)) continue;
-      // The text just before the break: the sealed text runs on from it when
-      // the break was the model's own paragraph.
-      let previous = index - 1;
-      while (previous > toolAt && turn.parts[previous]?.type !== "text") previous -= 1;
-      const before = previous > toolAt ? (turn.parts[previous] as AgentChatTextPart) : undefined;
-      const runsOn =
-        before !== undefined &&
-        Boolean(before.text.trim()) &&
-        sealed.replace(/\s+/g, "").startsWith(before.text.replace(/\s+/g, ""));
-      at = runsOn ? previous - 1 : index - 1;
-      break;
+      const part = turn.parts[index] as AgentChatPart;
+      if (part.type !== "text") continue;
+      const text = part.text.replace(/\s+/g, "");
+      if (text && !whole.includes(text)) break;
+      earliest = index;
     }
+    if (earliest !== undefined) at = earliest - 1;
     let since = turn.parts.slice(at + 1);
     const texts = since.filter((part) => part.type === "text");
     if (texts.length > 1) {
@@ -806,7 +800,6 @@ function appendLiveHermesEvents(
         const fresh: AgentChatTextPart = { type: "text", text: "", status: "running" };
         currentAssistant.parts.push(fresh);
         textsAfterCut.add(fresh);
-        if (newStep) stepParts.add(fresh);
       }
       appendStreamedText(currentAssistant.parts, deltaEventText(event));
       continue;
