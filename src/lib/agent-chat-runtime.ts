@@ -697,7 +697,32 @@ function appendLiveHermesEvents(
   // have gone with it, so their final text is read against what follows their
   // last tool row alone (Hermes' final reply is the text after its last step).
   const turnsAcrossCut = new Set<string>();
-  const sealSinceCut = (turn: AgentChatTurn, sealed: string) => {
+  // A sealed or final text of a turn that went on across a dropped socket is
+  // the text of its current step: what follows its last tool row. Split in
+  // two where the socket dropped, it is made whole there.
+  const completeStep = (turn: AgentChatTurn, sealed: string) => {
+    let at = turn.parts.length - 1;
+    while (at >= 0) {
+      const part = turn.parts[at] as AgentChatPart;
+      if (part.type === "tool" && !isSubagentPart(part)) break;
+      at -= 1;
+    }
+    let since = turn.parts.slice(at + 1);
+    const texts = since.filter((part) => part.type === "text");
+    if (texts.length > 1) {
+      const first = since.indexOf(texts[0] as AgentChatPart);
+      since = since.filter((part) => part.type !== "text");
+      since.splice(first, 0, { type: "text", text: sealed, status: "complete" });
+    } else {
+      completeAssistantTextPart(since, sealed);
+    }
+    turn.parts = [...turn.parts.slice(0, at + 1), ...since];
+  };
+  const sealSinceCut = (turn: AgentChatTurn, sealed: string, key?: string) => {
+    if (key && turnsAcrossCut.has(key)) {
+      completeStep(turn, sealed);
+      return;
+    }
     let at = turn.parts.length - 1;
     while (at >= 0 && !textsAfterCut.has(turn.parts[at] as AgentChatPart)) at -= 1;
     if (at < 0) {
@@ -764,7 +789,7 @@ function appendLiveHermesEvents(
       // back in instead of duplicating the text.
       if (text) {
         currentAssistant ??= createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);
-        sealSinceCut(currentAssistant, text);
+        sealSinceCut(currentAssistant, text, event.turn);
         currentAssistant.status = "complete";
         completeRunningParts(currentAssistant.parts);
         lastInterimAssistant = currentAssistant;
@@ -814,24 +839,7 @@ function appendLiveHermesEvents(
         currentAssistant.parts = currentAssistant.parts.filter((part) => part.type !== "text");
         currentAssistant.parts.push(notice);
       } else if (text && event.turn && turnsAcrossCut.has(event.turn)) {
-        let at = currentAssistant.parts.length - 1;
-        while (at >= 0) {
-          const part = currentAssistant.parts[at] as AgentChatPart;
-          if (part.type === "tool" && !isSubagentPart(part)) break;
-          at -= 1;
-        }
-        let since = currentAssistant.parts.slice(at + 1);
-        const texts = since.filter((part) => part.type === "text");
-        if (texts.length > 1) {
-          // The final reply was cut in two where the socket dropped: the
-          // complete text is the whole of it, in one place.
-          const first = since.indexOf(texts[0] as AgentChatPart);
-          since = since.filter((part) => part.type !== "text");
-          since.splice(first, 0, { type: "text", text, status: "complete" });
-        } else {
-          completeAssistantTextPart(since, text);
-        }
-        currentAssistant.parts = [...currentAssistant.parts.slice(0, at + 1), ...since];
+        completeStep(currentAssistant, text);
       } else if (text) {
         completeAssistantTextPart(currentAssistant.parts, text);
       }
