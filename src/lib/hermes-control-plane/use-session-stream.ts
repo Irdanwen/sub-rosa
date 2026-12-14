@@ -31,8 +31,6 @@ import {
   currentTurnLiveErrors,
   isTerminalHermesEvent,
   type LiveHermesEvent,
-  promptCount,
-  turnRunning,
 } from "../agent-chat-runtime";
 import { sessionUnrestricted } from "../agent-session-modes";
 import { createFrameBatcher } from "../frame-batch";
@@ -47,8 +45,17 @@ import { t } from "../i18n";
 import type { HermesSessionMessage } from "../tauri";
 import { classifyHermesEvent } from "./event-classifier";
 import { hermesModeFor } from "./events";
-import { type AppEndedTurn, bufferAtCut, ENDED_BY_APP, isPromptSent } from "../live-turn-overlap";
-import { liveFramesForNewPrompt, liveFramesOnGatewayFrame } from "../post-turn-refresh";
+import {
+  type FrameMark,
+  ledgerEnd,
+  ledgerFromFrames,
+  ledgerOnFrame,
+  ledgerResync,
+  ledgerSend,
+  type ResumePayload,
+  type TurnLedger,
+} from "../live-turn-ledger";
+import { liveFramesForNewPrompt } from "../post-turn-refresh";
 import type { HermesGateways } from "./use-hermes-gateways";
 import {
   agentStatusFromHermesEvent,
@@ -116,44 +123,80 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     liveEventsPublisher.flush();
   }
 
+  // Each session's turn ledger (live-turn-ledger.ts): which turn a frame
+  // belongs to, from the protocol alone.
+  const ledgersRef = useRef<Record<string, TurnLedger>>({});
+  function ledgerOf(sessionId: string) {
+    ledgersRef.current[sessionId] ??= ledgerFromFrames(liveEventsRef.current[sessionId] ?? []);
+    return ledgersRef.current[sessionId] as TurnLedger;
+  }
+
+  /** Takes one gateway frame of a session (`working`: the app has the session
+   * working or waiting on the person). Says which fetches it calls for. */
+  function receiveFrame(sessionId: string, event: LiveHermesEvent, working: boolean) {
+    const outcome = ledgerOnFrame(
+      ledgerOf(sessionId),
+      liveEventsRef.current[sessionId] ?? [],
+      event,
+      {
+        working,
+        stored: storedMessages(sessionId),
+      },
+    );
+    ledgersRef.current[sessionId] = outcome.ledger;
+    setLiveFrames(sessionId, outcome.frames, event.type);
+    return { refreshKeeping: outcome.refreshKeeping, refreshSettling: outcome.refreshSettling };
+  }
+
+  /** A new connection for a session, and what its resume said (`null` when it
+   * failed): see `ledgerResync`. */
+  function resync(sessionId: string, resumed: ResumePayload | null) {
+    const outcome = ledgerResync(
+      ledgerOf(sessionId),
+      liveEventsRef.current[sessionId] ?? [],
+      resumed,
+      storedMessages(sessionId),
+    );
+    ledgersRef.current[sessionId] = outcome.ledger;
+    setLiveFrames(sessionId, outcome.frames, "session.resync");
+  }
+
+  /** Where the protocol stands for a session: a fetch issued now holds
+   * everything Hermes stored up to here (settleLiveFrames). */
+  function frameMark(sessionId: string): FrameMark {
+    const ledger = ledgerOf(sessionId);
+    return { seq: ledger.seq, epoch: ledger.epoch };
+  }
+
   // A new prompt (or a steer) opens a new beat of the conversation: drop what a
   // finished turn left in the live buffer, except a reply not stored yet (see
-  // liveFramesForNewPrompt). Returns whether anything went, so a send can
-  // fetch the stored copy right away.
-  function dropFinishedLiveTurns(sessionId: string, turnInProgress: boolean, promptSent = false) {
+  // liveFramesForNewPrompt). A prompt this app submits (`sent`, its pending
+  // row) is the one the next turn runs. Returns whether anything went, so a
+  // send can fetch the stored copy right away.
+  function dropFinishedLiveTurns(
+    sessionId: string,
+    turnInProgress: boolean,
+    sent?: { id: string; text: string },
+  ) {
+    if (sent) ledgersRef.current[sessionId] = ledgerSend(ledgerOf(sessionId), sent);
     const events = liveEventsRef.current[sessionId] ?? [];
-    const kept = liveFramesForNewPrompt(events, storedMessages(sessionId), {
-      turnInProgress,
-      promptSent,
-    });
+    const kept = liveFramesForNewPrompt(events, storedMessages(sessionId), { turnInProgress });
     if (kept === events) return false;
     liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: kept };
     liveEventsPublisher.flush();
-    // Whether frames went (a send's mark alone fetches nothing).
-    const frames = (list: LiveHermesEvent[]) => list.filter((event) => !isPromptSent(event)).length;
-    return frames(kept) !== frames(events);
+    return true;
   }
 
-  // Where a session's socket dropped: frames were missed there (bufferAtCut).
-  function markCut(sessionId: string) {
-    const events = liveEventsRef.current[sessionId] ?? [];
-    const prompts = promptCount(storedMessages(sessionId));
-    const kept = bufferAtCut(events, prompts, new Date().toISOString(), isTerminalHermesEvent);
-    if (kept === events) return;
-    liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: kept };
-    liveEventsPublisher.flush();
-  }
-
-  // A turn whose terminal frame will never arrive (stopped, or finished while
-  // the gateway was gone) is ended here, so its rows stop running and its
-  // stored copy can replace it (settleLiveFrames). Returns whether one was.
-  function endRunningTurn(sessionId: string, why: AppEndedTurn): boolean {
-    if (!turnRunning(liveEventsRef.current[sessionId] ?? [])) return false;
-    pushLiveEvent(sessionId, {
-      type: "message.complete",
-      session_id: sessionId,
-      payload: { [ENDED_BY_APP]: why },
-    });
+  // A turn whose terminal frame will never arrive is ended here: the person
+  // stopped it (the listener goes first), or the runtime reported the session
+  // idle without it. Its rows stop running and its stored copy can replace it
+  // (settleLiveFrames). Returns whether one was.
+  function endRunningTurn(sessionId: string, why: "stopped" | "runtime"): boolean {
+    const outcome = ledgerEnd(ledgerOf(sessionId), liveEventsRef.current[sessionId] ?? [], why);
+    if (!outcome) return false;
+    ledgersRef.current[sessionId] = outcome.ledger;
+    if (outcome.frames === liveEventsRef.current[sessionId]) return false;
+    setLiveFrames(sessionId, outcome.frames, "message.complete");
     return true;
   }
 
@@ -180,9 +223,9 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     pushLiveEvent,
     dropFinishedLiveTurns,
     endRunningTurn,
-    markCut,
-    setLiveFrames,
-    storedMessages,
+    receiveFrame,
+    resync,
+    frameMark,
     forgetFinishedTurns,
     liveErrorsOfCurrentTurn,
   };
@@ -245,8 +288,6 @@ export function useSessionStream({
   // Per-mode: both gateways can drop together (network reconnect), and one
   // mode's in-flight recovery must not swallow the other's only onClose.
   const gatewayRecoveringRef = useRef<Set<boolean>>(new Set());
-  // Sessions whose socket dropped: a turn running then may have ended unseen.
-  const cutSessionIdsRef = useRef<Set<string>>(new Set());
   // A subscription outlives the render that attached it (it spans turns), so
   // the turn-end callbacks are read through a ref: a caller that reads React
   // state in them sees the latest value, never the one of the attach render.
@@ -393,21 +434,14 @@ export function useSessionStream({
       // goal loop) has no send to clear the finished turn's frames, which would
       // render again under the prompt the gateway stores. Clear them as a send
       // does and fetch their stored copy.
-      const outcome = liveFramesOnGatewayFrame(
-        buffer.liveEventsRef.current[storedSessionId] ?? [],
+      const outcome = buffer.receiveFrame(
+        storedSessionId,
         liveEvent,
-        buffer.storedMessages(storedSessionId),
-        {
-          working:
-            workingSessionIdsRef.current.has(storedSessionId) ||
-            waitingSessionIdsRef.current.has(storedSessionId),
-          cut: cutSessionIdsRef.current.has(storedSessionId),
-        },
+        workingSessionIdsRef.current.has(storedSessionId) ||
+          waitingSessionIdsRef.current.has(storedSessionId),
       );
-      buffer.setLiveFrames(storedSessionId, outcome.frames, liveEvent.type);
-      if (outcome.cutOver) cutSessionIdsRef.current.delete(storedSessionId);
       if (outcome.refreshKeeping) void refreshSession(storedSessionId, { keepLiveFrames: true });
-      // The ended turn's stored copy can replace it now.
+      // A turn ended unseen (a new one started): its stored copy can replace it.
       if (outcome.refreshSettling) void refreshSession(storedSessionId);
       const toolEventPhase = hermesToolEventPhase(event.type);
       if (toolEventPhase === "complete") {
@@ -526,12 +560,8 @@ export function useSessionStream({
       ].filter((sessionId) => sessionUnrestricted(sessionId) === fullMode),
     );
     if (!recoverableSessionIds.size) return;
-    // The drop may have taken a turn's terminal frame with it, and the opening
-    // of the next turn: mark where frames went missing.
-    for (const sessionId of recoverableSessionIds) {
-      cutSessionIdsRef.current.add(sessionId);
-      buffer.markCut(sessionId);
-    }
+    // Sessions whose new connection said where the runtime stands.
+    const resynced = new Set<string>();
     gatewayRecoveringRef.current.add(fullMode);
     try {
       const gateway = await gateways.ensureHermesGateway(fullMode);
@@ -543,6 +573,10 @@ export function useSessionStream({
             const resolved = await gateways.resolveRuntimeSession(sessionId, gateway, {
               forceRefresh: true,
             });
+            // The drop may have taken frames with it: the resume says whether
+            // the turn goes on, and what it streamed meanwhile (`inflight`).
+            buffer.resync(sessionId, resolved.resumed ?? null);
+            resynced.add(sessionId);
             // Re-point the subscription at the runtime the resume just minted:
             // the surviving handler filters on the id captured when it was
             // attached, so a new one would silently drop every frame.
@@ -568,13 +602,14 @@ export function useSessionStream({
     // blocker. A re-announced request flips its row back to open in the feed.
     pendingActionStore.reconcileAfterReconnect();
     for (const sessionId of recoverableSessionIds) {
-      // A session no longer working cannot still be in a turn: one the drop
-      // cut before its terminal frame is over (the poll settles working ones).
+      // No resume answered for a session no longer working: it cannot still be
+      // in a turn (the poll settles working ones).
       if (
+        !resynced.has(sessionId) &&
         !workingSessionIdsRef.current.has(sessionId) &&
         !waitingSessionIdsRef.current.has(sessionId)
       ) {
-        buffer.endRunningTurn(sessionId, "cut");
+        buffer.endRunningTurn(sessionId, "runtime");
       }
       void refreshSession(sessionId);
     }

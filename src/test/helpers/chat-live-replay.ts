@@ -1,0 +1,455 @@
+import { act, renderHook } from "@testing-library/react";
+import * as rt from "../../lib/agent-chat-runtime";
+import type { HermesGatewayClient, HermesGatewayEvent } from "../../lib/hermes-gateway";
+import type {
+  HermesGateways,
+  RuntimeSnapshot,
+} from "../../lib/hermes-control-plane/use-hermes-gateways";
+import {
+  useSessionActivity,
+  useSessionRunReconciler,
+} from "../../lib/hermes-control-plane/use-session-activity";
+import { useSessionCommands } from "../../lib/hermes-control-plane/use-session-commands";
+import {
+  useLiveEventBuffer,
+  useSessionStream,
+} from "../../lib/hermes-control-plane/use-session-stream";
+import type { FrameMark } from "../../lib/live-turn-ledger";
+import { settleLiveFrames } from "../../lib/post-turn-refresh";
+import type { HermesSessionMessage } from "../../lib/tauri";
+
+// Replays a session through the chat's session hooks themselves: the buffer,
+// the stream (a frame, a reconnection and its resume), the commands (Stop) and
+// the run reconciler (the runtime reporting a session idle) run as the chat
+// runs them, over a stand-in gateway. Only what AgentWorkspace does around
+// them is written here: the send (its pending row and `dropFinishedLiveTurns`)
+// and the fetch (`refreshHermesSession`: the mark, then `settleLiveFrames`).
+// Fetches may come back late (`async`), and an older answer than the last
+// applied is dropped, as listSessionMessagesOrdered does.
+//
+// The runtime's side is Hermes' own order: a turn opens with `message.start`
+// (two for a turn the gateway starts itself), a resume answers `running` and
+// `inflight` from the frames it sent, whether the app received them or not.
+//
+// The checks, at every step: nothing shown is lost or shortened (a text may
+// only regain an opening it lost while a socket was down: it is read as
+// "contained" only once shown after a drop), nothing is drawn twice; at the
+// end no row keeps running, no turn stays open, and the expected screen.
+// A test file that uses it mocks `@tauri-apps/api/event` and `core`.
+
+export const S = "sess";
+export const RT = "rt-1";
+export const BASE = 1_790_000_000;
+const SKEW = 1500;
+
+export type Row = HermesSessionMessage;
+export type Op =
+  | { k: "f"; type: string; payload?: Record<string, unknown> }
+  | { k: "store"; rows: Row[]; dt?: number }
+  | { k: "replace"; rows: Row[] }
+  | { k: "rewrite"; rows: Row[] }
+  | { k: "refresh"; label?: string; stale?: number }
+  | { k: "flush" }
+  | { k: "send"; text: string }
+  | { k: "stop" }
+  | { k: "settle"; reason?: string }
+  | { k: "drop" }
+  | { k: "reconnect"; resumed?: Record<string, unknown> }
+  | { k: "tick"; n: number };
+
+export type View = { seq: string[]; texts: string[] };
+
+export function view(turns: rt.AgentChatTurn[]): View {
+  const seq: string[] = [];
+  const texts: string[] = [];
+  for (const turn of turns) {
+    for (const part of turn.parts) {
+      if (turn.role === "user") {
+        if ("text" in part && part.text.trim()) seq.push(`U:${part.text.trim()}`);
+        continue;
+      }
+      if (part.type === "text" && part.text.trim()) {
+        seq.push(`A:${part.text.trim()}`);
+        texts.push(part.text.trim());
+      } else if (part.type === "tool") {
+        seq.push(`T:${part.id}:${part.status}`);
+      } else if (part.type === "notice") {
+        seq.push(`N:${part.kind}`);
+      }
+    }
+  }
+  return { seq, texts };
+}
+export const sq = (t: string) => t.replace(/\s+/g, "");
+const isTerminal = (type: string) => rt.isTerminalHermesEvent(type);
+
+export type Result = {
+  name: string;
+  anomalies: string[];
+  final: string[];
+  liveLeft: number;
+  open: boolean;
+  trace: string[];
+};
+
+type Fetch = { snap: number; keep: boolean; why: string; seq: number; mark: FrameMark };
+
+/** The hooks as the chat wires them, around a stand-in gateway. */
+function useChatHooks(model: Model) {
+  const buffer = useLiveEventBuffer({ storedMessages: () => model.all() });
+  const activity = useSessionActivity();
+  const stream = useSessionStream({
+    activity,
+    buffer,
+    gateways: model.gateways,
+    refreshSession: model.refresh,
+    sessionTitle: () => "Session",
+  });
+  const commands = useSessionCommands({
+    gateways: model.gateways,
+    activity,
+    buffer,
+    stream,
+    sessionTitle: () => "Session",
+    refreshSession: model.refresh,
+  });
+  const reconciler = useSessionRunReconciler({
+    activity,
+    liveRuntimeSessionsForModes: async () => model.runtime(),
+    runtimeSnapshotHasSession: (current, sessionId) => current.live.has(sessionId),
+    liveErrorsOfCurrentTurn: buffer.liveErrorsOfCurrentTurn,
+    transcript: () => model.all(),
+    sessionTitle: () => "Session",
+    pollEnabled: false,
+    refreshSession: model.refresh,
+    // AgentWorkspace's wiring.
+    endLiveTurn: (sessionId) => buffer.endRunningTurn(sessionId, "runtime"),
+  });
+  return { buffer, activity, stream, commands, reconciler };
+}
+
+type Model = {
+  all: () => Row[];
+  refresh: (sessionId: string, options?: { keepLiveFrames?: boolean }) => Promise<boolean>;
+  runtime: () => RuntimeSnapshot;
+  gateways: HermesGateways;
+};
+
+export async function replay(
+  name: string,
+  history: Row[],
+  ops: Op[],
+  opts: { async?: boolean; expect?: string[] } = {},
+): Promise<Result & { expected?: string[] }> {
+  let tick = 0;
+  let storage: Row[] = [...history];
+  let stored: Row[] = storage;
+  const snaps: Row[][] = [];
+  let pending: Row[] = [];
+  let connected = true;
+  let dropped = false;
+  let queue: Fetch[] = [];
+  let fetchSeq = 0;
+  let appliedSeq = 0;
+  let prev: View = { seq: [], texts: [] };
+  const shownAfterDrop = new Set<string>();
+  const anomalies: string[] = [];
+  const trace: string[] = [];
+  // Hermes' side: what a resume would answer.
+  const hermes = {
+    running: false,
+    inflight: "",
+    user: "",
+    next: "",
+    history: history.length,
+    lastStart: false,
+  };
+  let runtimeLive = true;
+  const at = () => new Date((BASE + tick) * 1000).toISOString();
+  const all = () => [...stored, ...pending];
+
+  const listeners = new Set<(event: HermesGatewayEvent) => void>();
+  const client = {
+    onEvent(listener: (event: HermesGatewayEvent) => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async request(method: string) {
+      if (method === "session.resume") return { session_id: RT };
+      return {};
+    },
+  } as unknown as HermesGatewayClient;
+  let resumeOverride: Record<string, unknown> | undefined;
+  const gateways = {
+    runtimeSessionIdsRef: { current: { [S]: RT } },
+    runtimeSessionIds: { [S]: RT },
+    ensureHermesGateway: async () => client,
+    resolveRuntimeSession: async () => ({
+      gateway: client,
+      runtimeSessionId: RT,
+      resumed: resumeOverride ?? {
+        session_id: RT,
+        running: hermes.running,
+        message_count: hermes.history,
+        inflight: hermes.running
+          ? { user: hermes.user, assistant: hermes.inflight, streaming: true }
+          : null,
+      },
+    }),
+  } as unknown as HermesGateways;
+
+  let hooks: ReturnType<typeof useChatHooks> | undefined;
+  const live = () => hooks?.buffer.liveEventsRef.current[S] ?? [];
+  const apply = (snap: Row[], keep: boolean, mark: FrameMark, seq = ++fetchSeq) => {
+    if (seq < appliedSeq) return false;
+    appliedSeq = seq;
+    stored = snap;
+    pending = pending.filter((p) => {
+      const pAt = Date.parse(String(p.timestamp));
+      return !stored.some(
+        (m) =>
+          m.role === "user" &&
+          m.content === p.content &&
+          (typeof m.timestamp !== "number" || m.timestamp * 1000 >= pAt - SKEW),
+      );
+    });
+    if (keep || !hooks) return false;
+    // AgentWorkspace.refreshHermesSession.
+    const frames = live();
+    const settled = settleLiveFrames(frames, all(), mark);
+    if (settled.frames !== frames) {
+      hooks.buffer.liveEventsRef.current = {
+        ...hooks.buffer.liveEventsRef.current,
+        [S]: settled.frames,
+      };
+    }
+    return settled.settled;
+  };
+  const model: Model = {
+    all,
+    refresh: async (_sessionId, options) => {
+      const mark = hooks?.buffer.frameMark(S) ?? { seq: 0, epoch: 0 };
+      const keep = Boolean(options?.keepLiveFrames);
+      if (opts.async) {
+        queue.push({
+          snap: snaps.length - 1,
+          keep,
+          why: keep ? "keep" : "fetch",
+          seq: ++fetchSeq,
+          mark,
+        });
+        return false;
+      }
+      return apply(storage, keep, mark);
+    },
+    runtime: () => ({
+      live: runtimeLive ? new Set([S]) : new Set(),
+      reachableModes: new Set([false]),
+    }),
+    gateways,
+  };
+  const { result } = renderHook(() => useChatHooks(model));
+  hooks = result.current;
+  const h = () => result.current;
+  const render = () =>
+    view(
+      rt.buildHermesSessionChatTurns(all(), live(), {
+        pendingMessageIds: new Set(pending.map((m) => m.id)),
+      }),
+    );
+  act(() => {
+    h().stream.attachSessionEventListener({
+      gateway: client,
+      runtimeSessionId: RT,
+      sessionDisplayTitle: "Session",
+      storedSessionId: S,
+    });
+  });
+
+  for (const [index, op] of ops.entries()) {
+    snaps.push(storage);
+    hooks = h();
+    let label = `${index}:${op.k}`;
+    if (op.k === "f") {
+      tick += 1;
+      label += ` ${op.type}`;
+      // Hermes' side.
+      if (op.type === "message.start") {
+        if (!hermes.lastStart) {
+          hermes.inflight = "";
+          // A prompt submitted runs first; the goal's own is stored as it starts.
+          hermes.user = hermes.next;
+          hermes.next = "";
+        }
+        hermes.running = true;
+      } else if (op.type === "message.delta") {
+        hermes.inflight += String(op.payload?.text ?? "");
+      } else if (isTerminal(op.type)) {
+        hermes.running = false;
+        hermes.inflight = "";
+        hermes.history = storage.length;
+      }
+      hermes.lastStart = op.type === "message.start";
+      if (!connected) label += " (PERDUE)";
+      else if (!listeners.size) label += " (écouteur retiré)";
+      else {
+        act(() => {
+          for (const listener of [...listeners]) {
+            listener({ type: op.type, session_id: RT, payload: op.payload ?? {} });
+          }
+        });
+      }
+    } else if (op.k === "tick") {
+      tick += op.n;
+    } else if (op.k === "store") {
+      const prompt = op.rows.find((r) => r.role === "user");
+      if (prompt && hermes.running && !hermes.user) hermes.user = String(prompt.content);
+      storage = [
+        ...storage,
+        ...op.rows.map((r) => ({ ...r, timestamp: r.timestamp ?? BASE + tick + (op.dt ?? 0.5) })),
+      ];
+    } else if (op.k === "replace") {
+      storage = op.rows;
+    } else if (op.k === "rewrite") {
+      act(() => h().buffer.forgetFinishedTurns(S));
+      storage = op.rows;
+      stored = op.rows;
+    } else if (op.k === "refresh") {
+      if (op.label) label += ` ${op.label}`;
+      const back = op.stale ?? 0;
+      act(() => {
+        apply(
+          snaps[Math.max(0, snaps.length - 1 - back)] ?? storage,
+          false,
+          h().buffer.frameMark(S),
+        );
+      });
+    } else if (op.k === "flush") {
+      label += ` (${queue.map((q) => q.why).join(",")})`;
+      const due = queue;
+      queue = [];
+      act(() => {
+        for (const q of due) apply(snaps[q.snap] ?? storage, q.keep, q.mark, q.seq);
+      });
+    } else if (op.k === "send") {
+      tick += 1;
+      label += ` « ${op.text} »`;
+      const id = `pending:user:${tick}`;
+      // AgentWorkspace's send: the finished turns' frames, the pending row,
+      // the subscription and the working state of runPromptTurn.
+      const working =
+        h().activity.workingSessionIdsRef.current.has(S) ||
+        h().activity.waitingSessionIdsRef.current.has(S);
+      let went = false;
+      act(() => {
+        went = h().buffer.dropFinishedLiveTurns(S, working, { id, text: op.text });
+      });
+      if (went) await act(async () => void (await model.refresh(S)));
+      pending = [...pending, { id, role: "user", content: op.text, timestamp: at() }];
+      hermes.next = op.text;
+      act(() => {
+        h().activity.setSessionWorking(S, true);
+        h().stream.attachSessionEventListener({
+          gateway: client,
+          runtimeSessionId: RT,
+          sessionDisplayTitle: "Session",
+          storedSessionId: S,
+        });
+      });
+    } else if (op.k === "stop") {
+      await act(async () => {
+        await h().commands.stopHermesSession(S);
+      });
+    } else if (op.k === "settle") {
+      label += ` ${op.reason ?? "runtime-idle"}`;
+      // The runtime does not list the session on two polls in a row.
+      runtimeLive = false;
+      for (let poll = 0; poll < 2; poll += 1) {
+        await act(async () => {
+          await h().reconciler.reconcileWorkingSessionsAgainstRuntime();
+        });
+      }
+      runtimeLive = true;
+    } else if (op.k === "drop") {
+      connected = false;
+      dropped = true;
+    } else if (op.k === "reconnect") {
+      connected = true;
+      resumeOverride = op.resumed;
+      await act(async () => {
+        await h().stream.recoverFromGatewayClose(false);
+      });
+      resumeOverride = undefined;
+    }
+    hooks = h();
+    const now = render();
+    if (dropped)
+      for (const text of now.texts) if (!prev.texts.includes(text)) shownAfterDrop.add(text);
+    for (const before of prev.texts) {
+      const kept = shownAfterDrop.has(before)
+        ? now.texts.some((text) => sq(text).includes(sq(before)))
+        : now.texts.some((text) => sq(text).startsWith(sq(before)));
+      if (!kept) anomalies.push(`${label}: PERDU « ${before.slice(0, 60)} »`);
+    }
+    for (let i = 0; i < now.texts.length; i += 1) {
+      for (let j = i + 1; j < now.texts.length; j += 1) {
+        const a = sq(now.texts[i] as string);
+        const b = sq(now.texts[j] as string);
+        if (a.length > 3 && b.length > 3 && (a.startsWith(b) || b.startsWith(a))) {
+          anomalies.push(
+            `${label}: DOUBLON « ${now.texts[i]?.slice(0, 40)} » / « ${now.texts[j]?.slice(0, 40)} »`,
+          );
+        }
+      }
+    }
+    const marks = live()
+      .map((e) => (e.turn ? (isTerminal(e.type) ? "|" : ".") : "_"))
+      .join("");
+    trace.push(`${label} | ${now.seq.join(" · ").slice(0, 600)}  {${marks}}`);
+    prev = now;
+  }
+  const running = prev.seq.filter((s) => s.endsWith(":running"));
+  if (running.length) anomalies.push(`FIN: ligne qui tourne encore ${running.join(",")}`);
+  const open = rt.turnRunning(live());
+  if (open) anomalies.push("FIN: un tour reste ouvert dans le tampon");
+  if (opts.expect && opts.expect.join(" · ") !== prev.seq.join(" · ")) {
+    anomalies.push(
+      `FIN: écran ≠ attendu\n    attendu: ${opts.expect.join(" · ")}\n    vu: ${prev.seq.join(" · ")}`,
+    );
+  }
+  return {
+    name,
+    anomalies,
+    final: prev.seq,
+    expected: opts.expect,
+    liveLeft: live().length,
+    open,
+    trace,
+  };
+}
+
+export const row = (
+  id: string,
+  role: Row["role"],
+  content: string,
+  extra: Partial<Row> = {},
+): Row => ({
+  id,
+  role,
+  content,
+  ...extra,
+});
+export const call = (id: string, name = "read_file") => ({
+  id,
+  type: "function",
+  function: { name, arguments: "{}" },
+});
+export const f = (type: string, payload: Record<string, unknown> = {}): Op => ({
+  k: "f",
+  type,
+  payload,
+});
+export const R0: Op = { k: "refresh" };
+export const U0 = row("u0", "user", "Bonjour.", { timestamp: BASE - 60 });
+export const A0 = row("a0", "assistant", "Bonjour ! Que puis-je faire ?", { timestamp: BASE - 59 });
+export const U1 = row("u1", "user", "Résume la note.", { timestamp: BASE });

@@ -23,10 +23,15 @@ import { t } from "../i18n";
 import type { HermesBridgeStatus } from "../tauri";
 import { isSessionGoneError, sessionRuntimeGoneMessage } from "./session-errors";
 
-/** What `session.create` and `session.resume` answer. */
+/** What `session.create` and `session.resume` answer. A resume of a live
+ * session also says where its turn stands (`_live_session_payload`): whether
+ * one runs, what it streamed so far (`inflight`), and the history's length. */
 export type HermesRuntimeSessionResponse = {
   session_id?: string;
   stored_session_id?: string;
+  running?: boolean;
+  message_count?: number;
+  inflight?: { user?: string; assistant?: string; streaming?: boolean } | null;
 };
 
 /** The runtime's `session.active_list`, unioned over the modes that answered,
@@ -224,7 +229,12 @@ export function useHermesGateways({
       forceRefresh?: boolean;
       acquireGateway?: (unrestricted: boolean) => Promise<HermesGatewayClient>;
     } = {},
-  ): Promise<{ gateway: HermesGatewayClient; runtimeSessionId: string }> {
+  ): Promise<{
+    gateway: HermesGatewayClient;
+    runtimeSessionId: string;
+    /** What the resume answered, when this call resumed the session. */
+    resumed?: HermesRuntimeSessionResponse;
+  }> {
     // A chat in Code mode runs in its own runtime (lot C4.1b): resumed
     // there, whatever gateway the caller held.
     const own = sessionUnrestricted(storedSessionId)
@@ -238,22 +248,24 @@ export function useHermesGateways({
         return { gateway, runtimeSessionId: cached };
       }
     }
-    const resume = async (target: HermesGatewayClient) =>
-      (
-        await target.request<HermesRuntimeSessionResponse>("session.resume", {
-          session_id: storedSessionId,
-          cols: 96,
-        })
-      ).session_id;
+    const resume = (target: HermesGatewayClient) =>
+      target.request<HermesRuntimeSessionResponse>("session.resume", {
+        session_id: storedSessionId,
+        cols: 96,
+      });
 
     let sessionGone = false;
     try {
       const resumed = await resume(gateway);
-      if (resumed) {
+      if (resumed?.session_id) {
         memoGatewaysRef.current.set(storedSessionId, gateway);
         // The home it was resumed in owns it from now on (ADR-0140).
         recordSessionHomeInBackground(storedSessionId, sessionUnrestricted(storedSessionId));
-        return { gateway, runtimeSessionId: rememberRuntimeSessionId(storedSessionId, resumed) };
+        return {
+          gateway,
+          runtimeSessionId: rememberRuntimeSessionId(storedSessionId, resumed.session_id),
+          resumed,
+        };
       }
     } catch (err) {
       if (!isSessionGoneError(messageFromError(err))) throw err;
@@ -265,14 +277,15 @@ export function useHermesGateways({
         const acquire = options.acquireGateway ?? ((mode: boolean) => ensureHermesGateway(mode));
         const sandboxedGateway = await acquire(false);
         const resumed = await resume(sandboxedGateway);
-        if (resumed) {
+        if (resumed?.session_id) {
           // The sandboxed runtime owns it: correct the record so follow-ups
           // route straight there (and the session bar stops claiming a write
           // access it does not have).
           rememberSessionMode(storedSessionId, false);
           return {
             gateway: sandboxedGateway,
-            runtimeSessionId: rememberRuntimeSessionId(storedSessionId, resumed),
+            runtimeSessionId: rememberRuntimeSessionId(storedSessionId, resumed.session_id),
+            resumed,
           };
         }
       } catch {

@@ -5301,11 +5301,19 @@ describe("AgentWorkspace", () => {
 
   it("keeps a turn the gateway chained during a socket drop apart from the turn it cut", async () => {
     // The goal loop starts the next turn while the app is disconnected: the
-    // cut turn's end and the next turn's opening frames are both lost.
+    // cut turn's end and the next turn's opening frames are both lost. The
+    // resume says a turn runs, and which (`inflight`, as Hermes 0.19 answers).
     const user = userEvent.setup();
     mocks.listHermesSessionMessages.mockResolvedValue([]);
     mocks.gatewayRequest.mockImplementation((method: string) => {
-      if (method === "session.resume") return Promise.resolve({ session_id: "runtime-session-1" });
+      if (method === "session.resume") {
+        return Promise.resolve({
+          session_id: "runtime-session-1",
+          running: true,
+          message_count: 4,
+          inflight: { user: "[Goal] Keep going.", assistant: "", streaming: true },
+        });
+      }
       return Promise.resolve({});
     });
     render(<AgentWorkspace initialSession={existingSession} />);

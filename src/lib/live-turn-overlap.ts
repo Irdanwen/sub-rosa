@@ -10,22 +10,19 @@ import type { HermesSessionMessage } from "./tauri";
 // erased.
 //
 // Each live turn is matched only with the stored rows of its own turn: the rows
-// after the prompt that opened it, up to the next live turn's prompt. The live
-// turns are counted back from the latest prompt, in Hermes' own order. Matching
-// by content alone lined a running turn up with an earlier turn that looked the
-// same (a model that numbers its tool calls per call reuses `terminal:0` every
-// turn), hid that turn's history, and settled the new reply on the old one.
-//
-// Clocks decide two things only, each where it holds:
-// - a prompt this app sent and Hermes has not stored yet is stamped on the
-//   frames' own clock, so it tells the turn it was sent during or after apart;
-// - a stored prompt Hermes wrote after a finished turn's last frame is a later
-//   prompt, but only when this app sent one after that turn (`PROMPT_SENT`
-//   marks it in the buffer). Hermes stamps a row on this machine's clock when
-//   it writes it, and a late frame only makes a turn's end later; where that
-//   fails (a compaction restamps the rows it keeps, a prompt written late, a
-//   clock that jumps), a prompt the person did send is all it can misplace.
-// Everything else goes by Hermes' order alone.
+// after its prompt, up to the next prompt. Which prompt is a turn's comes from
+// the protocol (live-turn-ledger.ts tags every frame with its turn, `E:n`), by
+// three facts, never by a clock or by what the text says:
+// - a turn that started on a prompt this app submitted runs that prompt
+//   (`prompt` on its frames: the pending row, then its stored copy);
+// - turns `E:n` and `E:m` of one connection are consecutive Hermes turns, so
+//   their prompts are `m - n` prompts apart (a turn that went on across a
+//   reconnection is turn 0 of the new connection too);
+// - Hermes stores a turn's prompt before the turn shows anything, and no later
+//   prompt before its `message.start`: a transcript fetched after the newest
+//   turn showed something ends on that turn's prompt.
+// What these settle is written on the turn's frames (`prompt`), so it holds
+// once the turns it was read from have left the buffer.
 
 /** One thing the live frames show: a text (compared with its whitespace removed,
  * since the gateway may trim chunk boundaries) or a tool row keyed by its
@@ -33,165 +30,38 @@ import type { HermesSessionMessage } from "./tauri";
 export type LivePiece = { text?: string; verbatim?: string; toolId?: string };
 type StoredPiece = { row: number; text?: string; verbatim?: string; toolId?: string };
 
-/** The live buffer cut into turns: each closed by its terminal frame, the last
- * one open while its turn still runs. */
-export type LiveTurn = { frames: LiveHermesEvent[]; closed: boolean };
+/** How a turn ended: its own `message.complete` (`clean`), a failure, the stop
+ * the app records for it, an end the protocol implied (`unseen`: a later turn
+ * started, or a reconnection found the runtime idle or on another turn), or
+ * the runtime reporting the session idle (`idle`, which a later frame of the
+ * turn can still take back). */
+export type TurnEnd = "clean" | "failed" | "stopped" | "unseen" | "idle";
 
-/** Where a live turn's stored rows are: `[start, end)` in the transcript. */
-type TurnWindow = { start: number; end: number };
+/** The live buffer cut into turns, by the turn each frame was tagged with. */
+export type LiveTurn = {
+  /** The turn's key (`E:n`); none for frames before any turn. */
+  key?: string;
+  frames: LiveHermesEvent[];
+  closed: boolean;
+  end?: TurnEnd;
+  /** The prompt row it runs, when known, and the text this app sent. */
+  prompt?: string;
+  promptText?: string;
+  /** `[epoch, n]` places the turn holds: its own, and `[E, 0]` for every later
+   * epoch it went on into. */
+  places: [number, number][];
+  /** Where in the protocol it first showed something, and where it ended. */
+  contentSeq?: number;
+  endSeq?: number;
+  endEpoch?: number;
+};
 
-/** The frames of a turn proper: what the model says or does, and what it asks. */
-const TURN_FRAME = /^(message|thinking|reasoning|tool|subagent|approval|clarify|sudo|secret)\./;
+/** Where a live turn's stored rows are: `[start, end)` in the transcript, and
+ * the prompt row it runs (`prompt`, -1 when not stored yet or unknown). */
+type TurnWindow = { start: number; end: number; prompt: number };
 
-/** A local frame the app adds to a session's buffer when the person sends a
- * prompt: it renders nothing, and says a later prompt follows what came
- * before it (see the clock note at the top). */
-export const PROMPT_SENT = "subrosa.prompt_sent";
-
-/** Marks the opening frame of a turn the gateway started on its own (a
- * finished background job, the goal loop) with the latest prompt already
- * answered at that moment: the turn's own prompt is a later one. */
-export const CHAINED_AFTER_PROMPT = "subrosa_after_prompt";
-
-function appEnded(event: LiveHermesEvent | undefined): AppEndedTurn | undefined {
-  if (event?.type !== "message.complete") return undefined;
-  const why = (event.payload as Record<string, unknown> | undefined)?.[ENDED_BY_APP];
-  return why === "stopped" || why === "lost" || why === "cut" ? why : undefined;
-}
-
-function isCut(event: LiveHermesEvent | undefined) {
-  return event?.type === CUT;
-}
-
-function toolId(event: LiveHermesEvent | undefined) {
-  if (!event?.type.startsWith("tool.")) return undefined;
-  const payload = event.payload as Record<string, unknown> | undefined;
-  const id = payload?.tool_id ?? payload?.id ?? payload?.call_id ?? payload?.tool_call_id;
-  return typeof id === "string" && id ? id : undefined;
-}
-
-/**
- * The buffer a new frame joins, or `null` when the frame has nothing left to
- * join.
- *
- * An end the app recorded is taken back only when the frame proves it belongs
- * to the turn that end closed: the turn was alive after all, and its frames
- * keep one turn rather than a second one cut from its own opening. What counts
- * as proof depends on how the turn was ended:
- * - `lost`, by the poll while the socket stayed up: no frame was missed, and a
- *   new turn always opens on `message.start`, so any frame of a turn proper
- *   proves it, except a subagent's (a background subagent reports to the
- *   session after its turn is over);
- * - `cut`, across a dropped socket: frames were missed, a new turn may have
- *   started unseen, so only a tool frame for a call the turn made proves it.
- * A turn the person stopped is never taken back.
- *
- * A normal terminal frame that comes once no turn is open (late, after the app
- * ended the turn) is dropped: the turn it ends is over and settled on its
- * stored copy.
- */
-export function bufferForFrame(
-  events: LiveHermesEvent[],
-  event: LiveHermesEvent,
-  isTerminal: (type: string) => boolean,
-): LiveHermesEvent[] | null {
-  // The last frame that says where the turn stands (a subagent's report says
-  // nothing of it: a background one comes after its turn is over).
-  let last = events.length - 1;
-  while (
-    last >= 0 &&
-    (!TURN_FRAME.test(events[last]?.type ?? "") || events[last]?.type.startsWith("subagent.")) &&
-    !isPromptSent(events[last] as LiveHermesEvent)
-  ) {
-    last -= 1;
-  }
-  const tail = events[last];
-  const ended = appEnded(tail);
-  if (ended === "lost" || ended === "cut") {
-    // The frames of the turn that end closed.
-    let start = last - 1;
-    while (start >= 0 && !isTerminal(events[start]?.type ?? "")) start -= 1;
-    const turn = events.slice(start + 1, last);
-    const cut = ended === "cut" || turn.some(isCut);
-    const id = toolId(event);
-    const proves = cut
-      ? id !== undefined && turn.some((frame) => toolId(frame) === id)
-      : TURN_FRAME.test(event.type) &&
-        event.type !== "message.start" &&
-        !event.type.startsWith("subagent.");
-    if (proves) return [...events.slice(0, last), ...events.slice(last + 1)];
-  }
-  const turnOpen = tail !== undefined && TURN_FRAME.test(tail.type) && !isTerminal(tail.type);
-  const payload = event.payload as Record<string, unknown> | undefined;
-  const cleanEnd =
-    event.type === "message.complete" &&
-    payload?.[ENDED_BY_APP] === undefined &&
-    (payload?.status === undefined || payload.status === "complete");
-  if (cleanEnd && !turnOpen && (ended !== undefined || last < 0 || isTerminal(tail?.type ?? ""))) {
-    return null;
-  }
-  return events;
-}
-
-/**
- * Marks where a session's socket dropped (`CUT`), on the buffer the app keeps:
- * frames were missed there, the running turn may have ended unseen, and a new
- * one may have started. A turn still running gets a local frame at that point,
- * holding how many prompts the app knew of; one the app had ended as lost is
- * now ended across a cut. `settleLiveFrames` resolves the mark once the stored
- * transcript says which it was.
- */
-export function bufferAtCut(
-  events: LiveHermesEvent[],
-  prompts: number,
-  at: string,
-  isTerminal: (type: string) => boolean,
-): LiveHermesEvent[] {
-  let last = events.length - 1;
-  while (last >= 0 && !TURN_FRAME.test(events[last]?.type ?? "")) last -= 1;
-  const tail = events[last];
-  if (!tail) return events;
-  if (appEnded(tail) === "lost") {
-    const payload = { ...(tail.payload as Record<string, unknown>), [ENDED_BY_APP]: "cut" };
-    return [...events.slice(0, last), { ...tail, payload }, ...events.slice(last + 1)];
-  }
-  if (isTerminal(tail.type) || events.slice(last).some(isCut)) return events;
-  return [...events, { type: CUT, session_id: "", payload: { prompts }, receivedAt: at }];
-}
-
-export function isPromptSent(event: LiveHermesEvent) {
-  return event.type === PROMPT_SENT;
-}
-
-/** Whether a stretch of frames is a turn of its own. A subagent left running
- * in the background reports to the session after its turn is over: its frames
- * alone open no turn (they render, and go at the next settle). */
-function opensTurn(turn: LiveTurn) {
-  return turn.frames.some(
-    (event) =>
-      TURN_FRAME.test(event.type) &&
-      event.type !== "message.complete" &&
-      !event.type.startsWith("subagent."),
-  );
-}
-
-/** How many prompts the app knew of when the socket dropped during this turn. */
-function promptsAtCut(turn: LiveTurn): number | undefined {
-  for (const event of turn.frames) {
-    if (!isCut(event) && appEnded(event) !== "cut") continue;
-    const prompts = (event.payload as Record<string, unknown> | undefined)?.prompts;
-    if (typeof prompts === "number") return prompts;
-  }
-  return undefined;
-}
-
-function chainedAfterPrompt(turn: LiveTurn): string | undefined {
-  for (const event of turn.frames) {
-    const after = (event.payload as Record<string, unknown> | undefined)?.[CHAINED_AFTER_PROMPT];
-    if (typeof after === "string") return after;
-  }
-  return undefined;
-}
+/** Where the protocol stood when a transcript fetch was issued. */
+export type FetchMark = { seq: number; epoch: number };
 
 /** What the chat shows of a session: the stored rows the live frames do not
  * already show, and which live texts give way to a stored copy that runs
@@ -204,7 +74,7 @@ export type LiveTurnView = {
 /** What `coveredTurns` says of one live turn. */
 export type CoveredTurn = {
   turn: LiveTurn;
-  /** It holds frames of a turn proper (not only `session.info` or a failure). */
+  /** It is a turn (not only frames before the first one). */
   opens: boolean;
   /** It ended on a normal `message.complete` (not stopped, not failed). */
   clean: boolean;
@@ -214,27 +84,12 @@ export type CoveredTurn = {
   covered: boolean;
   /** Its last text (the reply proper) is stored, word for word. */
   replyStored: boolean;
+  /** Its stored rows end the turn (or, its prompt unknown, the transcript's
+   * last turn has ended). */
+  storedEnded: boolean;
+  /** The stored prompt it runs, once known (to be written on its frames). */
+  promptId?: string;
 };
-
-/** A turn that ended on a normal `message.complete`, rather than on an error,
- * a failed completion, or the stop the app records for it. */
-function endedCleanly(turn: LiveTurn) {
-  const last = turn.frames.at(-1);
-  if (last?.type !== "message.complete") return false;
-  const payload = last.payload as Record<string, unknown> | undefined;
-  if (payload?.[ENDED_BY_APP] !== undefined) return false;
-  return payload?.status === undefined || payload.status === "complete";
-}
-
-/** Marks the `message.complete` the app records for a turn whose own terminal
- * frame will never arrive: the person stopped it (the listener goes first), or
- * the runtime finished it while the gateway was gone. Its value says which
- * (`AppEndedTurn`). It carries no text, so it renders nothing. */
-export const ENDED_BY_APP = "subrosa_ended";
-export type AppEndedTurn = "stopped" | "lost" | "cut";
-
-/** A local frame where a session's socket dropped (`bufferAtCut`). */
-export const CUT = "subrosa.cut";
 
 /** The chat runtime's own reading of each side, so the overlap sees exactly
  * what the render shows. */
@@ -243,13 +98,13 @@ export type LiveTurnOverlapDeps = {
   isTerminal: (type: string) => boolean;
   /** A prompt opens a turn; a continuation Hermes stores mid-turn does not. */
   isPrompt: (message: HermesSessionMessage) => boolean;
+  /** A prompt sent from this app and not stored yet. */
+  isPending: (message: HermesSessionMessage) => boolean;
+  /** A prompt's words as the person typed them. */
+  promptText: (message: HermesSessionMessage) => string;
   storedText: (message: HermesSessionMessage) => string;
   /** A row's tool calls as the runtime parses them (a shape it reads back). */
   toolCalls: (message: HermesSessionMessage) => { id: string }[];
-  /** When a prompt not stored yet was sent, in epoch ms (the frames' clock). */
-  pendingSentAt: (message: HermesSessionMessage) => number | undefined;
-  /** When Hermes wrote a stored row, in epoch ms (this machine's clock). */
-  rowTime: (message: HermesSessionMessage) => number | undefined;
   completedTurn: (messages: HermesSessionMessage[]) => boolean;
 };
 
@@ -261,25 +116,67 @@ function collapsed(text: string) {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function frameTime(event: LiveHermesEvent | undefined) {
-  const at = event ? Date.parse(event.receivedAt) : Number.NaN;
-  return Number.isNaN(at) ? 0 : at;
+function turnEnd(event: LiveHermesEvent): TurnEnd {
+  if (event.type !== "message.complete") return "failed";
+  const status = (event.payload as Record<string, unknown> | undefined)?.status;
+  if (status === "unseen") return "unseen";
+  if (status === "idle") return "idle";
+  if (status === "interrupted") return "stopped";
+  return status === undefined || status === "complete" ? "clean" : "failed";
+}
+
+function place(key: string): [number, number] {
+  const [epoch, n] = key.split(":").map(Number);
+  return [epoch ?? 0, n ?? 0];
 }
 
 export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
   const piecesByEvents = new WeakMap<LiveHermesEvent[], LivePiece[]>();
+  const turnsByEvents = new WeakMap<LiveHermesEvent[], LiveTurn[]>();
 
   function liveTurns(events: LiveHermesEvent[]): LiveTurn[] {
+    const cached = turnsByEvents.get(events);
+    if (cached) return cached;
     const turns: LiveTurn[] = [];
-    let current: LiveHermesEvent[] = [];
+    let current: LiveTurn | undefined;
     for (const event of events) {
-      current.push(event);
+      if (event.turn && event.turn !== current?.key) {
+        current = turns.find((turn) => turn.key === event.turn);
+        if (!current || current !== turns.at(-1)) {
+          current = { key: event.turn, frames: [], closed: false, places: [place(event.turn)] };
+          turns.push(current);
+        }
+      }
+      if (!current) {
+        current = { frames: [], closed: false, places: [] };
+        turns.push(current);
+      }
+      current.frames.push(event);
+      if (!event.turn) continue;
+      // A stored row a fetch found beats the pending row the send left.
+      if (
+        event.prompt &&
+        (!current.prompt || deps.isPending({ id: current.prompt } as HermesSessionMessage))
+      ) {
+        current.prompt = event.prompt;
+      }
+      if (event.promptText) current.promptText = event.promptText;
+      const epoch = event.epoch ?? 0;
+      if (!current.places.some(([at]) => at === epoch)) current.places.push([epoch, 0]);
       if (deps.isTerminal(event.type)) {
-        turns.push({ frames: current, closed: true });
-        current = [];
+        current.closed = true;
+        current.end = turnEnd(event);
+        current.endSeq = event.seq;
+        current.endEpoch = event.epoch;
+      } else {
+        current.closed = false;
+        current.end = undefined;
+        if (event.type !== "message.start" && current.contentSeq === undefined) {
+          current.contentSeq = event.seq;
+        }
       }
     }
-    if (current.length) turns.push({ frames: current, closed: false });
+    turnsByEvents.set(events, turns);
     return turns;
   }
 
@@ -312,72 +209,127 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     return pieces;
   }
 
-  /** Each live turn's stored rows, counted back from the latest prompt. A
-   * prompt this app sent after a live turn began is not that turn's: it is a
-   * later one (sent during or after it), so it bounds the turn instead. */
-  function turnWindows(messages: HermesSessionMessage[], turns: LiveTurn[]): TurnWindow[] {
+  /** How many prompts apart two turns are, when one connection holds both. */
+  function distance(from: LiveTurn, to: LiveTurn): number | undefined {
+    for (const [epoch, n] of from.places) {
+      const there = to.places.find(([at]) => at === epoch);
+      if (there) return there[1] - n;
+    }
+    return undefined;
+  }
+
+  /** The prompt row each turn runs (an index in `messages`), or -1. */
+  function turnPrompts(
+    messages: HermesSessionMessage[],
+    turns: LiveTurn[],
+    mark?: FetchMark,
+  ): number[] {
     const prompts: number[] = [];
     messages.forEach((message, index) => {
       if (deps.isPrompt(message)) prompts.push(index);
     });
-    const windows: TurnWindow[] = new Array(turns.length);
-    let end = messages.length;
-    let cursor = prompts.length - 1;
-    for (let index = turns.length - 1; index >= 0; index -= 1) {
-      const turn = turns[index] as LiveTurn;
-      // Frames that open no turn answer no prompt: a lone failure kept after
-      // its turn settled, or the `session.info` the gateway sends once a turn
-      // has ended. Neither may push the turn before it onto an older prompt.
-      if (!opensTurn(turn)) {
-        windows[index] = { start: 0, end: 0 };
-        continue;
+    const order = new Map(prompts.map((row, at) => [row, at]));
+    const resolved: (number | undefined)[] = turns.map(() => undefined);
+    // Not stored yet: past the transcript's last prompt.
+    const NOT_STORED = -1;
+    // 1. The prompt this app sent, or the stored row a fetch found for it.
+    turns.forEach((turn, index) => {
+      if (!turn.prompt) return;
+      const row = messages.findIndex((message) => message.id === turn.prompt);
+      if (row >= 0 && order.has(row)) resolved[index] = row;
+    });
+    // A prompt this app sent that Hermes stored since (its pending row is
+    // gone): the stored prompt with its words, after the prompt of the nearest
+    // placed turn before it and taken by no other.
+    const taken = new Set(resolved.filter((row): row is number => row !== undefined));
+    turns.forEach((turn, index) => {
+      if (resolved[index] !== undefined || !turn.promptText) return;
+      const words = collapsed(turn.promptText);
+      let after = -1;
+      for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
+        const row = resolved[earlier];
+        if (row !== undefined && row >= 0) {
+          after = row;
+          break;
+        }
       }
-      // A turn the gateway started on its own, before Hermes stored the prompt
-      // it runs on: none of the stored rows are its own yet.
-      const after = chainedAfterPrompt(turn);
-      if (after !== undefined && cursor >= 0 && messages[prompts[cursor] as number]?.id === after) {
-        windows[index] = { start: messages.length, end: messages.length };
-        continue;
-      }
-      // Likewise a turn whose start went with a dropped socket, after the turn
-      // that socket cut: its prompt is one the app does not know of yet.
-      const before = index > 0 ? promptsAtCut(turns[index - 1] as LiveTurn) : undefined;
-      if (before !== undefined && cursor < before) {
-        windows[index] = { start: messages.length, end: messages.length };
-        continue;
-      }
-      // Its first frame of its own (a send's mark may come first).
-      const startedAt = frameTime(turn.frames.find((event) => TURN_FRAME.test(event.type)));
-      // A stored prompt written after the turn ended is a later one only when
-      // the person sent a later prompt (see the clock note at the top).
-      const sentLater = turns.slice(index + 1).some((next) => next.frames.some(isPromptSent));
-      const endedAt =
-        turn.closed && sentLater ? frameTime(turn.frames.at(-1)) : Number.POSITIVE_INFINITY;
-      while (cursor >= 0) {
-        const message = messages[prompts[cursor] as number] as HermesSessionMessage;
-        const sentAt = deps.pendingSentAt(message);
-        // A prompt sent after the turn began, or one Hermes wrote after the
-        // turn had ended once a later one was sent, is a later prompt.
-        const later =
-          sentAt !== undefined ? sentAt > startedAt : (deps.rowTime(message) ?? 0) > endedAt;
-        if (!later) break;
-        end = prompts[cursor] as number;
-        cursor -= 1;
-      }
-      // A turn cut by a dropped socket knows how many prompts there were when
-      // the socket dropped: its own was the last of them, and any after it are
-      // later (the runtime moved on while the app could not see it).
-      const known = promptsAtCut(turn);
-      if (known !== undefined && known >= 1 && cursor > known - 1) {
-        end = prompts[known] as number;
-        cursor = known - 1;
-      }
-      const prompt = cursor >= 0 ? (prompts[cursor] as number) : -1;
-      windows[index] = { start: prompt + 1, end };
-      end = Math.max(prompt, 0);
-      cursor -= 1;
+      const candidates = prompts.filter(
+        (row) =>
+          !taken.has(row) &&
+          row > after &&
+          !deps.isPending(messages[row] as HermesSessionMessage) &&
+          collapsed(deps.promptText(messages[row] as HermesSessionMessage)) === words,
+      );
+      const found = after >= 0 ? candidates[0] : candidates.at(-1);
+      if (found === undefined) return;
+      resolved[index] = found;
+      taken.add(found);
+    });
+    // 2. A fetch issued after the newest turn showed something ends on its
+    // prompt (the newest stored one).
+    let newest = turns.length - 1;
+    while (newest >= 0 && !turns[newest]?.key) newest -= 1;
+    const last = turns[newest];
+    if (
+      mark &&
+      last?.key &&
+      resolved[newest] === undefined &&
+      last.contentSeq !== undefined &&
+      last.contentSeq <= mark.seq
+    ) {
+      const stored = prompts.filter(
+        (row) => !deps.isPending(messages[row] as HermesSessionMessage),
+      );
+      if (stored.length) resolved[newest] = stored.at(-1);
     }
-    return windows;
+    // 3. Turns of one connection are consecutive.
+    const propagate = () => {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        turns.forEach((turn, index) => {
+          if (resolved[index] !== undefined || !turn.key) return;
+          for (let other = 0; other < turns.length; other += 1) {
+            const known = resolved[other];
+            const anchor = turns[other] as LiveTurn;
+            if (known === undefined || other === index || !anchor.key) continue;
+            const gap = distance(anchor, turn);
+            if (gap === undefined) continue;
+            if (known === NOT_STORED) {
+              if (gap > 0) {
+                resolved[index] = NOT_STORED;
+                changed = true;
+                return;
+              }
+              continue;
+            }
+            const at = (order.get(known) ?? 0) + gap;
+            if (at < 0) continue;
+            resolved[index] = at < prompts.length ? (prompts[at] as number) : NOT_STORED;
+            changed = true;
+            return;
+          }
+        });
+      }
+    };
+    propagate();
+    return resolved.map((row) => row ?? NOT_STORED);
+  }
+
+  function turnWindows(
+    messages: HermesSessionMessage[],
+    turns: LiveTurn[],
+    mark?: FetchMark,
+  ): TurnWindow[] {
+    const rows = turnPrompts(messages, turns, mark);
+    return rows.map((prompt) => {
+      if (prompt < 0) return { start: messages.length, end: messages.length, prompt };
+      let end = prompt + 1;
+      while (end < messages.length && !deps.isPrompt(messages[end] as HermesSessionMessage)) {
+        end += 1;
+      }
+      return { start: prompt + 1, end, prompt };
+    });
   }
 
   /** The stored assistant pieces of a window, in order. */
@@ -395,7 +347,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
 
   /** Pairs each live piece with the next stored piece showing the same thing. */
   function align(messages: HermesSessionMessage[], turn: LiveTurn, window: TurnWindow) {
-    const live = liveReplyPieces(turn.frames);
+    const live = turn.key ? liveReplyPieces(turn.frames) : [];
     const pairs = new Map<number, StoredPiece>();
     if (!live.length) return { live, pairs };
     const stored = storedPieces(messages, window);
@@ -472,7 +424,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       // ended on is that reply's stored copy, worded otherwise (cut, rewritten).
       // One version is shown, the one the person read.
       const copy =
-        turn.closed && endedCleanly(turn)
+        turn.closed && turn.end === "clean"
           ? differingReplyCopy(messages, window, live, pairs)
           : undefined;
       if (copy !== undefined) {
@@ -522,7 +474,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
   function storedPromptFrom(messages: HermesSessionMessage[], from: number) {
     for (let index = from; index < messages.length; index += 1) {
       const message = messages[index] as HermesSessionMessage;
-      if (deps.isPrompt(message) && deps.pendingSentAt(message) === undefined) return true;
+      if (deps.isPrompt(message) && !deps.isPending(message)) return true;
     }
     return false;
   }
@@ -536,21 +488,25 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
    * (`hermesMessagesShowCompletedTurn`). Only then may the stored copy replace
    * the live one. A stored copy that lost the stream's spaces (the gateway
    * joins trimmed chunks) does not count, so the latest reply stays word for
-   * word. A turn stopped or failed is held to neither: Hermes will store
-   * nothing more for it, so what it stored is all there is.
+   * word. A turn stopped, failed or ended unseen is held to neither: Hermes
+   * will store nothing more for it, so what it stored is all there is. `mark`:
+   * where the protocol stood when the transcript was fetched.
    */
   function coveredTurns(
     messages: HermesSessionMessage[],
     events: LiveHermesEvent[],
+    mark?: FetchMark,
   ): CoveredTurn[] {
     const turns = liveTurns(events);
-    const windows = turnWindows(messages, turns);
+    const windows = turnWindows(messages, turns, mark);
     return turns.map((turn, index) => {
       const window = windows[index] as TurnWindow;
-      const opens = opensTurn(turn);
-      const clean = endedCleanly(turn);
+      const opens = Boolean(turn.key);
+      const clean = turn.closed && turn.end === "clean";
       const relaxed = turn.closed && !clean;
-      const laterStored = storedPromptFrom(messages, window.end);
+      const prompt = messages[window.prompt];
+      const promptId = prompt && !deps.isPending(prompt) ? prompt.id : undefined;
+      const laterStored = window.prompt >= 0 && storedPromptFrom(messages, window.end);
       const { live, pairs } = align(messages, turn, window);
       // The reply proper is the turn's last text: once it is stored word for
       // word, what is still missing is history Hermes may have summarized away.
@@ -563,102 +519,49 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
           collapsed(replyCopy.verbatim ?? "").startsWith(
             collapsed(live[replyIndex]?.verbatim ?? ""),
           ));
+      const storedEnded = deps.completedTurn(
+        window.prompt >= 0 ? messages.slice(0, window.end) : messages,
+      );
+      const result = {
+        turn,
+        opens,
+        clean,
+        laterStored,
+        replyStored,
+        storedEnded,
+        promptId,
+      };
+      if (window.prompt < 0 && live.length) return { ...result, covered: false };
       let lastRow = -1;
       for (const [pieceIndex, piece] of live.entries()) {
         const stored = pairs.get(pieceIndex);
-        if (!stored) return { turn, opens, clean, laterStored, covered: false, replyStored };
+        if (!stored) return { ...result, covered: false };
         if (piece.verbatim !== undefined) {
           const holds =
             relaxed || collapsed(stored.verbatim ?? "").startsWith(collapsed(piece.verbatim));
-          if (!holds) return { turn, opens, clean, laterStored, covered: false, replyStored };
+          if (!holds) return { ...result, covered: false };
           lastRow = Math.max(lastRow, stored.row);
         }
       }
-      if (lastRow < 0 || relaxed)
-        return { turn, opens, clean, laterStored, covered: true, replyStored };
+      if (lastRow < 0 || relaxed) return { ...result, covered: true };
       // The turn's own stored rows must end it (an empty reply is a row too).
-      const covered = deps.completedTurn(messages.slice(0, window.end));
-      return { turn, opens, clean, laterStored, covered, replyStored };
+      return { ...result, covered: deps.completedTurn(messages.slice(0, window.end)) };
     });
   }
 
-  /** Whether the buffer ends on a turn proper that has not ended. */
+  /** Whether the buffer ends on a turn that has not ended. */
   function turnRunning(events: LiveHermesEvent[]) {
-    const last = liveTurns(events).at(-1);
-    return Boolean(last && !last.closed && opensTurn(last));
-  }
-
-  /**
-   * The prompt a turn the gateway starts on its own comes after. Hermes 0.19
-   * sends such a turn's `message.start` before it writes the prompt, so it is
-   * the latest prompt the app knows of when a finished turn is still in the
-   * buffer (that turn's, even if its reply was not read yet); with none, it is
-   * the latest one answered (a prompt with no reply yet is this turn's own,
-   * when the poll settled the run before its first frame).
-   */
-  function promptBeforeChainedTurn(messages: HermesSessionMessage[], events: LiveHermesEvent[]) {
-    const finished = liveTurns(events).some((turn) => turn.closed && opensTurn(turn));
-    let latest: string | undefined;
-    let answered: string | undefined;
-    for (const message of messages) {
-      if (deps.isPrompt(message)) latest = message.id;
-      else if (message.role === "assistant" && latest) answered = latest;
-    }
-    return finished ? latest : answered;
-  }
-
-  /** How many prompts a transcript holds (stored and sent). */
-  function promptCount(messages: HermesSessionMessage[]) {
-    return messages.filter((message) => deps.isPrompt(message)).length;
-  }
-
-  /**
-   * The buffer once its last cut mark (`bufferAtCut`) is read against the
-   * transcript. A prompt the app did not know of at the cut means the runtime
-   * moved on during it: the cut turn ended there, and the frames after the mark
-   * open the next turn. Otherwise it waits: until the turn ends, a later
-   * prompt is the only sign the runtime moved on. A prompt the person sent after
-   * the cut does not count until Hermes stores it, and Hermes stores a queued
-   * prompt only once the turn before it is over.
-   */
-  function resolveCut(events: LiveHermesEvent[], messages: HermesSessionMessage[]) {
-    let index = -1;
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      if (isCut(events[i])) {
-        index = i;
-        break;
-      }
-    }
-    if (index < 0) return events;
-    const after = events.slice(index + 1);
-    if (after.some((event) => deps.isTerminal(event.type))) return events;
-    const mark = events[index] as LiveHermesEvent;
-    const known = Number((mark.payload as Record<string, unknown>)?.prompts ?? 0);
-    const cutAt = Date.parse(mark.receivedAt);
-    const prompts = messages.filter((message) => {
-      if (!deps.isPrompt(message)) return false;
-      const sentAt = deps.pendingSentAt(message);
-      return sentAt === undefined || !(sentAt > cutAt);
-    }).length;
-    if (prompts > known) {
-      const end: LiveHermesEvent = {
-        type: "message.complete",
-        session_id: events[index]?.session_id ?? "",
-        payload: { [ENDED_BY_APP]: "cut", prompts: known },
-        receivedAt: events[index]?.receivedAt ?? new Date(0).toISOString(),
-      };
-      return [...events.slice(0, index), end, ...after];
-    }
-    return events;
+    const last = liveTurns(events)
+      .filter((turn) => turn.key)
+      .at(-1);
+    return Boolean(last && !last.closed);
   }
 
   return {
+    liveTurns,
     liveReplyPieces,
     coveredTurns,
     turnRunning,
     liveTurnView,
-    resolveCut,
-    promptCount,
-    promptBeforeChainedTurn,
   };
 }

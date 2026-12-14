@@ -1,0 +1,326 @@
+import { describe, expect, it } from "vitest";
+import type { LiveHermesEvent } from "../lib/agent-chat-runtime";
+import {
+  ledgerEnd,
+  ledgerFromFrames,
+  ledgerOnFrame,
+  ledgerResync,
+  ledgerSend,
+  type ResumePayload,
+  type TurnLedger,
+} from "../lib/live-turn-ledger";
+
+// The turn a live frame belongs to comes from the protocol alone
+// (live-turn-ledger.ts): `E:n`, the connection epoch and the number of the
+// turn's `message.start`. Each rule here is one the module's header states.
+
+const S = "rt";
+const fresh = (): TurnLedger => ({ epoch: 0, starts: 0, seq: 0 });
+type State = { ledger: TurnLedger; frames: LiveHermesEvent[]; refreshes: string[] };
+
+function run(
+  steps: (
+    | [string, Record<string, unknown>?]
+    | { resync: ResumePayload | null }
+    | { end: "stopped" | "runtime" }
+    | { send: string }
+  )[],
+  options: { working?: boolean; state?: State } = {},
+): State {
+  let { ledger, frames, refreshes } = options.state ?? {
+    ledger: fresh(),
+    frames: [],
+    refreshes: [],
+  };
+  refreshes = [...refreshes];
+  for (const step of steps) {
+    if (Array.isArray(step)) {
+      const [type, payload] = step;
+      const outcome = ledgerOnFrame(
+        ledger,
+        frames,
+        { type, session_id: S, payload: payload ?? {}, receivedAt: new Date().toISOString() },
+        { working: options.working ?? true, stored: [] },
+      );
+      ({ ledger, frames } = outcome);
+      if (outcome.refreshKeeping) refreshes.push("keeping");
+      if (outcome.refreshSettling) refreshes.push("settling");
+    } else if ("resync" in step) {
+      ({ ledger, frames } = ledgerResync(ledger, frames, step.resync));
+    } else if ("end" in step) {
+      const ended = ledgerEnd(ledger, frames, step.end);
+      if (ended) ({ ledger, frames } = ended);
+    } else {
+      ledger = ledgerSend(ledger, { id: `pending:${step.send}`, text: step.send });
+    }
+  }
+  return { ledger, frames, refreshes };
+}
+
+const turnsOf = (frames: LiveHermesEvent[]) => frames.map((frame) => frame.turn ?? "-");
+const textOf = (frames: LiveHermesEvent[], turn: string) =>
+  frames
+    .filter((frame) => frame.turn === turn && frame.type === "message.delta")
+    .map((frame) => String((frame.payload as { text?: string }).text))
+    .join("");
+
+describe("the turn a frame belongs to", () => {
+  it("opens a turn on message.start, and one turn on two in a row", () => {
+    const { frames } = run([
+      ["message.start"],
+      ["message.delta", { text: "Un." }],
+      ["message.complete", { text: "Un." }],
+      ["message.start"],
+      ["message.start"],
+      ["message.delta", { text: "Deux." }],
+    ]);
+    expect(turnsOf(frames)).toEqual(["0:1", "0:1", "0:1", "0:2", "0:2", "0:2"]);
+  });
+
+  it("ends the open turn unseen when the next one starts, and asks for a fetch", () => {
+    const { frames, refreshes } = run([
+      ["message.start"],
+      ["message.delta", { text: "Un." }],
+      ["message.start"],
+    ]);
+    const end = frames.find((frame) => frame.type === "message.complete");
+    expect(end).toMatchObject({ turn: "0:1", payload: { status: "unseen" } });
+    expect(refreshes).toEqual(["settling"]);
+  });
+
+  it("drops what finished turns left when the gateway starts a turn itself", () => {
+    const { refreshes } = run(
+      [
+        ["message.start"],
+        ["message.delta", { text: "Un." }],
+        ["message.complete", { text: "Un.", status: "error" }],
+        ["message.start"],
+      ],
+      { working: false },
+    );
+    expect(refreshes).toEqual(["keeping"]);
+  });
+
+  it("keeps a subagent's frames out of every turn", () => {
+    const { frames, ledger } = run([
+      ["message.start"],
+      ["message.complete", { text: "Fini." }],
+      ["subagent.progress", { subagent_id: "fond" }],
+      ["subagent.complete", { subagent_id: "fond" }],
+    ]);
+    expect(turnsOf(frames)).toEqual(["0:1", "0:1", "-", "-"]);
+    expect(ledger.open).toBeUndefined();
+  });
+
+  it("ignores a frame of a turn after its own end (a replay), keeps a failure", () => {
+    const { frames } = run([
+      ["message.start"],
+      ["message.complete", { text: "Fini." }],
+      ["message.delta", { text: "rejoué" }],
+      ["message.complete", { text: "Fini." }],
+      ["error", { message: "upstream failed" }],
+    ]);
+    expect(frames.map((frame) => frame.type)).toEqual([
+      "message.start",
+      "message.complete",
+      "error",
+    ]);
+    expect(frames.at(-1)?.turn).toBeUndefined();
+  });
+
+  it("plays a frame after the runtime reported the session idle in that turn", () => {
+    const { frames, ledger } = run([
+      ["message.start"],
+      ["message.delta", { text: "Un" }],
+      { end: "runtime" },
+      ["message.delta", { text: " deux." }],
+    ]);
+    expect(ledger.open).toBe("0:1");
+    expect(frames.some((frame) => frame.type === "message.complete")).toBe(false);
+    expect(textOf(frames, "0:1")).toBe("Un deux.");
+  });
+
+  it("lets the turn's own end replace the one the app recorded as idle", () => {
+    const { frames } = run([
+      ["message.start"],
+      ["message.delta", { text: "Un." }],
+      { end: "runtime" },
+      ["message.complete", { text: "Un.", status: "complete" }],
+    ]);
+    const ends = frames.filter((frame) => frame.type === "message.complete");
+    expect(ends).toHaveLength(1);
+    expect(ends[0]?.payload).toMatchObject({ status: "complete" });
+  });
+
+  it("never takes back a stop", () => {
+    const { frames, ledger } = run([
+      ["message.start"],
+      ["message.delta", { text: "Un" }],
+      { end: "stopped" },
+      ["message.delta", { text: " deux." }],
+    ]);
+    expect(ledger.open).toBeUndefined();
+    expect(textOf(frames, "0:1")).toBe("Un");
+    expect(frames.at(-1)?.payload).toMatchObject({ status: "interrupted" });
+  });
+
+  it("runs the prompt this app submitted in the next turn, on every frame of it", () => {
+    const { frames } = run([
+      { send: "Résume." },
+      ["message.start"],
+      ["message.delta", { text: "Voici." }],
+      ["message.complete", { text: "Voici." }],
+      ["message.start"],
+      ["message.start"],
+    ]);
+    expect(frames.filter((frame) => frame.turn === "0:1").map((frame) => frame.prompt)).toEqual([
+      "pending:Résume.",
+      "pending:Résume.",
+      "pending:Résume.",
+    ]);
+    expect(frames.filter((frame) => frame.turn === "0:2").every((frame) => !frame.prompt)).toBe(
+      true,
+    );
+  });
+
+  it("opens the submitted prompt's turn on its first frame when its start did not come", () => {
+    const { frames } = run([
+      ["message.start"],
+      ["message.complete", { text: "Un." }],
+      { send: "Et ensuite ?" },
+      ["thinking.delta", { text: "Je regarde." }],
+    ]);
+    expect(frames.at(-1)).toMatchObject({ turn: "0:2", prompt: "pending:Et ensuite ?" });
+  });
+
+  it("carries the ledger over a remount from the frames", () => {
+    const { frames } = run([["message.start"], ["message.delta", { text: "Un" }]]);
+    const ledger = ledgerFromFrames(frames);
+    expect(ledger).toMatchObject({ epoch: 0, starts: 1, open: "0:1" });
+    const next = run([["message.delta", { text: " deux." }]], {
+      state: { ledger, frames, refreshes: [] },
+    });
+    expect(textOf(next.frames, "0:1")).toBe("Un deux.");
+  });
+});
+
+describe("a reconnection", () => {
+  const opened = () =>
+    run([
+      { send: "Résume la note." },
+      ["message.start"],
+      ["message.delta", { text: "Voici le résumé : trois " }],
+    ]);
+
+  it("goes on with the open turn and gives back what it streamed meanwhile", () => {
+    // The recorded resume of Hermes 0.19 (hermes-v0.19-drop-and-chain).
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            message_count: 0,
+            inflight: {
+              user: "Résume la note.",
+              assistant: "Voici le résumé : trois points clés, puis la con",
+              streaming: true,
+            },
+          },
+        },
+        ["message.delta", { text: "clusion." }],
+      ],
+      { state: opened() },
+    );
+    expect(state.ledger).toMatchObject({ epoch: 1, open: "0:1" });
+    expect(textOf(state.frames, "0:1")).toBe(
+      "Voici le résumé : trois points clés, puis la conclusion.",
+    );
+    expect(state.frames.at(-1)?.epoch).toBe(1);
+  });
+
+  it("gives back no text that crosses a tool step", () => {
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            inflight: {
+              user: "Résume la note.",
+              assistant: "Voici le résumé : trois points.\n\nEnsuite",
+            },
+          },
+        },
+      ],
+      { state: opened() },
+    );
+    expect(textOf(state.frames, "0:1")).toBe("Voici le résumé : trois ");
+    expect(state.ledger.open).toBe("0:1");
+  });
+
+  it("ends the open turn unseen when the runtime runs another one", () => {
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            inflight: { user: "[Continuing toward your standing goal]", assistant: "Je continue" },
+          },
+        },
+        ["message.delta", { text: " avec la suite." }],
+      ],
+      { state: opened() },
+    );
+    const end = state.frames.find((frame) => frame.type === "message.complete");
+    expect(end).toMatchObject({ turn: "0:1", epoch: 0, payload: { status: "unseen" } });
+    expect(state.frames.at(-1)?.turn).toBe("1:0");
+  });
+
+  it("ends the open turn unseen when the runtime is idle, and ignores a frame without a start", () => {
+    const state = run(
+      [{ resync: { running: false, message_count: 4 } }, ["message.delta", { text: "x" }]],
+      { state: opened() },
+    );
+    expect(state.ledger.open).toBeUndefined();
+    expect(state.frames.at(-1)).toMatchObject({ type: "message.complete", turn: "0:1" });
+  });
+
+  it("tells the same turn from another by message_count when no turn ended since the last resume", () => {
+    let state = run(
+      [
+        {
+          resync: {
+            running: true,
+            message_count: 6,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois points" },
+          },
+        },
+      ],
+      { state: opened() },
+    );
+    expect(state.ledger.open).toBe("0:1");
+    // No end seen since: an unchanged count is the same turn, whatever text.
+    state = run(
+      [{ resync: { running: true, message_count: 6, inflight: { assistant: "autre chose" } } }],
+      { state },
+    );
+    expect(state.ledger.open).toBe("0:1");
+    // A changed count: the turn ended meanwhile.
+    state = run(
+      [{ resync: { running: true, message_count: 8, inflight: { assistant: "Voici le résumé" } } }],
+      { state },
+    );
+    expect(state.ledger.open).toBeUndefined();
+  });
+
+  it("takes a resume that says nothing of the turn as no answer", () => {
+    const state = run([{ resync: { message_count: 2 } }], { state: opened() });
+    expect(state.ledger).toMatchObject({ epoch: 1, open: "0:1" });
+  });
+
+  it("forgets a prompt submitted before the drop (its turn may have run unseen)", () => {
+    const state = run([{ send: "Merci." }, { resync: null }, ["message.start"]], {
+      state: run([["message.start"], ["message.complete", { text: "Un." }]]),
+    });
+    expect(state.frames.at(-1)?.prompt).toBeUndefined();
+  });
+});

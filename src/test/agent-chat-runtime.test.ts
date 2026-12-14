@@ -1,3 +1,4 @@
+import { ledgerOnFrame, type TurnLedger } from "../lib/live-turn-ledger";
 import { liveFramesForNewPrompt } from "../lib/post-turn-refresh";
 import { describe, expect, it } from "vitest";
 import { PRODUCT_NAME } from "../lib/branding";
@@ -2336,10 +2337,27 @@ describe("live frames across a new prompt", () => {
     expect(liveFramesForNewPrompt(events, stored, { turnInProgress: false })).toEqual([]);
   });
 
+  // As the stream hook takes them: each frame tagged with its turn.
+  const tagged = (events: LiveHermesEvent[]) => {
+    let ledger: TurnLedger = { epoch: 0, starts: 0, seq: 0 };
+    let frames: LiveHermesEvent[] = [];
+    for (const event of events) {
+      ({ ledger, frames } = ledgerOnFrame(ledger, frames, event, { working: true, stored: [] }));
+    }
+    return frames;
+  };
+
   it("keeps only the running turn's frames for a steer", () => {
-    const running = [frame("message.start"), frame("tool.start")];
-    const events = [frame("message.start"), frame("message.complete"), ...running];
-    expect(liveFramesForNewPrompt(events, storedNext, { turnInProgress: true })).toEqual(running);
+    const events = tagged([
+      frame("message.start"),
+      frame("message.complete"),
+      frame("message.start"),
+      frame("tool.start"),
+    ]);
+    const running = events.slice(2);
+    // The finished turn's reply ("x") is stored after its prompt.
+    const placed = [...events.slice(0, 2).map((event) => ({ ...event, prompt: "u0" })), ...running];
+    expect(liveFramesForNewPrompt(placed, storedNext, { turnInProgress: true })).toEqual(running);
     // Nothing to drop: the same array comes back, so callers can skip a render.
     expect(liveFramesForNewPrompt(running, stored, { turnInProgress: true })).toBe(running);
   });
@@ -2347,12 +2365,21 @@ describe("live frames across a new prompt", () => {
   it("keeps only a turn the gateway chained after a finished one", () => {
     // Nothing was sent from the app: the gateway started the next turn itself
     // (a finished background job). Its first frame may already be buffered.
-    const finished = [frame("message.start"), frame("message.delta"), frame("message.complete")];
-    const chained = [frame("message.start"), frame("tool.start")];
+    const events = tagged([
+      frame("message.start"),
+      frame("message.delta"),
+      frame("message.complete"),
+      frame("message.start"),
+      frame("tool.start"),
+    ]);
+    const finished = events.slice(0, 3);
+    const chained = events.slice(3);
+    // The finished turn's reply ("x") is stored after its prompt: it goes.
+    const placed = finished.map((event) => ({ ...event, prompt: "u0" }));
     expect(
-      liveFramesForNewPrompt([...finished, ...chained], storedNext, { turnInProgress: true }),
+      liveFramesForNewPrompt([...placed, ...chained], storedNext, { turnInProgress: true }),
     ).toEqual(chained);
-    expect(liveFramesForNewPrompt(finished, stored, { turnInProgress: true })).toEqual([]);
+    expect(liveFramesForNewPrompt(placed, stored, { turnInProgress: true })).toEqual([]);
   });
 
   it("keeps an error only until the user sends past it", () => {

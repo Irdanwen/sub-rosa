@@ -68,7 +68,7 @@ each from its file.
 
 | Hook | Owns |
 | --- | --- |
-| `useLiveEventBuffer` (`use-session-stream.ts`) | The live frames per session. A streamed delta is published on the next animation frame, anything else at once. `pushLiveEvent`, `dropFinishedLiveTurns`, `liveErrorsOfCurrentTurn`. |
+| `useLiveEventBuffer` (`use-session-stream.ts`) | The live frames per session. A streamed delta is published on the next animation frame, anything else at once. `receiveFrame` tags each gateway frame with its turn from the protocol (live-turn-ledger.ts), `resync` takes a reconnection's resume, `pushLiveEvent`, `dropFinishedLiveTurns`, `endRunningTurn`, `liveErrorsOfCurrentTurn`. |
 | `useSessionStream` (`use-session-stream.ts`) | One gateway subscription per session, scoped to the session and not the turn (ADR-0016). Every frame goes through `classifyHermesEvent` into the trace, unsupported, pending-action, activity, artifact and background stores; the steer delivery guarantee; `recoverFromGatewayClose`. What a surface does when a turn ends is passed as callbacks. |
 | `useSessionActivity` (`use-session-activity.ts`) | Working, waiting and in-tool-call sessions, as state for rendering and refs for handlers. |
 | `useSessionRunReconciler` (`use-session-activity.ts`) | ADR-0016's settlement rule: only `session.active_list` ends a run (two misses), the transcript only when the runtime cannot be asked; the 2.5 s poll of working sessions. |

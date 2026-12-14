@@ -1649,7 +1649,7 @@ export function AgentWorkspace({
       hermesSessionItemsRef.current.find((session) => session.id === sessionId)?.title,
     pollEnabled: bridge.running,
     refreshSession: refreshHermesSession,
-    endLiveTurn: (sessionId) => liveEventBuffer.endRunningTurn(sessionId, "lost"),
+    endLiveTurn: (sessionId) => liveEventBuffer.endRunningTurn(sessionId, "runtime"),
   });
   const hydratedTaskIdsRef = useRef<Set<string>>(new Set());
   // Tasks whose hydration fetch has resolved (hydratedTaskIdsRef only says
@@ -4787,12 +4787,15 @@ export function AgentWorkspace({
       waitingSessionIdsRef.current.has(storedSessionId);
     // Hermes never stores a failure: kept aside for a rejected send to put back.
     const liveErrorsBeforeSend = liveErrorsOfCurrentTurn(storedSessionId);
+    const pendingId = optimisticSession?.userMessage.id ?? `pending:user:${Date.now()}`;
     // The reply those frames showed may not be stored yet: fetch it now, not at the next poll.
-    if (dropFinishedLiveTurns(storedSessionId, turnInProgress, true)) {
+    // The next turn runs this prompt (`/image` submits none).
+    const sent = options?.skipPrompt ? undefined : { id: pendingId, text: displayContent };
+    if (dropFinishedLiveTurns(storedSessionId, turnInProgress, sent)) {
       void refreshHermesSession(storedSessionId);
     }
     const pendingUserMessage: HermesSessionMessage = {
-      id: optimisticSession?.userMessage.id ?? `pending:user:${Date.now()}`,
+      id: pendingId,
       role: "user",
       content: displayContent,
       timestamp: createdAt,
@@ -4971,6 +4974,8 @@ export function AgentWorkspace({
     options?: { keepLiveFrames?: boolean },
   ): Promise<boolean> {
     try {
+      // Where the protocol stood when the fetch left (settleLiveFrames).
+      const mark = liveEventBuffer.frameMark(sessionId);
       const messages = await listSessionMessagesOrdered(sessionId);
       if (!messages) return false;
       const retainedPending = retainUnpersistedPendingMessages(
@@ -5004,7 +5009,7 @@ export function AgentWorkspace({
       // (ADR-0012: "the chat just stops"). Dropping them on the first stored
       // assistant row erased the answer as it streamed.
       const frames = liveEventsRef.current[sessionId] ?? [];
-      const live = settleLiveFrames(frames, combined);
+      const live = settleLiveFrames(frames, combined, mark);
       if (live.frames !== frames && !options?.keepLiveFrames) {
         liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: live.frames };
         liveEventsPublisher.flush();

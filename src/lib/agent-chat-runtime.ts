@@ -36,11 +36,20 @@ import {
   ruleApprovalDescription,
 } from "./code/rule-approval";
 import { toolActivityLabel } from "./agent-tool-labels";
-import { bufferForFrame, CUT, createLiveTurnOverlap } from "./live-turn-overlap";
+import { createLiveTurnOverlap } from "./live-turn-overlap";
 import type { ToolCallSource } from "./code/tool-rows";
 
 export type LiveHermesEvent = HermesGatewayEvent & {
   receivedAt: string;
+  /** The turn the frame belongs to, `E:n` (live-turn-ledger.ts); none for a
+   * frame of no turn (a subagent's report, `session.info`, a local frame). */
+  turn?: string;
+  /** The connection epoch it arrived on, and its place in the protocol. */
+  epoch?: number;
+  seq?: number;
+  /** The prompt row its turn runs, once known, and the words this app sent. */
+  prompt?: string;
+  promptText?: string;
 };
 
 export type AgentChatTextPart = {
@@ -378,23 +387,15 @@ const liveTurnOverlap = createLiveTurnOverlap({
   isPrompt: (message) =>
     message.role === "user" &&
     !resolveHermesMessageText(message).trimStart().startsWith("[System:"),
+  // A prompt sent from this app and not stored yet (see `pendingMessageIds`).
+  isPending: (message) => message.id.startsWith("pending:"),
+  promptText: (message) => displayedComposerUserMessageText(resolveHermesMessageText(message)),
   storedText: (message) => displayContentForHermesMessage(message),
   toolCalls: (message) => parseToolCalls(message.tool_calls),
-  // A prompt sent from this app and not stored yet (see `pendingMessageIds`).
-  rowTime: (message) => messageTimeMs(message),
-  pendingSentAt: (message) =>
-    message.id.startsWith("pending:") ? messageTimeMs(message) : undefined,
   completedTurn: (messages) => hermesMessagesShowCompletedTurn(messages),
 });
 const liveTurnView = liveTurnOverlap.liveTurnView;
-export const {
-  liveReplyPieces,
-  coveredTurns,
-  turnRunning,
-  resolveCut,
-  promptCount,
-  promptBeforeChainedTurn,
-} = liveTurnOverlap;
+export const { liveTurns, liveReplyPieces, coveredTurns, turnRunning } = liveTurnOverlap;
 
 // A turn that stopped mid agent-loop leaves the transcript ending on a tool
 // result the model never responded to: the follow-up model call failed and the
@@ -685,12 +686,17 @@ function appendLiveHermesEvents(
   // back into it instead of duplicating the text as a second turn.
   let lastInterimAssistant: AgentChatTurn | null = null;
   const toolCreatedTurns = new Set<AgentChatTurn>();
-  // Frames went missing where a socket dropped (CUT): what streams after it
-  // starts a text of its own, and does not run on from the text before; a
-  // sealed commentary after it is read against that text alone (what came
-  // before may be another message whose seal was lost).
-  let afterCut = false;
+  // Frames went missing where a socket dropped (a turn that went on into a new
+  // connection epoch, live-turn-ledger.ts): what streams after it starts a
+  // text of its own, unless the reconnection gave back the missed text (an
+  // `inflight` delta); a sealed commentary after it is read against that text
+  // alone (what came before may be another message whose seal was lost).
+  const epochOfTurn = new Map<string, number>();
   const textsAfterCut = new WeakSet<AgentChatPart>();
+  // Turns that went on across a dropped socket: the seal of a commentary may
+  // have gone with it, so their final text is read against what follows their
+  // last tool row alone (Hermes' final reply is the text after its last step).
+  const turnsAcrossCut = new Set<string>();
   const sealSinceCut = (turn: AgentChatTurn, sealed: string) => {
     let at = turn.parts.length - 1;
     while (at >= 0 && !textsAfterCut.has(turn.parts[at] as AgentChatPart)) at -= 1;
@@ -732,21 +738,22 @@ function appendLiveHermesEvents(
       continue;
     }
 
-    if (event.type === CUT) {
-      afterCut = true;
-      continue;
-    }
+    const lastEpoch = event.turn ? epochOfTurn.get(event.turn) : undefined;
+    const afterCut =
+      lastEpoch !== undefined && event.epoch !== undefined && event.epoch !== lastEpoch;
+    if (event.turn && event.epoch !== undefined) epochOfTurn.set(event.turn, event.epoch);
+    if (afterCut && event.turn) turnsAcrossCut.add(event.turn);
 
     if (event.type === "message.delta") {
       currentAssistant ??= createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);
       currentAssistant.status = "running";
-      if (afterCut) {
+      const missedText = (event.payload as Record<string, unknown> | undefined)?.inflight === true;
+      if (afterCut && !missedText) {
         const fresh: AgentChatTextPart = { type: "text", text: "", status: "running" };
         currentAssistant.parts.push(fresh);
         textsAfterCut.add(fresh);
       }
-      afterCut = false;
-      appendAssistantTextPart(currentAssistant.parts, deltaEventText(event), "running");
+      appendStreamedText(currentAssistant.parts, deltaEventText(event));
       continue;
     }
 
@@ -806,6 +813,16 @@ function appendLiveHermesEvents(
         // partially streamed text is superseded along with it.
         currentAssistant.parts = currentAssistant.parts.filter((part) => part.type !== "text");
         currentAssistant.parts.push(notice);
+      } else if (text && event.turn && turnsAcrossCut.has(event.turn)) {
+        let at = currentAssistant.parts.length - 1;
+        while (at >= 0) {
+          const part = currentAssistant.parts[at] as AgentChatPart;
+          if (part.type === "tool" && !isSubagentPart(part)) break;
+          at -= 1;
+        }
+        const since = currentAssistant.parts.slice(at + 1);
+        completeAssistantTextPart(since, text);
+        currentAssistant.parts = [...currentAssistant.parts.slice(0, at + 1), ...since];
       } else if (text) {
         completeAssistantTextPart(currentAssistant.parts, text);
       }
@@ -1173,6 +1190,24 @@ function lastAssistantTurn(turns: AgentChatTurn[]) {
   return undefined;
 }
 
+/** A streamed text runs on in the text it continues, even past a subagent's
+ * row: a subagent reports whenever it likes (a background one, after its
+ * turn), and its row must not cut the reply in two. */
+function appendStreamedText(parts: AgentChatPart[], delta: string) {
+  let at = parts.length - 1;
+  while (at >= 0 && isSubagentPart(parts[at] as AgentChatPart)) at -= 1;
+  const text = parts[at];
+  if (at < parts.length - 1 && text?.type === "text" && text.status === "running" && delta) {
+    text.text += delta;
+    return;
+  }
+  appendAssistantTextPart(parts, delta, "running");
+}
+
+function isSubagentPart(part: AgentChatPart) {
+  return part.type === "tool" && part.id.startsWith("subagent:");
+}
+
 function appendAssistantTextPart(
   parts: AgentChatPart[],
   delta: string,
@@ -1512,19 +1547,20 @@ export const HERMES_LIVE_EVENT_LIMIT = 200;
  * reads it, and on a merged frame it would describe only the last chunk.
  */
 export function appendLiveHermesEvent(
-  buffered: LiveHermesEvent[],
+  events: LiveHermesEvent[],
   event: LiveHermesEvent,
 ): LiveHermesEvent[] {
-  // A frame of a turn the app ended as lost takes that end back; a late end
-  // of a turn already over is dropped (live-turn-overlap.ts).
-  const events = bufferForFrame(buffered, event, isTerminalHermesEvent);
-  if (!events) return buffered;
   const previous = events.at(-1);
+  // Never across two turns or two connections, nor into the text a
+  // reconnection gave back (it reads as one, live-turn-ledger.ts).
   if (
     previous &&
     isCompactableDelta(event) &&
     previous.type === event.type &&
     previous.session_id === event.session_id &&
+    previous.turn === event.turn &&
+    previous.epoch === event.epoch &&
+    (previous.payload as Record<string, unknown> | undefined)?.inflight !== true &&
     liveEventMessageId(previous) === liveEventMessageId(event)
   ) {
     const {
@@ -1539,8 +1575,10 @@ export function appendLiveHermesEvent(
     const merged: LiveHermesEvent = {
       ...event,
       payload: { ...rest, [key]: deltaEventText(previous) + deltaEventText(event) },
-      // Keep the opening frame's timestamp so the turn's start time is stable.
+      // Keep the opening frame's timestamp so the turn's start time is stable,
+      // and its place in the protocol (where the turn first showed text).
       receivedAt: previous.receivedAt,
+      ...(previous.seq !== undefined ? { seq: previous.seq } : {}),
     };
     return [...events.slice(0, -1), merged];
   }
