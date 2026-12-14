@@ -411,7 +411,10 @@ function findLastIndex<T>(list: T[], test: (item: T) => boolean) {
  * history when the turn ends) and a changed one that it is not. Otherwise its
  * prompt, when the app knows it (`inflight.user` is the running turn's), and
  * the text: everything the open turn streamed must open `inflight.assistant`
- * (or be in it, when the buffer no longer holds the turn's start).
+ * (or be in it, when the buffer no longer holds the turn's start). A turn
+ * that streamed no text is never read as the one running: nothing tells it
+ * from another (a goal's turns all run the same prompt), and taking another
+ * turn for it would draw that turn under the wrong prompt.
  * `stored`: the transcript the app holds, where a turn's prompt row is.
  *
  * The missed text is given back only when the buffer still holds the whole
@@ -486,8 +489,9 @@ export function ledgerResync(
     candidate !== undefined &&
     (base && base.endsSince === 0 && typeof resumed.message_count === "number"
       ? resumed.message_count === base.messageCount
-      : // A turn the buffer holds nothing of shows nothing to go on with.
-        own.length > 0 &&
+      : // A turn that showed no text gives nothing to go on with (a goal's
+        // turns all run the same prompt): the one running is read as another.
+        Boolean(streamed.trim()) &&
         (promptWords === undefined || !runningWords || samePrompt(promptWords, runningWords)) &&
         sameText);
   if (same && !open && ledger.lastEnd === "stopped") {
@@ -538,9 +542,16 @@ export function ledgerResync(
       ? inflight.slice(inflight.lastIndexOf("\n\n") + 2)
       : inflight;
     const words = runningWords ? visiblePromptText(runningWords) : "";
+    // The open turn showed no text and runs the same words: it may be this
+    // very turn, whose current step the stored copy may already hold. The
+    // step's text is then not given back (it would be drawn twice).
+    const maybeSame =
+      candidate !== undefined &&
+      !streamed.trim() &&
+      (promptWords === undefined || !runningWords || samePrompt(promptWords, runningWords));
     return {
       ledger: next,
-      frames: seed(key, step, words ? { promptText: words } : {})(kept),
+      frames: seed(key, maybeSame ? "" : step, words ? { promptText: words } : {})(kept),
     };
   }
   const key = candidate as string;

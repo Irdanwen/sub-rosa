@@ -58,6 +58,10 @@ export type Op =
   | { k: "settle"; reason?: string }
   | { k: "drop" }
   | { k: "reconnect"; resumed?: Record<string, unknown> }
+  /** The resume says nothing of the turn (an older runtime). */
+  | { k: "reconnect-noresume" }
+  /** The resume fails: no subscription comes back. */
+  | { k: "reconnect-fail" }
   | { k: "tick"; n: number };
 
 export type View = { seq: string[]; texts: string[] };
@@ -183,22 +187,26 @@ export async function replay(
     },
   } as unknown as HermesGatewayClient;
   let resumeOverride: Record<string, unknown> | undefined;
+  let resumeFails = false;
   const gateways = {
     runtimeSessionIdsRef: { current: { [S]: RT } },
     runtimeSessionIds: { [S]: RT },
     ensureHermesGateway: async () => client,
-    resolveRuntimeSession: async () => ({
-      gateway: client,
-      runtimeSessionId: RT,
-      resumed: resumeOverride ?? {
-        session_id: RT,
-        running: hermes.running,
-        message_count: hermes.history,
-        inflight: hermes.running
-          ? { user: hermes.user, assistant: hermes.inflight, streaming: true }
-          : null,
-      },
-    }),
+    resolveRuntimeSession: async () => {
+      if (resumeFails) throw new Error("Hermes did not resume the session.");
+      return {
+        gateway: client,
+        runtimeSessionId: RT,
+        resumed: resumeOverride ?? {
+          session_id: RT,
+          running: hermes.running,
+          message_count: hermes.history,
+          inflight: hermes.running
+            ? { user: hermes.user, assistant: hermes.inflight, streaming: true }
+            : null,
+        },
+      };
+    },
   } as unknown as HermesGateways;
 
   let hooks: ReturnType<typeof useChatHooks> | undefined;
@@ -376,6 +384,15 @@ export async function replay(
     } else if (op.k === "drop") {
       connected = false;
       dropped = true;
+    } else if (op.k === "reconnect-noresume" || op.k === "reconnect-fail") {
+      connected = op.k === "reconnect-noresume";
+      resumeOverride = { session_id: RT };
+      resumeFails = op.k === "reconnect-fail";
+      await act(async () => {
+        await h().stream.recoverFromGatewayClose(false);
+      });
+      resumeOverride = undefined;
+      resumeFails = false;
     } else if (op.k === "reconnect") {
       connected = true;
       resumeOverride = op.resumed;
