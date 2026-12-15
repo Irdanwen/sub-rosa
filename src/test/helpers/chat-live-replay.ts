@@ -486,7 +486,9 @@ export async function replay(
     const marks = live()
       .map((e) => (e.turn ? (isTerminal(e.type) ? "|" : ".") : "_"))
       .join("");
-    trace.push(`${label} | ${now.seq.join(" · ").slice(0, 600)}  {${marks}}`);
+    // ▶: a turn runs (its rows run, the chat works on it).
+    const runs = rt.turnRunning(live()) ? " ▶" : "";
+    trace.push(`${label} | ${now.seq.join(" · ").slice(0, 600)}  {${marks}}${runs}`);
     if (DEBUG_FRAMES) {
       trace.push(
         `    frames: ${live()

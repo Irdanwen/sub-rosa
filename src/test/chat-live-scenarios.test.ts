@@ -1175,3 +1175,42 @@ describe("the plan Code audit's cases of pass 5", () => {
     });
   }
 });
+
+describe("a session the app holds idle, resumed while a turn runs", () => {
+  it("keeps the turn running: the resume says so, not the app's idle state", async () => {
+    // A goal's turn starts while the socket is down: the app never saw it
+    // start, so it holds the session idle. The resume finds it running; it
+    // runs on, its rows running, until its own end.
+    const G = row("g1", "user", "[Objectif] Continue.");
+    const res = await replay(
+      "idle session, running turn",
+      [U0, A0, U1, { ...FIN, timestamp: BASE + 1 }],
+      [
+        { k: "drop" },
+        f("message.start"),
+        f("message.start"),
+        { k: "store", rows: [G] },
+        f("message.delta", { text: "Je conti" }),
+        { k: "reconnect" },
+        f("message.delta", { text: "nue." }),
+        { k: "store", rows: [row("r1", "assistant", "Je continue.")] },
+        f("message.complete", { text: "Je continue.", status: "complete" }),
+        R0,
+      ],
+      {
+        expect: [
+          "U:Bonjour.",
+          "A:Bonjour ! Que puis-je faire ?",
+          "U:Résume la note.",
+          `A:${FINAL}`,
+          `U:${G.content}`,
+          "A:Je continue.",
+        ],
+      },
+    );
+    expect(res.anomalies).toEqual([]);
+    const resumed = res.trace.find((line) => /^\d+:reconnect/.test(line)) ?? "";
+    expect(resumed).toContain("A:Je conti");
+    expect(resumed.endsWith(" ▶")).toBe(true);
+  });
+});

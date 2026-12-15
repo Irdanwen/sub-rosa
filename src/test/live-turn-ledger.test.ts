@@ -148,6 +148,18 @@ describe("the turn a frame belongs to", () => {
     expect(textOf(frames, "0:1")).toBe("Un deux.");
   });
 
+  it("still plays it when a subagent reported in between (its frames are no turn's)", () => {
+    const { frames, ledger } = run([
+      ["message.start"],
+      ["message.delta", { text: "Un" }],
+      { end: "runtime" },
+      ["subagent.progress", { subagent_id: "fond", summary: "En cours" }],
+      ["message.delta", { text: " deux." }],
+    ]);
+    expect(ledger.open).toBe("0:1");
+    expect(textOf(frames, "0:1")).toBe("Un deux.");
+  });
+
   it("lets the turn's own end replace the one the app recorded as idle", () => {
     const { frames } = run([
       ["message.start"],
