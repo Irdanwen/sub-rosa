@@ -69,6 +69,10 @@ const STREAMED_DELTA = /^(message|thinking|reasoning)\.delta$/;
 
 export type LiveEventsBySession = Record<string, LiveHermesEvent[]>;
 
+/** The fetches a frame calls for: one that keeps the live frames (a turn the
+ * gateway started), one that may settle them (a turn ended unseen). */
+export type FrameRefresh = { refreshKeeping: boolean; refreshSettling: boolean };
+
 export type LiveEventBufferOptions = {
   /** Frames carried over from a previous mount. */
   initial?: LiveEventsBySession;
@@ -131,9 +135,39 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     return ledgersRef.current[sessionId] as TurnLedger;
   }
 
+  // Frames a session received from the time its socket dropped until its
+  // resume answered. Hermes binds the session to the new socket before it
+  // answers, and what it streams meanwhile reaches the surviving listener
+  // ahead of the answer, though `inflight` was read before it: such a frame
+  // belongs to the new connection, after the resync (live-turn-ledger.ts).
+  const heldRef = useRef<Record<string, { event: LiveHermesEvent; working: boolean }[]>>({});
+
+  /** The session's socket dropped: its frames wait for the resume's answer. */
+  function holdFrames(sessionId: string) {
+    heldRef.current[sessionId] ??= [];
+  }
+
+  /** Plays the frames held for a session, in order. */
+  function releaseFrames(sessionId: string): FrameRefresh {
+    const held = heldRef.current[sessionId] ?? [];
+    delete heldRef.current[sessionId];
+    const refresh = { refreshKeeping: false, refreshSettling: false };
+    for (const { event, working } of held) {
+      const outcome = receiveFrame(sessionId, event, working);
+      refresh.refreshKeeping ||= outcome.refreshKeeping;
+      refresh.refreshSettling ||= outcome.refreshSettling;
+    }
+    return refresh;
+  }
+
   /** Takes one gateway frame of a session (`working`: the app has the session
    * working or waiting on the person). Says which fetches it calls for. */
-  function receiveFrame(sessionId: string, event: LiveHermesEvent, working: boolean) {
+  function receiveFrame(sessionId: string, event: LiveHermesEvent, working: boolean): FrameRefresh {
+    const held = heldRef.current[sessionId];
+    if (held) {
+      held.push({ event, working });
+      return { refreshKeeping: false, refreshSettling: false };
+    }
     const outcome = ledgerOnFrame(
       ledgerOf(sessionId),
       liveEventsRef.current[sessionId] ?? [],
@@ -149,8 +183,8 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
   }
 
   /** A new connection for a session, and what its resume said (`null` when it
-   * failed): see `ledgerResync`. */
-  function resync(sessionId: string, resumed: ResumePayload | null) {
+   * failed): see `ledgerResync`. The frames held since the drop follow. */
+  function resync(sessionId: string, resumed: ResumePayload | null): FrameRefresh {
     const outcome = ledgerResync(
       ledgerOf(sessionId),
       liveEventsRef.current[sessionId] ?? [],
@@ -159,6 +193,7 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     );
     ledgersRef.current[sessionId] = outcome.ledger;
     setLiveFrames(sessionId, outcome.frames, "session.resync");
+    return releaseFrames(sessionId);
   }
 
   /** Where the protocol stands for a session: a fetch issued now holds
@@ -230,6 +265,8 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     forgetSend,
     endRunningTurn,
     receiveFrame,
+    holdFrames,
+    releaseFrames,
     resync,
     frameMark,
     forgetFinishedTurns,
@@ -569,6 +606,12 @@ export function useSessionStream({
     // Sessions whose new connection said where the runtime stands.
     const resynced = new Set<string>();
     gatewayRecoveringRef.current.add(fullMode);
+    for (const sessionId of recoverableSessionIds) buffer.holdFrames(sessionId);
+    // A frame played once the resume answered may call for a fetch.
+    const refreshFor = (sessionId: string, refresh: FrameRefresh) => {
+      if (refresh.refreshKeeping) void refreshSession(sessionId, { keepLiveFrames: true });
+      if (refresh.refreshSettling) void refreshSession(sessionId);
+    };
     try {
       const gateway = await gateways.ensureHermesGateway(fullMode);
       await Promise.all(
@@ -581,8 +624,9 @@ export function useSessionStream({
             });
             // The drop may have taken frames with it: the resume says whether
             // the turn goes on, and what it streamed meanwhile (`inflight`).
-            buffer.resync(sessionId, resolved.resumed ?? null);
+            const refresh = buffer.resync(sessionId, resolved.resumed ?? null);
             resynced.add(sessionId);
+            refreshFor(sessionId, refresh);
             // Re-point the subscription at the runtime the resume just minted:
             // the surviving handler filters on the id captured when it was
             // attached, so a new one would silently drop every frame.
@@ -601,6 +645,10 @@ export function useSessionStream({
       // Reconnect failed — fall back to the persisted-message poll.
     } finally {
       gatewayRecoveringRef.current.delete(fullMode);
+      // No answer for a session: its held frames play as they came.
+      for (const sessionId of recoverableSessionIds) {
+        refreshFor(sessionId, buffer.releaseFrames(sessionId));
+      }
     }
     // Feature 04: the gateway is back. Any pending action not re-announced by a
     // fresh event is now unverifiable across the drop, so mark it stale —

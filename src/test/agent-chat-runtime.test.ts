@@ -56,6 +56,39 @@ describe("repairContractionSpacing", () => {
 });
 
 describe("Agent chat runtime", () => {
+  it("draws a tool's announced row and its call as one row", () => {
+    // Hermes 0.19 names the tool (`tool.generating`) before its call has an
+    // id; the stored copy only ever has the call.
+    const at = "2026-12-15T00:00:00.000Z";
+    const frame = (type: string, payload: Record<string, unknown>): LiveHermesEvent => ({
+      type,
+      session_id: "s1",
+      payload,
+      receivedAt: at,
+    });
+    const tools = (events: LiveHermesEvent[]) =>
+      buildHermesSessionChatTurns([], events).flatMap((turn) =>
+        turn.parts.flatMap((part) => (part.type === "tool" ? [`${part.id}:${part.status}`] : [])),
+      );
+    const announced = [frame("message.start", {}), frame("tool.generating", { name: "read_file" })];
+    expect(tools(announced)).toEqual(["read_file:running"]);
+    const started = [...announced, frame("tool.start", { tool_id: "call_1", name: "read_file" })];
+    expect(tools(started)).toEqual(["call_1:running"]);
+    expect(
+      tools([...started, frame("tool.complete", { tool_id: "call_1", name: "read_file" })]),
+    ).toEqual(["call_1:complete"]);
+    // Its start lost with a socket: the next frame with the id takes the row,
+    // and the next tool's announcement opens a row of its own.
+    expect(
+      tools([
+        ...announced,
+        frame("tool.complete", { tool_id: "call_1", name: "read_file" }),
+        frame("tool.generating", { name: "read_file" }),
+        frame("tool.start", { tool_id: "call_2", name: "read_file" }),
+      ]),
+    ).toEqual(["call_1:complete", "call_2:running"]);
+  });
+
   it("does not show the runtime's model-switch note as a message the person sent", () => {
     const turns = buildHermesSessionChatTurns([
       { id: "1", role: "user", content: "Count to 5", timestamp: "2026-10-10T19:00:00.000Z" },

@@ -28,13 +28,20 @@ import type { HermesSessionMessage } from "../../lib/tauri";
 // applied is dropped, as listSessionMessagesOrdered does.
 //
 // The runtime's side is Hermes' own order: a turn opens with `message.start`
-// (two for a turn the gateway starts itself), a resume answers `running` and
-// `inflight` from the frames it sent, whether the app received them or not.
+// (two for a turn the gateway starts itself), a resume answers `running`,
+// `inflight` and `queued` from what it sent and was sent, whether the app
+// received it or not.
 //
-// The checks, at every step: nothing shown is lost or shortened (a text may
-// only regain an opening it lost while a socket was down: it is read as
-// "contained" only once shown after a drop), nothing is drawn twice; at the
-// end no row keeps running, no turn stays open, and the expected screen.
+// A reconnection runs as the chat's does: the socket comes back (`socket`),
+// the surviving listener receives what Hermes sends from then on, and the
+// resume answers later (`reconnect`), with what Hermes held when the socket
+// came back. Without a `socket` op the resume answers as the socket returns.
+//
+// The checks, at every step: nothing shown is lost or shortened, nothing is
+// drawn twice; at the end no row keeps running, no turn stays open, and the
+// expected screen. Only a text that may begin mid-reply may be found again
+// inside a longer one rather than at its start: one a resume drew, or one
+// first drawn after a reconnection that lost frames (until the next turn).
 // A test file that uses it mocks `@tauri-apps/api/event` and `core`.
 
 export const S = "sess";
@@ -57,7 +64,11 @@ export type Op =
   | { k: "stop" }
   | { k: "settle"; reason?: string }
   | { k: "drop" }
-  | { k: "reconnect"; resumed?: Record<string, unknown> }
+  /** The socket is back; the resume has not answered yet. */
+  | { k: "socket" }
+  /** `resumed`: the resume's whole answer; `answer`: fields that override
+   * Hermes' own answer (an attack on one field). */
+  | { k: "reconnect"; resumed?: Record<string, unknown>; answer?: Record<string, unknown> }
   /** The resume says nothing of the turn (an older runtime). */
   | { k: "reconnect-noresume" }
   /** The resume fails: no subscription comes back. */
@@ -154,12 +165,15 @@ export async function replay(
   const snaps: Row[][] = [];
   let pending: Row[] = [];
   let connected = true;
-  let dropped = false;
   let queue: Fetch[] = [];
   let fetchSeq = 0;
   let appliedSeq = 0;
   let prev: View = { seq: [], texts: [] };
-  const shownAfterDrop = new Set<string>();
+  // Texts that may begin mid-reply: drawn by a resume, or after frames went
+  // missing (`afterLoss`: a frame was sent while the socket was down).
+  const midReply = new Set<string>();
+  let lostSinceDrop = false;
+  let afterLoss = false;
   const anomalies: string[] = [];
   const trace: string[] = [];
   // Hermes' side: what a resume would answer.
@@ -188,23 +202,32 @@ export async function replay(
   } as unknown as HermesGatewayClient;
   let resumeOverride: Record<string, unknown> | undefined;
   let resumeFails = false;
+  // A reconnection under way: the socket is back, the resume not answered.
+  let answerResume: (() => void) | undefined;
+  let resumeAnswered: Promise<void> = Promise.resolve();
+  let recovering: Promise<void> | undefined;
+  let heldAtSocket: Record<string, unknown> | undefined;
+  const hermesResume = () => ({
+    session_id: RT,
+    running: hermes.running,
+    message_count: hermes.history,
+    inflight: hermes.running
+      ? { user: hermes.user, assistant: hermes.inflight, streaming: true }
+      : null,
+    // A prompt submitted while a turn runs waits for it.
+    queued: hermes.running && hermes.next ? { user: hermes.next } : null,
+  });
   const gateways = {
     runtimeSessionIdsRef: { current: { [S]: RT } },
     runtimeSessionIds: { [S]: RT },
     ensureHermesGateway: async () => client,
     resolveRuntimeSession: async () => {
+      await resumeAnswered;
       if (resumeFails) throw new Error("Hermes did not resume the session.");
       return {
         gateway: client,
         runtimeSessionId: RT,
-        resumed: resumeOverride ?? {
-          session_id: RT,
-          running: hermes.running,
-          message_count: hermes.history,
-          inflight: hermes.running
-            ? { user: hermes.user, assistant: hermes.inflight, streaming: true }
-            : null,
-        },
+        resumed: resumeOverride ?? heldAtSocket ?? hermesResume(),
       };
     },
   } as unknown as HermesGateways;
@@ -301,9 +324,12 @@ export async function replay(
         hermes.history = storage.length;
       }
       hermes.lastStart = op.type === "message.start";
-      if (!connected) label += " (PERDUE)";
-      else if (!listeners.size) label += " (écouteur retiré)";
+      if (!connected) {
+        label += " (PERDUE)";
+        lostSinceDrop = true;
+      } else if (!listeners.size) label += " (écouteur retiré)";
       else {
+        if (op.type === "message.start") afterLoss = false;
         act(() => {
           for (const listener of [...listeners]) {
             listener({ type: op.type, session_id: RT, payload: op.payload ?? {} });
@@ -383,7 +409,37 @@ export async function replay(
       runtimeLive = true;
     } else if (op.k === "drop") {
       connected = false;
-      dropped = true;
+      lostSinceDrop = false;
+    } else if (op.k === "socket") {
+      // The new socket is up; Hermes answers the resume with what it holds now.
+      connected = true;
+      heldAtSocket = hermesResume();
+      resumeAnswered = new Promise((resolve) => {
+        answerResume = resolve;
+      });
+      act(() => {
+        recovering = h().stream.recoverFromGatewayClose(false);
+      });
+    } else if (recovering && op.k.startsWith("reconnect")) {
+      connected = op.k !== "reconnect-fail";
+      resumeOverride =
+        op.k === "reconnect"
+          ? (op.resumed ?? (op.answer && { ...(heldAtSocket ?? hermesResume()), ...op.answer }))
+          : op.k === "reconnect-noresume"
+            ? { session_id: RT }
+            : undefined;
+      resumeFails = op.k === "reconnect-fail";
+      const done = recovering;
+      await act(async () => {
+        answerResume?.();
+        await done;
+      });
+      recovering = undefined;
+      answerResume = undefined;
+      resumeAnswered = Promise.resolve();
+      heldAtSocket = undefined;
+      resumeOverride = undefined;
+      resumeFails = false;
     } else if (op.k === "reconnect-noresume" || op.k === "reconnect-fail") {
       connected = op.k === "reconnect-noresume";
       resumeOverride = { session_id: RT };
@@ -395,7 +451,7 @@ export async function replay(
       resumeFails = false;
     } else if (op.k === "reconnect") {
       connected = true;
-      resumeOverride = op.resumed;
+      resumeOverride = op.resumed ?? (op.answer && { ...hermesResume(), ...op.answer });
       await act(async () => {
         await h().stream.recoverFromGatewayClose(false);
       });
@@ -403,10 +459,15 @@ export async function replay(
     }
     hooks = h();
     const now = render();
-    if (dropped)
-      for (const text of now.texts) if (!prev.texts.includes(text)) shownAfterDrop.add(text);
+    if (op.k.startsWith("reconnect")) afterLoss = lostSinceDrop;
+    for (const text of now.texts) {
+      if (prev.texts.includes(text)) continue;
+      const grows = prev.texts.some((before) => sq(text).startsWith(sq(before)));
+      if (op.k.startsWith("reconnect") || (afterLoss && !grows)) midReply.add(text);
+    }
     for (const before of prev.texts) {
-      const kept = shownAfterDrop.has(before)
+      const mayStartMidReply = [...midReply].some((drawn) => sq(before).startsWith(sq(drawn)));
+      const kept = mayStartMidReply
         ? now.texts.some((text) => sq(text).includes(sq(before)))
         : now.texts.some((text) => sq(text).startsWith(sq(before)));
       if (!kept) anomalies.push(`${label}: PERDU « ${before.slice(0, 60)} »`);

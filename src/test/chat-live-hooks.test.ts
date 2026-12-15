@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as rt from "../lib/agent-chat-runtime";
 import recorded from "../lib/code/fixtures/hermes-v0.19-drop-and-chain.frames.json";
+import earlyFrame from "../lib/code/fixtures/hermes-v0.19-early-frame.frames.json";
 import { normalizeHermesSessionMessagesResponse } from "../lib/hermes-adapter";
 import {
   A0,
@@ -16,6 +17,7 @@ import {
   U1,
   view,
 } from "./helpers/chat-live-replay";
+import { generate as generateAudited } from "./helpers/chat-live-audit-p6-cases";
 
 vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(), listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
@@ -42,7 +44,8 @@ type Gen = { name: string; ops: Op[]; expect: string[]; async: boolean; flags: s
  * perturbed by a dropped socket (between turns, during a tool, or across the
  * start of a chained turn), the runtime reporting the session idle too early,
  * a terminal frame that comes after the poll settled the run, a background
- * subagent reporting at any moment, and late fetches. */
+ * subagent reporting at any moment, frames that reach the new socket before
+ * the resume answers, and late fetches. */
 function generate(seed: number): Gen {
   const r = rng(seed);
   const ops: Op[] = [];
@@ -112,16 +115,34 @@ function generate(seed: number): Gen {
   let dropped = false;
   let reconnected = false;
   let promptStored = false;
+  // Frames still to reach the new socket before the resume answers.
+  let answerIn = 0;
+  const answer = () => {
+    ops.push({ k: "reconnect" });
+    maybeRefresh();
+    if (r() < 0.3) {
+      // The runtime is reported idle too early after the reconnection.
+      flags.push("faux-idle-apres-reprise");
+      ops.push({ k: "settle", reason: "faux" });
+    }
+  };
   const reconnect = () => {
     if (dropped && !reconnected) {
-      ops.push({ k: "reconnect" });
       reconnected = true;
-      maybeRefresh();
-      if (r() < 0.3) {
-        // The runtime is reported idle too early after the reconnection.
-        flags.push("faux-idle-apres-reprise");
-        ops.push({ k: "settle", reason: "faux" });
-      }
+      if (r() < 0.4) {
+        // Hermes streams on the new socket before it answers the resume.
+        flags.push("trames-avant-la-reponse");
+        ops.push({ k: "socket" });
+        answerIn = 1 + Math.floor(r() * 3);
+      } else answer();
+    }
+  };
+  // A frame Hermes sends: the resume may answer once it is through.
+  const sent = (op: Op) => {
+    ops.push(op);
+    if (answerIn > 0) {
+      answerIn -= 1;
+      if (!answerIn) answer();
     }
   };
   const frame = (op: Op) => {
@@ -135,7 +156,7 @@ function generate(seed: number): Gen {
       // A subagent left running in the background reports whenever it likes.
       ops.push(f("subagent.progress", { subagent_id: "fond", summary: "En cours" }));
     }
-    ops.push(op);
+    sent(op);
     // Hermes stores the prompt before the turn shows anything.
     if (!promptStored && op.k === "f" && op.type === "message.start") {
       ops.push({ k: "store", rows: [U1] });
@@ -199,24 +220,24 @@ function generate(seed: number): Gen {
       sameGoal ? "[Objectif] Continue." : `[Objectif] Continue ${c + 2}.`,
     );
     const reply = sentence(["Kappa", "Lambda"][c] ?? "Mu");
-    ops.push(f("message.start"), f("message.start"));
+    sent(f("message.start"));
+    sent(f("message.start"));
     // Hermes stores the goal's prompt after the turn started.
     ops.push({ k: "store", rows: [u] });
     const pieces = chunked(reply);
     pieces.forEach((d, i) => {
       if (reconnectAt === 2 && c === 0 && i === Math.min(2, pieces.length - 1)) reconnect();
-      ops.push(d);
+      sent(d);
       maybeRefresh();
     });
     ops.push({ k: "store", rows: [row(`f${c + 2}`, "assistant", reply)] });
-    ops.push(
-      f("message.complete", { text: reply, status: "complete" }),
-      f("session.info", { running: false }),
-    );
+    sent(f("message.complete", { text: reply, status: "complete" }));
+    sent(f("session.info", { running: false }));
     maybeRefresh();
     expect.push(`U:${u.content}`, `A:${reply}`);
   }
   if (dropped && !reconnected) reconnect();
+  if (answerIn > 0) answer();
   ops.push({ k: "flush" }, R0, R0, R0);
   return { name: `seed${seed} [${flags.join(",")}]`, ops, expect, async, flags };
 }
@@ -238,6 +259,37 @@ describe("the chat's live frames through the session hooks", () => {
       if (bad.length) failures.push(`${g.name}\n  ${bad.slice(0, 4).join("\n  ")}`);
       // biome-ignore lint/suspicious/noConsole: the trace CHAT_LIVE_TRACE asks for
       if (TRACE && Number(TRACE) === seed) console.log(res.trace.join("\n"));
+    }
+    expect(failures.slice(0, 5), `${failures.length} sessions failed`).toEqual([]);
+  }, 600_000);
+});
+
+// The plan Code audit's own generator (helpers/chat-live-audit-p6-cases.ts),
+// with the goal's continuation prompt the same every turn, as Hermes writes
+// it, and a turn's start lost in a drop: seeds 3062, 4961 and 9115 drew the
+// first goal turn's reply a second time over the next one (a resumed turn
+// placed by its prompt's words). CHAT_LIVE_AUDIT_SEEDS runs more.
+const AUDIT_SEEDS = Number(env.CHAT_LIVE_AUDIT_SEEDS ?? 500);
+
+describe("the plan Code audit's generator, goal prompts all alike", () => {
+  it.each([3062, 4961, 9115])(
+    "seed %i ends on Hermes' screen, nothing lost or doubled",
+    async (seed) => {
+      const g = generateAudited(seed, true, true);
+      const res = await replay(g.name, [U0, A0], g.ops, { async: g.async, expect: g.expect });
+      expect(res.anomalies).toEqual([]);
+      expect(res.liveLeft).toBe(0);
+    },
+  );
+
+  it(`holds over ${AUDIT_SEEDS} of its sessions`, async () => {
+    const failures: string[] = [];
+    for (let seed = 1; seed <= AUDIT_SEEDS; seed += 1) {
+      const g = generateAudited(seed, true, true);
+      const res = await replay(g.name, [U0, A0], g.ops, { async: g.async, expect: g.expect });
+      const bad = [...res.anomalies];
+      if (res.liveLeft) bad.push(`FIN: ${res.liveLeft} live frames left`);
+      if (bad.length) failures.push(`${g.name}\n  ${bad.slice(0, 4).join("\n  ")}`);
     }
     expect(failures.slice(0, 5), `${failures.length} sessions failed`).toEqual([]);
   }, 600_000);
@@ -275,40 +327,8 @@ describe("a recorded Hermes 0.19 session: a dropped socket, then a goal's chaine
   });
 
   it("ends on the stored transcript, nothing lost or drawn twice on the way", async () => {
-    const ops: Op[] = [];
-    let resumes = 0;
-    // The record notes a send once prompt.submit answered, after the frame it
-    // started; the app records it before submitting.
-    const ordered = [...steps];
-    for (let at = 1; at < ordered.length; at += 1) {
-      const step = ordered[at] as RecordedStep;
-      const before = ordered[at - 1] as RecordedStep;
-      if (step.k === "send" && before.k === "frame" && before.type === "message.start") {
-        ordered[at - 1] = step;
-        ordered[at] = before;
-      }
-    }
-    for (const step of ordered) {
-      if (step.k === "frame") ops.push(f(step.type, step.payload));
-      else if (step.k === "drop") ops.push({ k: "drop" });
-      else if (step.k === "send") ops.push({ k: "send", text: step.text });
-      else if (step.k === "stored") {
-        // As the app reads it (ids are strings).
-        ops.push(
-          { k: "replace", rows: normalizeHermesSessionMessagesResponse({ messages: step.rows }) },
-          R0,
-        );
-      } else if (step.k === "resync" && step.method === "session.resume") {
-        resumes += 1;
-        ops.push({ k: "reconnect", resumed: { session_id: RT, ...step.payload } }, R0);
-      }
-    }
+    const { res, resumes, last } = await replayRecorded(steps);
     expect(resumes).toBe(2);
-    ops.push(R0);
-    const last = normalizeHermesSessionMessagesResponse({
-      messages: (steps.filter((step) => step.k === "stored").at(-1) as { rows: Row[] }).rows,
-    });
-    const res = await replay("recorded", [], ops);
     expect(res.anomalies).toEqual([]);
     // The first resume gives back the text streamed while the socket was down:
     // the answer reads whole at once, before its next frame.
@@ -318,3 +338,81 @@ describe("a recorded Hermes 0.19 session: a dropped socket, then a goal's chaine
     expect(res.final).toEqual(view(rt.buildHermesSessionChatTurns(last, [])).seq);
   });
 });
+
+describe("a recorded Hermes 0.19 session: a frame reaches the new socket before the resume answers", () => {
+  // Recorded by the plan Code audit of pass 5 on the runtime the release
+  // bundles: the first drop falls while the model pauses (nothing is missed),
+  // the second during a goal's turn, where a delta reaches the new socket
+  // ahead of the answer to session.resume, which does not hold it.
+  const steps = earlyFrame.steps as RecordedStep[];
+
+  it("records the delta ahead of the answer, and an answer without it", () => {
+    const at = steps.findIndex(
+      (step, index) =>
+        step.k === "frame" &&
+        step.conn === 3 &&
+        step.type === "message.delta" &&
+        steps.slice(index).some((later) => later.k === "resync"),
+    );
+    const early = steps[at] as Extract<RecordedStep, { k: "frame" }>;
+    const answer = steps.slice(at).find((step) => step.k === "resync") as Extract<
+      RecordedStep,
+      { k: "resync" }
+    >;
+    expect(String((answer.payload.inflight as { assistant: string }).assistant)).not.toContain(
+      String(early.payload.text),
+    );
+  });
+
+  it("keeps the answer whole across both drops, the early frame in its place", async () => {
+    const { res, resumes, last } = await replayRecorded(steps);
+    expect(resumes).toBe(2);
+    expect(res.anomalies).toEqual([]);
+    expect(res.liveLeft).toBe(0);
+    expect(res.final).toEqual(view(rt.buildHermesSessionChatTurns(last, [])).seq);
+    // Nothing was missed at the first drop: the reply goes on in one block.
+    const next = res.trace.findIndex((line) => /^\d+:reconnect/.test(line)) + 2;
+    expect(res.trace[next]).toContain("A:Voici le résumé : trois points c");
+  });
+});
+
+/** A recorded session, replayed as the app received it: what reached the
+ * app, a socket that comes back before its resume answers (`connect`), the
+ * runtime's own resume answer, the stored transcript where it was fetched. */
+async function replayRecorded(steps: RecordedStep[]) {
+  const ops: Op[] = [];
+  let resumes = 0;
+  // The record notes a send once prompt.submit answered, after the frame it
+  // started; the app records it before submitting.
+  const ordered = [...steps];
+  for (let at = 1; at < ordered.length; at += 1) {
+    const step = ordered[at] as RecordedStep;
+    const before = ordered[at - 1] as RecordedStep;
+    if (step.k === "send" && before.k === "frame" && before.type === "message.start") {
+      ordered[at - 1] = step;
+      ordered[at] = before;
+    }
+  }
+  for (const step of ordered) {
+    if (step.k === "frame") ops.push(f(step.type, step.payload));
+    else if (step.k === "drop") ops.push({ k: "drop" });
+    else if (step.k === "connect" && step.conn > 1) ops.push({ k: "socket" });
+    else if (step.k === "send") ops.push({ k: "send", text: step.text });
+    else if (step.k === "stored") {
+      // As the app reads it (ids are strings).
+      ops.push(
+        { k: "replace", rows: normalizeHermesSessionMessagesResponse({ messages: step.rows }) },
+        R0,
+      );
+    } else if (step.k === "resync" && step.method === "session.resume") {
+      resumes += 1;
+      ops.push({ k: "reconnect", resumed: { session_id: RT, ...step.payload } }, R0);
+    }
+  }
+  ops.push(R0);
+  const last = normalizeHermesSessionMessagesResponse({
+    messages: (steps.filter((step) => step.k === "stored").at(-1) as { rows: Row[] }).rows,
+  });
+  const res = await replay("recorded", [], ops);
+  return { res, resumes, last };
+}

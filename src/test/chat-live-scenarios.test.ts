@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { cases as audit5bCases } from "./helpers/chat-live-audit-p5b-cases";
+import { cases as auditP5Cases } from "./helpers/chat-live-audit-p6-cases";
 import {
   A0,
   BASE,
@@ -1088,11 +1089,10 @@ describe("the audit's fixed cases", () => {
     const sc = scenarios.find((each) => each.name.startsWith("P1-14")) as Sc;
     const res = await replay(sc.name, sc.history ?? H, sc.ops, { async: sc.async });
     expect(res.anomalies).toEqual([]);
-    // The turn as it streamed (its `tool.generating` row included).
+    // The turn as it streamed (its `tool.generating` row became its call's).
     expect(res.final).toEqual([
       "U:Résume la note.",
       `A:${COMM}`,
-      "T:read_file:complete",
       "T:call_1:complete",
       `A:${FINAL}`,
     ]);
@@ -1138,13 +1138,40 @@ describe("the second audit's attacks", () => {
           "7:send « Fais plutôt une liste. »: PERDU « Je commence à lire la note »",
         ]);
       } else if (code === "D1") {
-        // Hermes keeps message_count when a turn fails: two drops later, the
-        // queued prompt's turn reads as the failed one until a fetch.
-        expect(res.anomalies.length).toBeLessThanOrEqual(2);
+        // Hermes keeps message_count when a turn fails, but the queued
+        // prompt's words tell its turn apart: only the failed turn's partial
+        // text goes, as with the base.
+        expect(res.anomalies.length).toBe(1);
       } else {
         expect(res.anomalies).toEqual([]);
       }
       expect(res.liveLeft).toBe(0);
+    });
+  }
+});
+
+// The plan Code audit of pass 5 (its A5 cases): seeds of goal turns with the
+// same prompt, attacks on the turn's identity, a resume that missed nothing
+// (7a to 7c: one block), a frame ahead of the resume's answer (8a to 8c).
+// What stays is what it rated low and declared: 1d loses what a drop took
+// (base 9); 2a and 2b, a count of stored messages that moves within a turn
+// (only `/personality` mid-turn does it in Hermes 0.19), read as another
+// turn; L2r2, a delta sent twice (Hermes 0.19 never does); D1, the failed
+// turn's partial text, gone as with the base.
+const AUDIT_P5_DECLARED: Record<string, { anomalies: number; live?: number }> = {
+  "A5-1d-deux-starts-et-debut-perdus": { anomalies: 8 },
+  "A5-2a-message-count-saute": { anomalies: 11 },
+  "A5-2b-message-count-recule": { anomalies: 11 },
+  "A5-L2r2-fin-idle-delta-rejoue-puis-fin": { anomalies: 1, live: 11 },
+  "A5-D1-bas-deux-chutes-tour-en-echec-prompt-en-file": { anomalies: 1 },
+};
+describe("the plan Code audit's cases of pass 5", () => {
+  for (const sc of auditP5Cases) {
+    it(sc.name, async () => {
+      const res = await replay(sc.name, sc.history, sc.ops, { async: sc.async, expect: sc.expect });
+      const declared = AUDIT_P5_DECLARED[sc.name];
+      expect(res.anomalies.length).toBe(declared?.anomalies ?? 0);
+      expect(res.liveLeft).toBe(declared?.live ?? 0);
     });
   }
 });

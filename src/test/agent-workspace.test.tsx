@@ -5107,6 +5107,113 @@ describe("AgentWorkspace", () => {
     expect(mocks.listHermesSessionMessages.mock.calls.length).toBe(fetchesAfterCatchUp);
   }, 10000);
 
+  it("reads each fetch against where the frames stood when it left", async () => {
+    // A fetch answers with the transcript as it was when it left, so it is
+    // settled against where the protocol stood then (its mark), not when it
+    // answers. A goal's turn the gateway starts names no prompt: read against
+    // the wrong place, it is put on the previous prompt or on none, and its
+    // stored rows are drawn a second time.
+    const user = userEvent.setup();
+    const at = new Date().toISOString();
+    let transcript: Record<string, unknown>[] = [];
+    const answers: (() => void)[] = [];
+    mocks.listHermesSessionMessages.mockImplementation(() => {
+      const asItWas = transcript;
+      return new Promise((resolve) => answers.push(() => resolve(asItWas)));
+    });
+    const answerAll = async () => {
+      await act(async () => {
+        for (const answer of answers.splice(0)) answer();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await answerAll();
+    await sendFirstTurn(user, "first question");
+    await answerAll();
+    const prompt = { id: "m1", role: "user", content: "first question", timestamp: at };
+    const answered = { id: "m2", role: "assistant", content: "Answer A.", timestamp: at };
+    transcript = [prompt, answered];
+    const before = answers.length;
+    streamReply("Answer A.");
+    // The fetch after the reply leaves, and has not answered when the goal's
+    // turn starts and shows its first step.
+    await waitFor(() => expect(answers.length).toBeGreaterThan(before));
+    const goal = {
+      id: "m3",
+      role: "user",
+      content:
+        "[Continuing toward your standing goal]\nGoal: answer.\n\nContinue working toward this goal.",
+      timestamp: at,
+    };
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    transcript = [prompt, answered, goal];
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: "runtime-session-1",
+      payload: { text: "Step one." },
+    });
+    await answerAll();
+    transcript = [
+      prompt,
+      answered,
+      goal,
+      {
+        id: "m4",
+        role: "assistant",
+        content: "Step one.",
+        tool_calls: [{ id: "call_9", function: { name: "read_file", arguments: "{}" } }],
+        timestamp: at,
+      },
+      { id: "m5", role: "tool", tool_call_id: "call_9", content: "ok", timestamp: at },
+      { id: "m6", role: "assistant", content: "Done.", timestamp: at },
+    ];
+    emitGatewayEvent({
+      type: "message.interim",
+      session_id: "runtime-session-1",
+      payload: { text: "Step one.", already_streamed: true },
+    });
+    emitGatewayEvent({
+      type: "tool.start",
+      session_id: "runtime-session-1",
+      payload: { tool_id: "call_9", name: "read_file" },
+    });
+    emitGatewayEvent({
+      type: "tool.complete",
+      session_id: "runtime-session-1",
+      payload: { tool_id: "call_9", name: "read_file", result: "ok" },
+    });
+    const beforeEnd = answers.length;
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: "runtime-session-1",
+      payload: { text: "\n\nDone." },
+    });
+    emitGatewayEvent({
+      type: "message.complete",
+      session_id: "runtime-session-1",
+      payload: { text: "Done.", status: "complete" },
+    });
+    // Before any fetch answers again: the goal's turn ran under its own
+    // prompt, not the earlier one, whose reply stays drawn.
+    expect(screen.getAllByText("Answer A.")).toHaveLength(1);
+    expect(screen.getAllByText("Done.")).toHaveLength(1);
+    await waitFor(() => expect(answers.length).toBeGreaterThan(beforeEnd));
+    await answerAll();
+    await flushDeferredSessionWork();
+    await answerAll();
+
+    // Each reply once: the stored copy and the live one are the same turn,
+    // and the live frames went with it (the retries stop).
+    expect(screen.getAllByText("Answer A.")).toHaveLength(1);
+    expect(screen.getAllByText("Step one.")).toHaveLength(1);
+    expect(screen.getAllByText("Done.")).toHaveLength(1);
+    const settledAt = mocks.listHermesSessionMessages.mock.calls.length;
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1200)));
+    expect(mocks.listHermesSessionMessages.mock.calls.length).toBe(settledAt);
+  }, 10000);
+
   it("shows one version of the reply when the stored copy is worded otherwise", async () => {
     const user = userEvent.setup();
     mocks.listHermesSessionMessages.mockResolvedValue([]);

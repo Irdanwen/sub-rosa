@@ -19,9 +19,17 @@ import type { HermesSessionMessage } from "./tauri";
 //   began. The epoch changes when the app reconnects;
 // - after a reconnection, `session.resume` answers `running` and `inflight`
 //   (`{user, assistant, streaming}`, the running turn's prompt and everything
-//   it streamed so far, `_inflight_snapshot`), and `message_count`;
+//   it streamed so far, `_inflight_snapshot`), `message_count`, and `queued`
+//   (a prompt accepted while the turn runs). It binds the session to the new
+//   socket and reads `inflight` in one step, then answers: what the turn
+//   streams meanwhile reaches the new socket AHEAD of the answer, and is not
+//   in it. The app holds those frames until the answer, then plays them in
+//   the new epoch (use-session-stream.ts, `holdFrames`);
 // - a subagent's frames (`subagent.*`) report work that may outlive its turn:
-//   they belong to no turn;
+//   they belong to no turn. Hermes sends them on the parent's session id
+//   (l. 4231); only its mirror of the child's own frames (`message.start`,
+//   `reasoning.delta`..., l. 4287) goes on the child's id, which the
+//   listener's session filter leaves out;
 // - Hermes writes a turn's prompt before its first model call
 //   (`turn_context.py`, "persist the inbound user turn before the first LLM
 //   call"), so every frame of a turn after `message.start` means its prompt is
@@ -39,7 +47,15 @@ import type { HermesSessionMessage } from "./tauri";
 //   never to decide a turn's identity;
 // - `running` stays true after a turn's end while the gateway judges a goal
 //   or names the session (`inflight` is cleared before `message.complete`):
-//   a resume with no `inflight` runs no turn.
+//   a resume with no `inflight` runs no turn;
+// - `_stream` adds a delta to `inflight` under the session lock, then sends
+//   it outside the lock: a resume that takes the lock between the two has
+//   the delta in `inflight` and receives it as a frame too. The window is a
+//   few instructions wide; the delta then shows twice until the turn's
+//   `message.complete` seals its text. Not guarded: the text alone cannot
+//   tell that repeat from the model saying the same thing twice;
+// - `message_count` moves only when a turn ends well (a failed turn leaves
+//   it, `/personality` mid-turn adds one, which this reads as another turn).
 //
 // A frame outside an open turn is never guessed into one. In this order:
 // - `message.start` opens a turn (a second one before any content is the same
@@ -111,6 +127,8 @@ export type ResumePayload = {
   running?: boolean;
   message_count?: number;
   inflight?: { user?: string; assistant?: string; streaming?: boolean } | null;
+  /** The prompt accepted while a turn ran, waiting for it to end. */
+  queued?: { user?: string } | null;
 };
 
 export function turnKey(epoch: number, n: number) {
@@ -453,6 +471,12 @@ export function ledgerResync(
     typeof resumed.message_count === "number"
       ? { messageCount: resumed.message_count, endsSince: 0 }
       : undefined;
+  // The prompt this app submitted still waits behind the running turn
+  // (`queued`): no turn has run it yet, so the next one will.
+  const waiting = resumed.queued?.user;
+  if (ledger.sent && waiting?.trim() && samePrompt(ledger.sent.text, visiblePromptText(waiting))) {
+    next.sent = ledger.sent;
+  }
   const open = ledger.open;
   // `running` with no `inflight` is the gateway's after-turn (a goal's judge,
   // the title): no turn runs.
@@ -491,15 +515,21 @@ export function ledgerResync(
   const sameText = whole
     ? squashed(inflight).startsWith(squashed(streamed))
     : squashed(inflight).includes(squashed(streamed));
+  const samePromptWords =
+    promptWords === undefined || !runningWords || samePrompt(promptWords, runningWords);
   const same =
     candidate !== undefined &&
+    samePromptWords &&
     (base && base.endsSince === 0 && typeof resumed.message_count === "number"
-      ? resumed.message_count === base.messageCount
+      ? // The count of stored messages moves only when a turn ends well: the
+        // same count, the same turn, whatever the text (a resume may have
+        // given back only part of it), unless it failed meanwhile and another
+        // prompt runs (its words then betray it).
+        resumed.message_count === base.messageCount
       : // A turn that showed no text gives nothing to go on with but its
         // prompt, and only a prompt this app submitted tells two turns apart
         // (a goal's turns all run the same one).
         (Boolean(streamed.trim()) || (candidate === ledger.last && Boolean(ledger.lastPrompt))) &&
-        (promptWords === undefined || !runningWords || samePrompt(promptWords, runningWords)) &&
         sameText);
   if (same && !open && ledger.lastEnd === "stopped") {
     // The stopped turn is winding down: what it still sends is not shown.
@@ -552,10 +582,7 @@ export function ledgerResync(
     // The open turn showed no text and runs the same words: it may be this
     // very turn, whose current step the stored copy may already hold. The
     // step's text is then not given back (it would be drawn twice).
-    const maybeSame =
-      candidate !== undefined &&
-      !streamed.trim() &&
-      (promptWords === undefined || !runningWords || samePrompt(promptWords, runningWords));
+    const maybeSame = candidate !== undefined && !streamed.trim() && samePromptWords;
     return {
       ledger: next,
       frames: seed(key, maybeSame ? "" : step, words ? { promptText: words } : {})(kept),
@@ -572,6 +599,25 @@ export function ledgerResync(
     key === next.last && next.lastPrompt
       ? { prompt: next.lastPrompt.id, promptText: next.lastPrompt.text }
       : {};
+  // Nothing missed (a brief drop, or the Mac asleep with Hermes): the turn
+  // goes on as if the socket had stayed up, its text in the same block
+  // (`continuous`). A tool step with no text may still have gone unseen; it
+  // is then drawn as it would be with no drop at all.
+  if (!missed.trim()) {
+    return {
+      ledger: next,
+      frames: appendLiveHermesEvent(reopened, {
+        type: "message.delta",
+        session_id: "",
+        payload: { text: missed, inflight: true, continuous: true },
+        receivedAt: new Date().toISOString(),
+        turn: key,
+        epoch: next.epoch,
+        seq: next.seq,
+        ...prompt,
+      }),
+    };
+  }
   // Within the step the app last saw, the missed text runs on from it; past
   // a paragraph break, only what follows the last one is given back, as a
   // text of its own (a step between is the stored copy's to show; a

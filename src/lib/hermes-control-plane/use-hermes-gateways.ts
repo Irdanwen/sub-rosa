@@ -32,6 +32,7 @@ export type HermesRuntimeSessionResponse = {
   running?: boolean;
   message_count?: number;
   inflight?: { user?: string; assistant?: string; streaming?: boolean } | null;
+  queued?: { user?: string } | null;
 };
 
 /** The runtime's `session.active_list`, unioned over the modes that answered,

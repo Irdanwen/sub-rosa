@@ -703,6 +703,9 @@ function appendLiveHermesEvents(
   // have gone with it, so their final text is read against what follows their
   // last tool row alone (Hermes' final reply is the text after its last step).
   const turnsAcrossCut = new Set<string>();
+  // Turns a resume found missing nothing but a tool step may have, unseen:
+  // the next text tells (live-turn-ledger.ts, `continuous`).
+  const stepMaybeMissed = new Set<string>();
   const completeStep = (turn: AgentChatTurn, sealed: string) => {
     turn.parts = completeStepText(turn.parts, sealed);
   };
@@ -755,22 +758,31 @@ function appendLiveHermesEvents(
     const afterCut =
       lastEpoch !== undefined && event.epoch !== undefined && event.epoch !== lastEpoch;
     if (event.turn && event.epoch !== undefined) epochOfTurn.set(event.turn, event.epoch);
-    // So did a turn a resume gave text back to (`resumed`, live-turn-ledger.ts).
+    // So did a turn a resume gave text back to (`resumed`, live-turn-ledger.ts);
+    // one that missed nothing (`continuous`) simply goes on.
     const resumed = (event.payload as Record<string, unknown> | undefined)?.resumed === true;
-    if ((afterCut || resumed) && event.turn) turnsAcrossCut.add(event.turn);
+    const continuous = (event.payload as Record<string, unknown> | undefined)?.continuous === true;
+    if ((afterCut || resumed) && event.turn && !continuous) turnsAcrossCut.add(event.turn);
 
     if (event.type === "message.delta") {
       currentAssistant ??= createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);
       currentAssistant.status = "running";
       const missedText = (event.payload as Record<string, unknown> | undefined)?.inflight === true;
+      // A resume that missed no text: a tool step with no text may still have
+      // gone by unseen, and only the first text after it can show it (Hermes
+      // opens a step's text with a paragraph break); later ones run on.
+      const afterUnseenStep = Boolean(event.turn && stepMaybeMissed.has(event.turn));
+      if (continuous && event.turn) stepMaybeMissed.add(event.turn);
+      else if (event.turn) stepMaybeMissed.delete(event.turn);
       // In a turn that went on across a dropped socket, a text opening on a
       // paragraph break may follow a tool step whose frames went missing: it
       // starts a text of its own rather than run on from the commentary.
       const newStep =
-        Boolean(event.turn && turnsAcrossCut.has(event.turn)) &&
+        Boolean(event.turn && (turnsAcrossCut.has(event.turn) || afterUnseenStep)) &&
         deltaEventText(event).startsWith("\n\n") &&
         [...currentAssistant.parts].reverse().find((part) => !isSubagentPart(part))?.type ===
           "text";
+      if (newStep && afterUnseenStep && event.turn) turnsAcrossCut.add(event.turn);
       if ((afterCut && !missedText) || newStep) {
         const fresh: AgentChatTextPart = { type: "text", text: "", status: "running" };
         currentAssistant.parts.push(fresh);
@@ -954,8 +966,19 @@ function appendLiveHermesEvents(
         stringValue(payload?.tool_name) ??
         stringValue(payload?.tool) ??
         "tool";
+      const key = toolEventKey(event);
+      const parts = currentAssistant.parts;
+      if (key !== name && !parts.some((part) => part.type === "tool" && part.id === key)) {
+        // `tool.generating` names the tool before its call has an id: that
+        // row becomes the call's (the first frame with its id, `tool.start`
+        // or, that one lost, the next), as the stored copy will show it.
+        const named = parts.find(
+          (part) => part.type === "tool" && part.id === name && part.status === "running",
+        );
+        if (named?.type === "tool") named.id = key;
+      }
       upsertToolPart(currentAssistant.parts, {
-        id: toolEventKey(event),
+        id: key,
         name: toolActivityLabel(name, payload),
         text,
         status,

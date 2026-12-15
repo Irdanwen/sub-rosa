@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { LiveHermesEvent } from "../lib/agent-chat-runtime";
+import { buildHermesSessionChatTurns, type LiveHermesEvent } from "../lib/agent-chat-runtime";
 import {
   ledgerEnd,
   ledgerFromFrames,
@@ -60,6 +60,11 @@ function run(
   return { ledger, frames, refreshes };
 }
 
+/** The texts the chat draws from the live frames alone. */
+const textsDrawn = (frames: LiveHermesEvent[]) =>
+  buildHermesSessionChatTurns([], frames).flatMap((turn) =>
+    turn.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),
+  );
 const turnsOf = (frames: LiveHermesEvent[]) => frames.map((frame) => frame.turn ?? "-");
 const textOf = (frames: LiveHermesEvent[], turn: string) =>
   frames
@@ -261,6 +266,53 @@ describe("a reconnection", () => {
     expect(state.frames.at(-1)?.epoch).toBe(1);
   });
 
+  it("marks a turn that missed nothing as going on, in the same block", () => {
+    // A brief drop, or the Mac asleep with Hermes: inflight holds what the
+    // app received, and the reply reads on in one block.
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            message_count: 0,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois " },
+          },
+        },
+        ["message.delta", { text: "points clés." }],
+      ],
+      { state: opened() },
+    );
+    const marks = state.frames.filter(
+      (frame) => (frame.payload as { continuous?: boolean }).continuous,
+    );
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({
+      turn: "0:1",
+      epoch: 1,
+      payload: { text: "", inflight: true },
+    });
+    expect(textsDrawn(state.frames)).toEqual(["Voici le résumé : trois points clés."]);
+  });
+
+  it("splits the reply where a resume could not say what was missed", () => {
+    // The turn goes on, but its text cannot be matched to `inflight`: what
+    // follows starts a block of its own (frames may be missing between).
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            message_count: 0,
+            inflight: { user: "Résume la note.", assistant: "Voici  le résumé : trois points" },
+          },
+        },
+        ["message.delta", { text: " clés." }],
+      ],
+      { state: opened() },
+    );
+    expect(textsDrawn(state.frames)).toEqual(["Voici le résumé : trois ", " clés."]);
+  });
+
   it("gives back only the current step's text past a tool step, as a text of its own", () => {
     const state = run(
       [
@@ -345,6 +397,35 @@ describe("a reconnection", () => {
       { state },
     );
     expect(state.ledger.open).toBe("3:0");
+    expect(state.frames.find((frame) => frame.type === "message.complete")).toMatchObject({
+      turn: "0:1",
+      payload: { status: "unseen" },
+    });
+  });
+
+  it("reads an unchanged count as another turn when another prompt runs", () => {
+    // Hermes leaves the count alone when a turn fails: the prompt queued
+    // behind it runs next, under the same count.
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            message_count: 2,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois " },
+          },
+        },
+        {
+          resync: {
+            running: true,
+            message_count: 2,
+            inflight: { user: "Et ensuite ?", assistant: "Voici la suite" },
+          },
+        },
+      ],
+      { state: opened() },
+    );
+    expect(state.ledger.open).toBe("2:0");
     expect(state.frames.find((frame) => frame.type === "message.complete")).toMatchObject({
       turn: "0:1",
       payload: { status: "unseen" },
@@ -514,6 +595,29 @@ describe("a reconnection", () => {
     );
     expect(state.ledger.open).toBe("0:1");
     expect(state.frames).toHaveLength(partial.frames.length);
+  });
+
+  it("keeps a prompt submitted before the drop that Hermes still holds queued", () => {
+    const resume = (queued: string | null): ResumePayload => ({
+      running: true,
+      message_count: 2,
+      inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois " },
+      queued: queued ? { user: queued } : null,
+    });
+    const nextStart = (queued: string | null) =>
+      run(
+        [
+          { send: "Et ensuite ?" },
+          { resync: resume(queued) },
+          ["message.complete", { text: "Voici le résumé : trois points." }],
+          ["message.start"],
+        ],
+        { state: opened() },
+      ).frames.at(-1);
+    expect(nextStart("Et ensuite ?")?.prompt).toBe("pending:Et ensuite ?");
+    // Another prompt waits (or none): the one this app sent may have run.
+    expect(nextStart("Autre chose.")?.prompt).toBeUndefined();
+    expect(nextStart(null)?.prompt).toBeUndefined();
   });
 
   it("forgets a prompt submitted before the drop (its turn may have run unseen)", () => {
