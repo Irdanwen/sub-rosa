@@ -96,6 +96,15 @@ describe("Agent chat runtime", () => {
         frame("tool.complete", { tool_id: "call_2", name: "read_file" }),
       ]),
     ).toEqual(["read_file:running", "call_2:complete"]);
+    // A call that has its row keeps it: the next tool's announcement stays.
+    expect(
+      tools([
+        frame("message.start", {}),
+        frame("tool.start", { tool_id: "call_1", name: "read_file" }),
+        frame("tool.generating", { name: "read_file" }),
+        frame("tool.complete", { tool_id: "call_1", name: "read_file" }),
+      ]),
+    ).toEqual(["call_1:complete", "read_file:running"]);
   });
 
   it("does not show the runtime's model-switch note as a message the person sent", () => {

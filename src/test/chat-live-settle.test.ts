@@ -699,6 +699,27 @@ describe("settleLiveFrames", () => {
     expect(settleLiveFrames(streamed, [user, ...step, final]).settled).toBe(false);
   });
 
+  it("reads a resume's mark that the turn missed nothing as showing nothing", () => {
+    // The turn showed nothing before the drop: its prompt may not be stored
+    // yet, so a fetch must not take the newest stored prompt for its own.
+    const opened = tagged([raw("message.start")]);
+    const resumed: LiveHermesEvent[] = [
+      ...opened,
+      {
+        type: "message.delta",
+        session_id: SESSION,
+        payload: { text: "", inflight: true, continuous: true },
+        receivedAt: new Date(BASE_S * 1000).toISOString(),
+        turn: "0:1",
+        epoch: 1,
+        seq: 2,
+      },
+    ];
+    const earlier = { id: "a", role: "assistant" as const, content: "Bonjour.", timestamp: BASE_S };
+    const result = settleLiveFrames(resumed, [user, earlier], { seq: 5, epoch: 1 });
+    expect(result.frames.some((frame) => frame.prompt)).toBe(false);
+  });
+
   it("never touches a turn still running: its reply, a pending approval", () => {
     const final = { id: "f", role: "assistant" as const, content: "Done." };
     const chained = tagged([

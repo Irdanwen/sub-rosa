@@ -349,6 +349,30 @@ describe("a reconnection", () => {
     expect(state.frames.every((frame) => frame.prompt === "pending:Résume la note.")).toBe(true);
   });
 
+  it("runs a resumed turn's later paragraphs on in its block", () => {
+    // Only the first text after a resume that missed nothing may follow a
+    // tool step no frame showed; a paragraph break later is the model's.
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            message_count: 0,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois " },
+          },
+        },
+        ["message.delta", { text: "points." }],
+        // A subagent's report keeps the two deltas apart, as frames.
+        ["subagent.progress", { subagent_id: "fond", summary: "En cours" }],
+        ["message.delta", { text: "\n\nEnsuite, la conclusion." }],
+      ],
+      { state: opened() },
+    );
+    expect(textsDrawn(state.frames)).toEqual([
+      "Voici le résumé : trois points.\n\nEnsuite, la conclusion.",
+    ]);
+  });
+
   it("splits the reply where a resume could not say what was missed", () => {
     // The turn goes on, but its text cannot be matched to `inflight`: what
     // follows starts a block of its own (frames may be missing between).
@@ -673,6 +697,25 @@ describe("a reconnection", () => {
     // Another prompt waits (or none): the one this app sent may have run.
     expect(nextStart("Autre chose.")?.prompt).toBeUndefined();
     expect(nextStart(null)?.prompt).toBeUndefined();
+  });
+
+  it("never binds the running turn to a sent prompt that waits queued behind it", () => {
+    // The same words twice: the earlier prompt runs, the one this app sent
+    // waits. The turn that runs is not the sent one's.
+    const state = run([
+      { send: "Encore ?" },
+      {
+        resync: {
+          running: true,
+          message_count: 4,
+          inflight: { user: "Encore ?", assistant: "Une autre fois." },
+          queued: { user: "Encore ?" },
+        },
+      },
+      ["message.delta", { text: " Voilà." }],
+    ]);
+    expect(state.frames.some((frame) => frame.prompt)).toBe(false);
+    expect(state.ledger.sent?.id).toBe("pending:Encore ?");
   });
 
   it("forgets a prompt submitted before the drop (its turn may have run unseen)", () => {

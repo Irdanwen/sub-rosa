@@ -1241,3 +1241,22 @@ describe("a Code mode chat on a socket of its own, when the shared one drops", (
     expect(before).toContain(`A:${FINAL.slice(0, 42).trim()}`);
   });
 });
+
+describe("frames held for a resume that fails", () => {
+  it("plays them as they came (the failed resume brings back no subscription)", async () => {
+    const res = await replay(
+      "resume fails",
+      [U0, A0, U1],
+      [
+        f("message.start"),
+        ...deltas(FINAL).slice(0, 3),
+        { k: "drop" },
+        { k: "socket" },
+        ...deltas(FINAL).slice(3, 5),
+        { k: "reconnect-fail" },
+        ...deltas(FINAL).slice(5),
+      ],
+    );
+    expect(res.final.at(-1)).toBe(`A:${FINAL.slice(0, 35)}`);
+  });
+});

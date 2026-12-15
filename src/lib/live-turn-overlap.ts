@@ -250,11 +250,10 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     // gone), or the one a resume named: the stored prompt with its words,
     // after the prompt of the nearest placed turn before it and taken by no
     // other. Words name a prompt only when one stored prompt has them: a
-    // goal's turns all run the same words, and their place in the protocol
-    // (rules 2 and 3) is what tells them apart. Only what that leaves open
-    // falls back on the words alone (`byWords`, after rule 3).
+    // goal's turns all run the same words, and only their place in the
+    // protocol (rules 2 and 3) tells them apart.
     const taken = new Set(resolved.filter((row): row is number => row !== undefined));
-    const byWords = (index: number, ambiguous: boolean) => {
+    const byWords = (index: number) => {
       const turn = turns[index] as LiveTurn;
       if (resolved[index] !== undefined || !turn.promptText) return;
       const words = collapsed(turn.promptText);
@@ -273,13 +272,12 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
           !deps.isPending(messages[row] as HermesSessionMessage) &&
           collapsed(deps.promptText(messages[row] as HermesSessionMessage)) === words,
       );
-      if (candidates.length > 1 && !ambiguous) return;
-      const found = after >= 0 ? candidates[0] : candidates.at(-1);
+      const found = candidates.length === 1 ? candidates[0] : undefined;
       if (found === undefined) return;
       resolved[index] = found;
       taken.add(found);
     };
-    for (let index = 0; index < turns.length; index += 1) byWords(index, false);
+    for (let index = 0; index < turns.length; index += 1) byWords(index);
     // 2. A fetch issued after the newest turn showed something ends on its
     // prompt (the newest stored one).
     let newest = turns.length - 1;
@@ -356,9 +354,6 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
         });
       }
     };
-    propagate();
-    for (const row of resolved) if (row !== undefined && row >= 0) taken.add(row);
-    for (let index = 0; index < turns.length; index += 1) byWords(index, true);
     propagate();
     return resolved.map((row) => row ?? NOT_STORED);
   }
