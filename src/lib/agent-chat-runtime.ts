@@ -958,10 +958,11 @@ function appendLiveHermesEvents(
       if (!currentAssistant) {
         // Hermes seals the commentary (`message.interim`) between a tool's
         // announcement and its call's start: the announced row, left last
-        // in the sealed turn, is this call's, which gets the row it opens.
+        // in the sealed turn, is this tool's, which gets the row it opens
+        // (a frame naming it without an id continues it there).
         const sealed = lastInterimAssistant?.parts;
         const last = sealed && [...sealed].reverse().find((part) => !isSubagentPart(part));
-        if (sealed && last?.type === "tool" && last.id === name && key !== name) {
+        if (sealed && last?.type === "tool" && last.id === name) {
           sealed.splice(sealed.indexOf(last), 1);
         }
         currentAssistant = createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);

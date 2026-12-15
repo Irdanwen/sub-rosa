@@ -116,6 +116,16 @@ describe("Agent chat runtime", () => {
         frame("tool.start", { tool_id: "call_1", name: "read_file" }),
       ]),
     ).toEqual(["call_1:running"]);
+    // A frame naming the announced tool without an id continues its row.
+    expect(
+      tools([
+        frame("message.start", {}),
+        frame("message.delta", { text: "Je vais lire." }),
+        frame("tool.generating", { name: "read_file" }),
+        frame("message.interim", { text: "Je vais lire.", already_streamed: true }),
+        frame("tool.progress", { name: "read_file", text: "lecture" }),
+      ]),
+    ).toEqual(["read_file:running"]);
     // A sealed turn that ends on a call's own row keeps it.
     expect(
       tools([
