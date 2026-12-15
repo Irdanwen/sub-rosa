@@ -167,6 +167,21 @@ describe("the turn a frame belongs to", () => {
     expect(frames.at(-1)?.payload).toMatchObject({ status: "interrupted" });
   });
 
+  it("never opens the next prompt's turn on what a stopped turn still sends", () => {
+    const { frames, ledger } = run([
+      ["message.start"],
+      ["message.delta", { text: "Je commence" }],
+      { end: "stopped" },
+      { send: "Fais plutôt une liste." },
+      ["message.delta", { text: " à lire" }],
+      ["message.complete", { text: "Je commence à lire", status: "interrupted" }],
+      ["message.start"],
+    ]);
+    expect(textOf(frames, "0:1")).toBe("Je commence");
+    expect(frames.at(-1)).toMatchObject({ turn: "0:2", prompt: "pending:Fais plutôt une liste." });
+    expect(ledger.sent).toBeUndefined();
+  });
+
   it("runs the prompt this app submitted in the next turn, on every frame of it", () => {
     const { frames } = run([
       { send: "Résume." },

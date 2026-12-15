@@ -287,6 +287,35 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       );
       if (stored.length) resolved[newest] = stored.at(-1);
     }
+    // 2b. The newest turn has shown nothing yet (its prompt may or may not be
+    // stored), the one before it ended before the fetch left: that turn's
+    // rows are all stored, and the newest has none. So the newest stored
+    // prompt is the earlier turn's when rows follow it, else the newest's.
+    const before = newest > 0 ? (turns[newest - 1] as LiveTurn) : undefined;
+    if (
+      mark &&
+      last?.key &&
+      before?.key &&
+      resolved[newest] === undefined &&
+      resolved[newest - 1] === undefined &&
+      (last.contentSeq === undefined || last.contentSeq > mark.seq) &&
+      before.closed &&
+      before.contentSeq !== undefined &&
+      before.endSeq !== undefined &&
+      before.endSeq <= mark.seq &&
+      distance(before, last) === 1
+    ) {
+      const stored = prompts.filter(
+        (row) => !deps.isPending(messages[row] as HermesSessionMessage),
+      );
+      const latest = stored.at(-1);
+      if (latest !== undefined) {
+        const rowsAfter = messages
+          .slice(latest + 1)
+          .some((message) => !deps.isPending(message) && !deps.isPrompt(message));
+        resolved[newest - 1] = rowsAfter ? latest : stored.at(-2);
+      }
+    }
     // 3. Turns of one connection are consecutive.
     const propagate = () => {
       let changed = true;

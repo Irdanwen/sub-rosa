@@ -52,8 +52,9 @@ import type { HermesSessionMessage } from "./tauri";
 // - one at the start of an epoch whose resume did not say "idle", with no turn
 //   seen on it yet, opens the turn running when the app reconnected (`E:0`);
 // - anywhere else it is ignored: after the turn's own terminal frame it can
-//   only be a replay, after Stop the person asked for no more, and after a
-//   resume that found the stopped turn winding down, it is that turn's;
+//   only be a replay, after Stop (on this connection, until the next
+//   `message.start`, even once a prompt is sent) it is the stopped turn's,
+//   and after a resume that found the stopped turn winding down, too;
 // - a terminal frame outside an open turn ends the latest turn when the app
 //   ended it as idle on this connection (it is that turn's own end, in place
 //   of the app's); otherwise it is ignored (the end of a turn already over),
@@ -301,6 +302,9 @@ export function ledgerOnFrame(
     next.lastEnd = undefined;
     return { ...none, frames: appendLiveHermesEvent(reopened, { ...frame, ...own(key) }) };
   }
+  // The person stopped the latest turn on this connection: what it still
+  // sends before the next `message.start` is that turn's, and not shown.
+  if (next.lastEnd === "stopped" && next.lastEndEpoch === next.epoch) return none;
   // The prompt this app submitted runs (its `message.start` did not reach
   // this listener): the frame opens that turn.
   if (next.sent) {

@@ -1130,6 +1130,27 @@ describe("what a fetch settles once a turn is over", () => {
     expect(kept.every((frame) => frame.turn === "1:1")).toBe(true);
   });
 
+  it("places a finished turn when the next one has shown nothing yet", () => {
+    // A goal's next turn started before the fetch left; its prompt may be
+    // stored already, its rows cannot be.
+    const frames = [
+      at("message.start", {}, 0, 1),
+      at("message.delta", { text: "Étape un." }, 0, 2),
+      at("message.complete", { text: "Étape un." }, 0, 3),
+      at("message.start", {}, 0, 4, "0:2"),
+    ];
+    const g1 = { id: "g1", role: "user" as const, content: "[Goal]" };
+    const s1 = { id: "s1", role: "assistant" as const, content: "Étape un." };
+    const g2 = { id: "g2", role: "user" as const, content: "[Goal]" };
+    for (const stored of [
+      [user, g1, s1],
+      [user, g1, s1, g2],
+    ]) {
+      const kept = settleLiveFrames(frames, stored, { seq: 4, epoch: 0 }).frames;
+      expect(kept.every((frame) => frame.turn === "0:2")).toBe(true);
+    }
+  });
+
   it("places a turn whose only text came with its end", () => {
     const frames = [at("message.start", {}, 0, 1), at("message.complete", { text: "Fait." }, 0, 2)];
     const stored = [user, { id: "f", role: "assistant" as const, content: "Fait." }];

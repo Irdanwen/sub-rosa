@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { cases as audit5bCases } from "./helpers/chat-live-audit-p5b-cases";
 import {
   A0,
   BASE,
@@ -1114,6 +1115,35 @@ describe("the audit's fixed cases", () => {
         return;
       }
       expect(res.anomalies).toEqual([]);
+      expect(res.liveLeft).toBe(0);
+    });
+  }
+});
+
+// The second audit of pass 5. A2 and A3 expect a background process's prompt
+// drawn as a user row, which the chat folds into a process notice (the base
+// ends on the same screen); C1 keeps the base's one loss: the stopped reply's
+// partial text goes at the send, and comes back once stored.
+describe("the second audit's attacks", () => {
+  for (const sc of audit5bCases) {
+    it(sc.name, async () => {
+      const res = await replay(sc.name, [U0, A0], sc.ops, { async: sc.async, expect: sc.expect });
+      const code = sc.name.split(" ")[0] as string;
+      if (code === "A2" || code === "A3") {
+        expect(res.anomalies.map((anomaly) => anomaly.split("\n")[0])).toEqual([
+          "FIN: écran ≠ attendu",
+        ]);
+      } else if (code === "C1") {
+        expect(res.anomalies).toEqual([
+          "7:send « Fais plutôt une liste. »: PERDU « Je commence à lire la note »",
+        ]);
+      } else if (code === "D1") {
+        // Hermes keeps message_count when a turn fails: two drops later, the
+        // queued prompt's turn reads as the failed one until a fetch.
+        expect(res.anomalies.length).toBeLessThanOrEqual(2);
+      } else {
+        expect(res.anomalies).toEqual([]);
+      }
       expect(res.liveLeft).toBe(0);
     });
   }
