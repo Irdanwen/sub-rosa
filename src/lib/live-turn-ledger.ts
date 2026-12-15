@@ -570,11 +570,6 @@ export function ledgerResync(
       kept = ended(frames, open, UNSEEN_END, next, ledger.epoch);
     }
     const key = turnKey(next.epoch, 0);
-    next.open = key;
-    next.openHasContent = true;
-    next.last = key;
-    next.lastPrompt = undefined;
-    next.lastEnd = undefined;
     const step = inflight.includes("\n\n")
       ? inflight.slice(inflight.lastIndexOf("\n\n") + 2)
       : inflight;
@@ -583,9 +578,24 @@ export function ledgerResync(
     // very turn, whose current step the stored copy may already hold. The
     // step's text is then not given back (it would be drawn twice).
     const maybeSame = candidate !== undefined && !streamed.trim() && samePromptWords;
+    const shown = maybeSame ? "" : step;
+    // The prompt this app submitted runs (prompt.submit makes the session
+    // run before the turn's `message.start`), unless it waits queued.
+    const runsSent =
+      ledger.sent !== undefined &&
+      Boolean(words) &&
+      samePrompt(ledger.sent.text, words) &&
+      next.sent === undefined;
+    next.open = key;
+    // A turn that has shown nothing yet: its next `message.start` is its own.
+    next.openHasContent = Boolean(shown.trim());
+    next.last = key;
+    next.lastPrompt = runsSent ? ledger.sent : undefined;
+    next.lastEnd = undefined;
+    const bound = runsSent && ledger.sent ? { prompt: ledger.sent.id } : {};
     return {
       ledger: next,
-      frames: seed(key, maybeSame ? "" : step, words ? { promptText: words } : {})(kept),
+      frames: seed(key, shown, words ? { promptText: words, ...bound } : bound)(kept),
     };
   }
   const key = candidate as string;

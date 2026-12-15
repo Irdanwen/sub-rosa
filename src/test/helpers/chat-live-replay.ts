@@ -187,6 +187,7 @@ export async function replay(
     next: "",
     history: history.length,
     lastStart: false,
+    submitted: false,
   };
   let runtimeLive = true;
   const at = () => new Date((BASE + tick) * 1000).toISOString();
@@ -251,9 +252,8 @@ export async function replay(
           (typeof m.timestamp !== "number" || m.timestamp * 1000 >= pAt - SKEW),
       );
     });
-    // AgentWorkspace.refreshHermesSession: frames held for a resume's
-    // answer leave the buffer as it is.
-    if (keep || !hooks || hooks.buffer.holds(S)) return false;
+    if (keep || !hooks) return false;
+    // AgentWorkspace.refreshHermesSession.
     const frames = live();
     const settled = settleLiveFrames(frames, all(), mark);
     if (settled.frames !== frames) {
@@ -316,9 +316,14 @@ export async function replay(
       if (op.type === "message.start") {
         if (!hermes.lastStart) {
           hermes.inflight = "";
-          // A prompt submitted runs first; the goal's own is stored as it starts.
-          hermes.user = hermes.next;
-          hermes.next = "";
+          // The prompt submitted to an idle session runs (prompt.submit set it
+          // running before its start); else a queued one; the goal's own is
+          // known once stored.
+          if (hermes.submitted) hermes.submitted = false;
+          else {
+            hermes.user = hermes.next;
+            hermes.next = "";
+          }
         }
         hermes.running = true;
       } else if (op.type === "message.delta") {
@@ -388,7 +393,16 @@ export async function replay(
       });
       if (went) await act(async () => void (await model.refresh(S)));
       pending = [...pending, { id, role: "user", content: op.text, timestamp: at() }];
-      hermes.next = op.submitted ?? op.text;
+      // prompt.submit: an idle session runs it at once (`running`, its
+      // `inflight.user`, before the turn's `message.start`); a busy one
+      // queues it.
+      if (hermes.running) hermes.next = op.submitted ?? op.text;
+      else {
+        hermes.running = true;
+        hermes.submitted = true;
+        hermes.user = op.submitted ?? op.text;
+        hermes.inflight = "";
+      }
       act(() => {
         h().activity.setSessionWorking(S, true);
         h().stream.attachSessionEventListener({

@@ -142,12 +142,6 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
   // belongs to the new connection, after the resync (live-turn-ledger.ts).
   const heldRef = useRef<Record<string, { event: LiveHermesEvent; working: boolean }[]>>({});
 
-  /** Whether the session's frames wait for a resume's answer: its buffer is
-   * not whole, and no fetch may settle it meanwhile. */
-  function holds(sessionId: string) {
-    return Boolean(heldRef.current[sessionId]);
-  }
-
   /** The session's socket dropped: its frames wait for the resume's answer. */
   function holdFrames(sessionId: string) {
     heldRef.current[sessionId] ??= [];
@@ -272,7 +266,6 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     endRunningTurn,
     receiveFrame,
     holdFrames,
-    holds,
     releaseFrames,
     resync,
     frameMark,

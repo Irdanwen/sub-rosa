@@ -306,6 +306,49 @@ describe("a reconnection", () => {
     expect(textsDrawn(state.frames)).toEqual(["Voici le résumé : trois points clés."]);
   });
 
+  it("keeps one block when the buffer let go of the turn's start but holds what ends inflight", () => {
+    // The poll ended the turn too early and a fetch took its opening away:
+    // what the buffer still holds ends `inflight`, so nothing was missed.
+    const held = opened();
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            message_count: 0,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois " },
+          },
+        },
+        ["message.delta", { text: "points clés." }],
+      ],
+      { state: { ...held, frames: held.frames.filter((frame) => frame.type !== "message.start") } },
+    );
+    expect(
+      state.frames.some((frame) => (frame.payload as { continuous?: boolean }).continuous),
+    ).toBe(true);
+    expect(textsDrawn(state.frames)).toEqual(["Voici le résumé : trois points clés."]);
+  });
+
+  it("runs the submitted prompt in the turn a resume finds started but silent", () => {
+    // prompt.submit makes the session run before the turn's message.start:
+    // the resume names the prompt with nothing streamed, and the start that
+    // follows is that turn's, bound to the prompt this app sent.
+    const state = run([
+      { send: "Résume la note." },
+      {
+        resync: {
+          running: true,
+          message_count: 2,
+          inflight: { user: "Résume la note.", assistant: "" },
+        },
+      },
+      ["message.start"],
+      ["message.delta", { text: "Voici." }],
+    ]);
+    expect(turnsOf(state.frames)).toEqual(["1:0", "1:0"]);
+    expect(state.frames.every((frame) => frame.prompt === "pending:Résume la note.")).toBe(true);
+  });
+
   it("splits the reply where a resume could not say what was missed", () => {
     // The turn goes on, but its text cannot be matched to `inflight`: what
     // follows starts a block of its own (frames may be missing between).
