@@ -4903,6 +4903,40 @@ describe("AgentWorkspace", () => {
     await flushDeferredSessionWork();
   });
 
+  it("shows a turn the gateway started on its own once, when its stored copy arrives", async () => {
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await sendFirstTurn(user, "run the benchmark");
+    const askedAt = new Date().toISOString();
+    emitGatewayEvent({ type: "turn.completed", session_id: "runtime-session-1" });
+    await waitFor(() => expect(screen.queryByLabelText("Stop Sub Rosa")).toBeNull());
+    // A finished background job: the gateway runs a turn of its own. Hermes
+    // stores its prompt before its first frame; the fetch that follows the
+    // frame places the turn on it.
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      { id: "m1", role: "user", content: "run the benchmark", timestamp: askedAt },
+      { id: "m2", role: "assistant", content: "Started.", timestamp: askedAt },
+      { id: "m3", role: "user", content: "Background job finished.", timestamp: askedAt },
+      { id: "m4", role: "assistant", content: "The benchmark is done.", timestamp: askedAt },
+    ]);
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: "runtime-session-1",
+      payload: { text: "The benchmark is done." },
+    });
+    emitGatewayEvent({
+      type: "message.complete",
+      session_id: "runtime-session-1",
+      payload: { text: "The benchmark is done.", status: "complete" },
+    });
+    await waitFor(() => expect(screen.getAllByText("The benchmark is done.")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText("Background job finished.")).toBeInTheDocument());
+    await flushDeferredSessionWork();
+    expect(screen.getAllByText("The benchmark is done.")).toHaveLength(1);
+  });
+
   it("ends an idle session's cut turn when the gateway comes back", async () => {
     const user = userEvent.setup();
     mocks.listHermesSessionMessages.mockResolvedValue([]);

@@ -367,8 +367,9 @@ export function ledgerSend(
 /** Whether two prompts are the same, on their visible words (`inflight.user`
  * holds the submitted text, with any context block the send path appends). */
 function samePrompt(a: string, b: string) {
-  const left = collapsedWords(visiblePromptText(a));
-  const right = collapsedWords(visiblePromptText(b));
+  // A context block or the send path's scaffolding is appended: one holds the other.
+  const left = collapsedWords(a);
+  const right = collapsedWords(b);
   if (!left || !right) return true;
   return left === right || left.includes(right) || right.includes(left);
 }

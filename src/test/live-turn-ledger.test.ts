@@ -432,6 +432,75 @@ describe("a reconnection", () => {
     expect(textOf(state.frames, "0:1")).toBe("Voici");
   });
 
+  it("never takes back an idle end across a resume that says the runtime is idle", () => {
+    const idle = run([{ end: "runtime" }], { state: opened() });
+    const state = run([{ resync: { running: false } }, ["message.delta", { text: "x" }]], {
+      state: idle,
+    });
+    expect(state.ledger.open).toBeUndefined();
+    expect(textOf(state.frames, "0:1")).toBe("Voici le résumé : trois ");
+  });
+
+  it("goes on with a turn the poll ended too early when the resume finds it running", () => {
+    const idle = run([{ end: "runtime" }], { state: opened() });
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois points" },
+          },
+        },
+      ],
+      { state: idle },
+    );
+    expect(state.ledger.open).toBe("0:1");
+    expect(state.frames.some((frame) => frame.type === "message.complete")).toBe(false);
+  });
+
+  it("ignores a frame without a start after a continued turn's own end", () => {
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois points" },
+          },
+        },
+        ["message.complete", { text: "Voici le résumé : trois points." }],
+        ["message.delta", { text: "rejoué" }],
+      ],
+      { state: opened() },
+    );
+    expect(state.frames.some((frame) => frame.turn === "1:0")).toBe(false);
+    expect(state.frames.at(-1)?.type).toBe("message.complete");
+  });
+
+  it("reads a turn the buffer let go of in part by what it still holds, giving nothing back", () => {
+    const held = opened();
+    // The buffer no longer holds the turn's start (a fetch let part of it go).
+    const partial = {
+      ...held,
+      frames: held.frames.filter((frame) => frame.type !== "message.start"),
+    };
+    const state = run(
+      [
+        {
+          resync: {
+            running: true,
+            inflight: {
+              user: "Résume la note.",
+              assistant: "Je lis la note.\n\nVoici le résumé : trois points",
+            },
+          },
+        },
+      ],
+      { state: partial },
+    );
+    expect(state.ledger.open).toBe("0:1");
+    expect(state.frames).toHaveLength(partial.frames.length);
+  });
+
   it("forgets a prompt submitted before the drop (its turn may have run unseen)", () => {
     const state = run([{ send: "Merci." }, { resync: null }, ["message.start"]], {
       state: run([["message.start"], ["message.complete", { text: "Un." }]]),

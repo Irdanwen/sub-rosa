@@ -1051,8 +1051,6 @@ scenarios.push({
   ],
 });
 
-export { replay, scenarios, type Op, type Row, type Sc };
-
 // L2 as written never ends its turn on Hermes' side (no terminal frame, sent
 // or lost), so a resume says it still runs and the repeated delta is played
 // in it. As the audit meant it, the turn ended while the socket was down: the

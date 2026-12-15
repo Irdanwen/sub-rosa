@@ -234,6 +234,41 @@ describe("useSessionStream", () => {
     expect(fake.listenerCount()).toBe(1);
   });
 
+  it("fetches a turn that ended unseen when the next one starts", () => {
+    const fake = fakeGateway();
+    const refreshSession = vi.fn(async () => true);
+    const { result } = renderHook(() => {
+      const buffer = useLiveEventBuffer({ storedMessages: () => [] });
+      const activity = useSessionActivity();
+      const gateways = useHermesGateways({
+        bridge: notRunningBridge,
+        startBridge: async () => notRunningBridge,
+      });
+      const stream = useSessionStream({
+        activity,
+        buffer,
+        gateways,
+        refreshSession,
+        sessionTitle: () => "Session",
+      });
+      return { stream };
+    });
+    act(() => {
+      result.current.stream.attachSessionEventListener({
+        gateway: fake.client,
+        runtimeSessionId: "rt-1",
+        sessionDisplayTitle: "Session",
+        storedSessionId: "s1",
+      });
+    });
+    act(() => fake.emit({ type: "message.start", session_id: "rt-1" }));
+    act(() => fake.emit({ type: "message.delta", session_id: "rt-1", payload: { text: "Un" } }));
+    refreshSession.mockClear();
+    // Its terminal frame never came: the next turn's start ends it unseen.
+    act(() => fake.emit({ type: "message.start", session_id: "rt-1" }));
+    expect(refreshSession).toHaveBeenCalledWith("s1");
+  });
+
   it("calls the turn-end callbacks of the latest render, not the attaching one", () => {
     const fake = fakeGateway();
     const first = vi.fn();

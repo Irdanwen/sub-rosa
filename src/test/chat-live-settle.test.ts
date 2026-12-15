@@ -1068,6 +1068,16 @@ describe("a turn that went on across a dropped socket", () => {
     expect(texts(frames)).toEqual(["Premier paragraphe.\n\nSecond paragraphe."]);
   });
 
+  it("seals a commentary split where the socket dropped as one", () => {
+    const frames = [
+      at("message.start", {}, 0),
+      at("message.delta", { text: "Je li" }, 0),
+      at("message.delta", { text: "s la note." }, 1),
+      at("message.interim", { text: "Je lis la note.", already_streamed: true }, 1),
+    ];
+    expect(texts(frames)).toEqual(["Je lis la note."]);
+  });
+
   it("makes a final split where the socket dropped whole at its end", () => {
     const frames = [
       at("message.start", {}, 0),
@@ -1076,6 +1086,64 @@ describe("a turn that went on across a dropped socket", () => {
       at("message.complete", { text: "Voici le résumé : trois points clés." }, 1),
     ];
     expect(texts(frames)).toEqual(["Voici le résumé : trois points clés."]);
+  });
+});
+
+describe("what a fetch settles once a turn is over", () => {
+  const user: HermesSessionMessage = { id: "u", role: "user", content: "Go" };
+  const at = (
+    type: string,
+    payload: Record<string, unknown>,
+    epoch: number,
+    seq: number,
+    turn = "0:1",
+  ): LiveHermesEvent => ({ type, session_id: SESSION, payload, receivedAt: "", turn, epoch, seq });
+
+  it("lets a turn that ended unseen go on Hermes' copy, though the live one lost words", () => {
+    // It went on across a dropped socket, then ended unseen (the next turn
+    // started before its terminal frame).
+    const frames = [
+      at("message.start", {}, 0, 1),
+      at("message.delta", { text: "Voici le" }, 0, 2),
+      at("message.delta", { text: "ts clés." }, 1, 3),
+      at("message.complete", { status: "unseen" }, 1, 4),
+    ];
+    const stored = [
+      user,
+      { id: "f", role: "assistant" as const, content: "Voici le résumé : trois points clés." },
+    ];
+    expect(settleLiveFrames(frames, stored, { seq: 9, epoch: 1 }).frames).toEqual([]);
+  });
+
+  it("lets a finished turn of an earlier connection go, though its prompt was never placed", () => {
+    const frames = [
+      at("message.start", {}, 0, 1),
+      at("message.delta", { text: "Alpha, puis la suite." }, 0, 2),
+      at("message.complete", { text: "Alpha, puis la suite." }, 0, 3),
+      at("message.start", {}, 1, 5, "1:1"),
+    ];
+    const stored = [
+      user,
+      { id: "f", role: "assistant" as const, content: "Alpha corrigé ailleurs." },
+    ];
+    const kept = settleLiveFrames(frames, stored, { seq: 9, epoch: 1 }).frames;
+    expect(kept.every((frame) => frame.turn === "1:1")).toBe(true);
+  });
+
+  it("places a turn whose only text came with its end", () => {
+    const frames = [at("message.start", {}, 0, 1), at("message.complete", { text: "Fait." }, 0, 2)];
+    const stored = [user, { id: "f", role: "assistant" as const, content: "Fait." }];
+    expect(settleLiveFrames(frames, stored, { seq: 9, epoch: 0 }).frames).toEqual([]);
+  });
+
+  it("prefers the stored row a fetch found to the pending row the send left", () => {
+    const frames = [
+      { ...at("message.start", {}, 0, 1), prompt: "u" },
+      { ...at("message.delta", { text: "Réponse." }, 0, 2), prompt: "pending:1" },
+      { ...at("message.complete", { text: "Réponse." }, 0, 3), prompt: "pending:1" },
+    ];
+    const stored = [user, { id: "f", role: "assistant" as const, content: "Réponse." }];
+    expect(settleLiveFrames(frames, stored).frames).toEqual([]);
   });
 });
 
