@@ -116,6 +116,25 @@ describe("Agent chat runtime", () => {
         frame("tool.start", { tool_id: "call_1", name: "read_file" }),
       ]),
     ).toEqual(["call_1:running"]);
+    // A sealed turn that ends on a call's own row keeps it.
+    expect(
+      tools([
+        frame("message.start", {}),
+        frame("message.delta", { text: "Je vais lire." }),
+        frame("tool.start", { tool_id: "call_0", name: "read_file" }),
+        frame("message.interim", { text: "Je vais lire.", already_streamed: true }),
+        frame("tool.start", { tool_id: "call_1", name: "read_file" }),
+      ]),
+    ).toEqual(["call_0:complete", "call_1:running"]);
+    // An announced row a frame without an id finished is still the call's.
+    expect(
+      tools([
+        frame("message.start", {}),
+        frame("tool.generating", { name: "read_file" }),
+        frame("tool.complete", { name: "read_file" }),
+        frame("tool.start", { tool_id: "call_1", name: "read_file" }),
+      ]),
+    ).toEqual(["call_1:running"]);
   });
 
   it("does not show the runtime's model-switch note as a message the person sent", () => {

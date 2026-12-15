@@ -177,10 +177,11 @@ export function useHermesGateways({
     return ensureHermesGateway(fullMode, workingDir);
   }
 
-  /** Whether a stored session's frames come over a socket of its own now (a
-   * Code mode chat's runtime), not over its write-access mode's. */
+  /** Whether a stored session's frames come over a socket of its own, open
+   * now (a Code mode chat's runtime), not over its write-access mode's. One
+   * that died with the shared socket is the shared recovery's to resume. */
   function hasOwnSocket(storedSessionId: string) {
-    return codeGatewaysRef.current.has(storedSessionId);
+    return Boolean(codeGatewaysRef.current.get(storedSessionId)?.gateway.isOpen());
   }
 
   /** Whether a stored session runs in a runtime of its own now. */

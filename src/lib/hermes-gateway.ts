@@ -119,6 +119,11 @@ export class HermesGatewayClient {
     return connectPromise;
   }
 
+  /** Whether the socket is open now. */
+  isOpen() {
+    return this.socket?.readyState === WebSocket.OPEN;
+  }
+
   close() {
     // Detach before closing so the close event reads as intentional — the
     // identity guard in the close handler then skips rejectAll/onClose.

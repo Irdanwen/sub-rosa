@@ -19,22 +19,32 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
 
 // The own runtime's gateway: every instance answers a resume with its id.
 const own = vi.hoisted(() => ({
-  instances: [] as Array<{ url?: string; closed: boolean; requests: string[] }>,
+  instances: [] as Array<{ url?: string; closed: boolean; open?: boolean; requests: string[] }>,
   closeHandlers: [] as Array<() => void>,
   activeList: (): unknown => ({ sessions: [{ id: "own-rt", status: "running" }] }),
 }));
 vi.mock("../lib/hermes-gateway", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/hermes-gateway")>();
   class FakeClient {
-    state = { url: undefined as string | undefined, closed: false, requests: [] as string[] };
+    state = {
+      url: undefined as string | undefined,
+      closed: false,
+      open: false,
+      requests: [] as string[],
+    };
     constructor() {
       own.instances.push(this.state);
     }
     async connect(url: string) {
       this.state.url = url;
+      this.state.open = true;
+    }
+    isOpen() {
+      return this.state.open;
     }
     close() {
       this.state.closed = true;
+      this.state.open = false;
     }
     onClose(handler: () => void) {
       own.closeHandlers.push(handler);
@@ -201,6 +211,23 @@ describe("a Code mode chat's own runtime", () => {
     // not started; this chat's memo goes, its next request asks again.
     expect(recovery).not.toHaveBeenCalled();
     expect(result.current.runtimeSessionIds.s1).toBeUndefined();
+  });
+
+  it("says a chat streams over a socket of its own only while that socket is open", async () => {
+    // The shared socket's recovery leaves such a chat alone; one whose own
+    // socket died with it is the shared recovery's to resume.
+    ownRuntime("ws://127.0.0.1:9/api/ws?token=t");
+    const shared = sharedGateway();
+    const { result } = hook();
+    expect(result.current.hasOwnSocket("s1")).toBe(false);
+    await act(async () => {
+      await result.current.resolveRuntimeSession("s1", shared.client);
+    });
+    expect(result.current.hasOwnSocket("s1")).toBe(true);
+    // Dead, its close not handled yet (the shared one's came first).
+    const state = own.instances[0] as { open?: boolean };
+    state.open = false;
+    expect(result.current.hasOwnSocket("s1")).toBe(false);
   });
 
   it("asks the chat's own runtime whether its turn still runs", async () => {
