@@ -105,6 +105,17 @@ describe("Agent chat runtime", () => {
         frame("tool.complete", { tool_id: "call_1", name: "read_file" }),
       ]),
     ).toEqual(["call_1:complete", "read_file:running"]);
+    // Hermes 0.19's own order: the commentary is sealed between the
+    // announcement and the call's start; the call's row replaces it.
+    expect(
+      tools([
+        frame("message.start", {}),
+        frame("message.delta", { text: "Je vais lire." }),
+        frame("tool.generating", { name: "read_file" }),
+        frame("message.interim", { text: "Je vais lire.", already_streamed: true }),
+        frame("tool.start", { tool_id: "call_1", name: "read_file" }),
+      ]),
+    ).toEqual(["call_1:running"]);
   });
 
   it("does not show the runtime's model-switch note as a message the person sent", () => {

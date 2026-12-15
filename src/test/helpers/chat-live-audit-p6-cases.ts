@@ -78,7 +78,15 @@ function rng(seed: number) {
 }
 const W = ["lire", "fichier", "puis", "note", "résumer", "clé", "ok,", "voir", "suite", "donc"];
 type Gen = { name: string; ops: Op[]; expect: string[]; async: boolean; flags: string[] };
-export function generate(seed: number, allowStartLost: boolean, sameGoal: boolean): Gen {
+/** `socket`: the socket comes back before the resume answers, with the
+ * frames that follow the reconnection delivered in between (the audit of
+ * pass 6, AUDIT_SOCKET). */
+export function generate(
+  seed: number,
+  allowStartLost: boolean,
+  sameGoal: boolean,
+  socket = false,
+): Gen {
   const r = rng(seed);
   const ops: Op[] = [];
   const flags: string[] = [];
@@ -202,6 +210,27 @@ export function generate(seed: number, allowStartLost: boolean, sameGoal: boolea
   }
   if (dropped && !reconnected) reconnect();
   ops.push({ k: "flush" }, R0, R0, R0);
+  if (socket) {
+    const r2 = rng(seed * 7919 + 13);
+    const at = ops.findIndex((op) => op.k === "reconnect");
+    if (at >= 0) {
+      const want = 1 + Math.floor(r2() * 4);
+      let moved = 0;
+      let to = at + 1;
+      while (to < ops.length && moved < want) {
+        const k = ops[to]?.k;
+        if (k === "send" || k === "stop" || k === "settle" || k === "drop" || k === "reconnect")
+          break;
+        if (k === "f") moved += 1;
+        to += 1;
+      }
+      if (moved) {
+        const [rc] = ops.splice(at, 1, { k: "socket" });
+        ops.splice(to, 0, rc as Op);
+        flags.push(`socket+${moved}`);
+      }
+    }
+  }
   return { name: `seed${seed} [${flags.join(",")}]`, ops, expect, async, flags };
 }
 

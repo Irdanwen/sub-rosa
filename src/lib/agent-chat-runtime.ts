@@ -948,7 +948,22 @@ function appendLiveHermesEvents(
         }
         continue;
       }
+      const payload = event.payload as Record<string, unknown> | undefined;
+      const name =
+        stringValue(payload?.name) ??
+        stringValue(payload?.tool_name) ??
+        stringValue(payload?.tool) ??
+        "tool";
+      const key = toolEventKey(event);
       if (!currentAssistant) {
+        // Hermes seals the commentary (`message.interim`) between a tool's
+        // announcement and its call's start: the announced row, left last
+        // in the sealed turn, is this call's, which gets the row it opens.
+        const sealed = lastInterimAssistant?.parts;
+        const last = sealed && [...sealed].reverse().find((part) => !isSubagentPart(part));
+        if (sealed && last?.type === "tool" && last.id === name && key !== name) {
+          sealed.splice(sealed.indexOf(last), 1);
+        }
         currentAssistant = createAssistantTurnAfter(turns, event.receivedAt, clientStampedTurns);
         toolCreatedTurns.add(currentAssistant);
       }
@@ -960,13 +975,6 @@ function appendLiveHermesEvents(
         // stream once its tool reaches a terminal state.
         currentAssistant.status = "complete";
       }
-      const payload = event.payload as Record<string, unknown> | undefined;
-      const name =
-        stringValue(payload?.name) ??
-        stringValue(payload?.tool_name) ??
-        stringValue(payload?.tool) ??
-        "tool";
-      const key = toolEventKey(event);
       const parts = currentAssistant.parts;
       if (key !== name && !parts.some((part) => part.type === "tool" && part.id === key)) {
         // `tool.generating` names the tool before its call has an id: that
@@ -975,9 +983,7 @@ function appendLiveHermesEvents(
         // the latest row: one with something drawn after it announced an
         // earlier call, whose own frames went missing.
         const named = [...parts].reverse().find((part) => !isSubagentPart(part));
-        if (named?.type === "tool" && named.id === name && named.status === "running") {
-          named.id = key;
-        }
+        if (named?.type === "tool" && named.id === name) named.id = key;
       }
       upsertToolPart(currentAssistant.parts, {
         id: key,

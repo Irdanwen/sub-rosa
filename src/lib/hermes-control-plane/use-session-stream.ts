@@ -590,22 +590,25 @@ export function useSessionStream({
     // session can still receive a gateway-initiated one (a background process
     // completing, the goal loop continuing, a routine firing) — and that only
     // reaches it if the socket comes back with its subscription attached.
+    // A Code mode chat on a socket of its own lost nothing: it is left alone
+    // (resumed on a live socket, what streams between Hermes reading its
+    // `inflight` and answering would come ahead of the answer and look like
+    // another turn).
     const recoverableSessionIds = new Set(
       [
         ...workingSessionIdsRef.current,
         ...waitingSessionIdsRef.current,
         ...Object.keys(gateways.runtimeSessionIdsRef.current),
-      ].filter((sessionId) => sessionUnrestricted(sessionId) === fullMode),
+      ].filter(
+        (sessionId) =>
+          sessionUnrestricted(sessionId) === fullMode && !gateways.hasOwnSocket(sessionId),
+      ),
     );
     if (!recoverableSessionIds.size) return;
     // Sessions whose new connection said where the runtime stands.
     const resynced = new Set<string>();
     gatewayRecoveringRef.current.add(fullMode);
-    // Only the sessions this socket served: a Code mode chat on a socket of
-    // its own kept receiving, and its resume holds what it received.
-    for (const sessionId of recoverableSessionIds) {
-      if (!gateways.hasOwnSocket(sessionId)) buffer.holdFrames(sessionId);
-    }
+    for (const sessionId of recoverableSessionIds) buffer.holdFrames(sessionId);
     try {
       const gateway = await gateways.ensureHermesGateway(fullMode);
       await Promise.all(

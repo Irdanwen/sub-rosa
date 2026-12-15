@@ -15,6 +15,7 @@ import {
 } from "../lib/hermes-gateway";
 import { sessionRuntimeGoneMessage } from "../lib/hermes-control-plane/session-errors";
 import {
+  type HermesGateways,
   useHermesGateways,
   type HermesGatewaysOptions,
 } from "../lib/hermes-control-plane/use-hermes-gateways";
@@ -267,6 +268,67 @@ describe("useSessionStream", () => {
     // Its terminal frame never came: the next turn's start ends it unseen.
     act(() => fake.emit({ type: "message.start", session_id: "rt-1" }));
     expect(refreshSession).toHaveBeenCalledWith("s1");
+  });
+
+  it("leaves a Code mode chat on a socket of its own alone when the shared one drops", async () => {
+    // Its socket lost nothing: resumed there, what streamed between Hermes
+    // reading its `inflight` and answering would come ahead of the answer
+    // and read as another turn (the plan Code audit of pass 6, N1').
+    const own = fakeGateway();
+    let reconnected: (client: HermesGatewayClient) => void = () => {};
+    const resolveRuntimeSession = vi.fn(async () => ({
+      gateway: own.client,
+      runtimeSessionId: "rt-1",
+    }));
+    const gateways = {
+      runtimeSessionIdsRef: { current: { s1: "rt-1" } },
+      ensureHermesGateway: () =>
+        new Promise<HermesGatewayClient>((resolve) => {
+          reconnected = resolve;
+        }),
+      resolveRuntimeSession,
+      hasOwnSocket: (sessionId: string) => sessionId === "s1",
+    } as unknown as HermesGateways;
+    const { result } = renderHook(() => {
+      const buffer = useLiveEventBuffer({ storedMessages: () => [] });
+      const activity = useSessionActivity();
+      const stream = useSessionStream({
+        activity,
+        buffer,
+        gateways,
+        refreshSession: async () => true,
+        sessionTitle: () => "Session",
+      });
+      return { buffer, stream };
+    });
+    act(() => {
+      result.current.stream.attachSessionEventListener({
+        gateway: own.client,
+        runtimeSessionId: "rt-1",
+        sessionDisplayTitle: "Session",
+        storedSessionId: "s1",
+      });
+    });
+    act(() => own.emit({ type: "message.start", session_id: "rt-1" }));
+    act(() => own.emit({ type: "message.delta", session_id: "rt-1", payload: { text: "Un" } }));
+    let recovery: Promise<void> = Promise.resolve();
+    act(() => {
+      recovery = result.current.stream.recoverFromGatewayClose(false);
+    });
+    // The shared gateway is still reconnecting: the chat streams on.
+    act(() => own.emit({ type: "message.delta", session_id: "rt-1", payload: { text: " deux" } }));
+    const text = () =>
+      (result.current.buffer.liveEventsRef.current.s1 ?? [])
+        .filter((frame) => frame.type === "message.delta")
+        .map((frame) => String((frame.payload as { text?: string }).text))
+        .join("");
+    expect(text()).toBe("Un deux");
+    await act(async () => {
+      reconnected(fakeGateway().client);
+      await recovery;
+    });
+    expect(resolveRuntimeSession).not.toHaveBeenCalled();
+    expect(text()).toBe("Un deux");
   });
 
   it("calls the turn-end callbacks of the latest render, not the attaching one", () => {

@@ -158,8 +158,7 @@ export async function replay(
   history: Row[],
   ops: Op[],
   /** `ownSocket`: the session has a socket of its own (a Code mode chat),
-   * which the dropped one was not: it keeps receiving, and its resume holds
-   * what it received. */
+   * which the dropped one was not: it keeps receiving. */
   opts: { async?: boolean; expect?: string[]; ownSocket?: boolean } = {},
 ): Promise<Result & { expected?: string[] }> {
   let tick = 0;
@@ -432,7 +431,9 @@ export async function replay(
     } else if (op.k === "socket") {
       // The new socket is up; Hermes answers the resume with what it holds now.
       connected = true;
-      heldAtSocket = opts.ownSocket ? undefined : hermesResume();
+      // Hermes reads `inflight` as it binds the socket, before it answers:
+      // what streams meanwhile is not in the answer, on any socket.
+      heldAtSocket = hermesResume();
       resumeAnswered = new Promise((resolve) => {
         answerResume = resolve;
       });
