@@ -592,8 +592,12 @@ export function ledgerResync(
   next.open = key;
   next.openHasContent = true;
   next.lastEnd = undefined;
-  if (!whole || !inflight.startsWith(streamed)) return { ledger: next, frames: reopened };
-  let missed = inflight.slice(streamed.length);
+  const fromStart = whole && inflight.startsWith(streamed);
+  // Of a turn the buffer let go of in part, what it holds can still end
+  // `inflight`: then nothing after it was missed.
+  const upToDate = !fromStart && Boolean(streamed.trim()) && inflight.endsWith(streamed);
+  if (!fromStart && !upToDate) return { ledger: next, frames: reopened };
+  let missed = fromStart ? inflight.slice(streamed.length) : "";
   if (own.at(-1)?.type.startsWith("tool.") && missed.startsWith("\n\n")) missed = missed.slice(2);
   const prompt =
     key === next.last && next.lastPrompt
@@ -601,8 +605,9 @@ export function ledgerResync(
       : {};
   // Nothing missed (a brief drop, or the Mac asleep with Hermes): the turn
   // goes on as if the socket had stayed up, its text in the same block
-  // (`continuous`). A tool step with no text may still have gone unseen; it
-  // is then drawn as it would be with no drop at all.
+  // (`continuous`). A tool step with no text may still have gone unseen: the
+  // first text after it then opens on a paragraph break, and starts a block
+  // of its own (agent-chat-runtime.ts, `stepMaybeMissed`).
   if (!missed.trim()) {
     return {
       ledger: next,

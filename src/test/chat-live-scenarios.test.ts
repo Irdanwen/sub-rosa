@@ -1214,3 +1214,30 @@ describe("a session the app holds idle, resumed while a turn runs", () => {
     expect(resumed.endsWith(" ▶")).toBe(true);
   });
 });
+
+describe("a Code mode chat on a socket of its own, when the shared one drops", () => {
+  it("keeps streaming: its frames are not held, and its resume holds them already", async () => {
+    // The second independent audit of pass 6 (N1): the shared gateway drops,
+    // the chat's own socket does not; held, its frames came back twice.
+    const ops: Op[] = [
+      f("message.start"),
+      ...deltas(FINAL).slice(0, 3),
+      { k: "socket" },
+      ...deltas(FINAL).slice(3, 6),
+      { k: "reconnect" },
+      ...deltas(FINAL).slice(6),
+      { k: "store", rows: [FIN] },
+      f("message.complete", { text: FINAL, status: "complete" }),
+      f("session.info", { running: false }),
+      R0,
+    ];
+    const res = await replay("own socket", [U0, A0, U1], ops, {
+      ownSocket: true,
+      expect: ["U:Bonjour.", "A:Bonjour ! Que puis-je faire ?", "U:Résume la note.", `A:${FINAL}`],
+    });
+    expect(res.anomalies).toEqual([]);
+    // It streamed on while the shared socket was down.
+    const before = res.trace.find((line) => /^\d+:reconnect/.test(line)) ?? "";
+    expect(before).toContain(`A:${FINAL.slice(0, 42).trim()}`);
+  });
+});

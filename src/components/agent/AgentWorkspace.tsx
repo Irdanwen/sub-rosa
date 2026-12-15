@@ -5010,12 +5010,13 @@ export function AgentWorkspace({
       // assistant row erased the answer as it streamed.
       const frames = liveEventsRef.current[sessionId] ?? [];
       const live = settleLiveFrames(frames, combined, mark);
-      if (live.frames !== frames && !options?.keepLiveFrames) {
+      const keep = options?.keepLiveFrames || liveEventBuffer.holds(sessionId);
+      if (live.frames !== frames && !keep) {
         liveEventsRef.current = { ...liveEventsRef.current, [sessionId]: live.frames };
         liveEventsPublisher.flush();
       }
       await loadHermesSessions();
-      return live.settled && !options?.keepLiveFrames;
+      return live.settled && !keep;
     } catch (err) {
       const message = messageFromError(err);
       // Background refresh racing a just-created session: a transient

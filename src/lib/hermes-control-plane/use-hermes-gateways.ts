@@ -177,6 +177,12 @@ export function useHermesGateways({
     return ensureHermesGateway(fullMode, workingDir);
   }
 
+  /** Whether a stored session's frames come over a socket of its own now (a
+   * Code mode chat's runtime), not over its write-access mode's. */
+  function hasOwnSocket(storedSessionId: string) {
+    return codeGatewaysRef.current.has(storedSessionId);
+  }
+
   /** Whether a stored session runs in a runtime of its own now. */
   async function hasOwnRuntime(storedSessionId: string) {
     return Boolean(await ownCodeGateway(storedSessionId));
@@ -377,6 +383,7 @@ export function useHermesGateways({
     ensureHermesGateway,
     gatewayForSession,
     hasOwnRuntime,
+    hasOwnSocket,
     forgetRuntimeSessionId,
     rememberRuntimeSessionId,
     resolveRuntimeSession,

@@ -157,7 +157,10 @@ export async function replay(
   name: string,
   history: Row[],
   ops: Op[],
-  opts: { async?: boolean; expect?: string[] } = {},
+  /** `ownSocket`: the session has a socket of its own (a Code mode chat),
+   * which the dropped one was not: it keeps receiving, and its resume holds
+   * what it received. */
+  opts: { async?: boolean; expect?: string[]; ownSocket?: boolean } = {},
 ): Promise<Result & { expected?: string[] }> {
   let tick = 0;
   let storage: Row[] = [...history];
@@ -221,6 +224,7 @@ export async function replay(
     runtimeSessionIdsRef: { current: { [S]: RT } },
     runtimeSessionIds: { [S]: RT },
     ensureHermesGateway: async () => client,
+    hasOwnSocket: () => Boolean(opts.ownSocket),
     resolveRuntimeSession: async () => {
       await resumeAnswered;
       if (resumeFails) throw new Error("Hermes did not resume the session.");
@@ -247,8 +251,9 @@ export async function replay(
           (typeof m.timestamp !== "number" || m.timestamp * 1000 >= pAt - SKEW),
       );
     });
-    if (keep || !hooks) return false;
-    // AgentWorkspace.refreshHermesSession.
+    // AgentWorkspace.refreshHermesSession: frames held for a resume's
+    // answer leave the buffer as it is.
+    if (keep || !hooks || hooks.buffer.holds(S)) return false;
     const frames = live();
     const settled = settleLiveFrames(frames, all(), mark);
     if (settled.frames !== frames) {
@@ -413,7 +418,7 @@ export async function replay(
     } else if (op.k === "socket") {
       // The new socket is up; Hermes answers the resume with what it holds now.
       connected = true;
-      heldAtSocket = hermesResume();
+      heldAtSocket = opts.ownSocket ? undefined : hermesResume();
       resumeAnswered = new Promise((resolve) => {
         answerResume = resolve;
       });
@@ -463,7 +468,9 @@ export async function replay(
     for (const text of now.texts) {
       if (prev.texts.includes(text)) continue;
       const grows = prev.texts.some((before) => sq(text).startsWith(sq(before)));
-      if (op.k.startsWith("reconnect") || (afterLoss && !grows)) midReply.add(text);
+      if ((op.k.startsWith("reconnect") && lostSinceDrop) || (afterLoss && !grows)) {
+        midReply.add(text);
+      }
     }
     for (const before of prev.texts) {
       const mayStartMidReply = [...midReply].some((drawn) => sq(before).startsWith(sq(drawn)));
