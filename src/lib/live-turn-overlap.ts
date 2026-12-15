@@ -355,6 +355,19 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       }
     };
     propagate();
+    // A place the protocol gives never stands against the words a turn is
+    // known to run: a fetch may not hold its prompt yet (a goal's, written
+    // late), and the newest stored one is then another turn's.
+    turns.forEach((turn, index) => {
+      const row = resolved[index];
+      if (row === undefined || row < 0 || !turn.promptText) return;
+      if (turn.prompt && messages[row]?.id === turn.prompt) return;
+      const words = collapsed(turn.promptText);
+      const stored = collapsed(deps.promptText(messages[row] as HermesSessionMessage));
+      if (words && stored && !words.includes(stored) && !stored.includes(words)) {
+        resolved[index] = NOT_STORED;
+      }
+    });
     return resolved.map((row) => row ?? NOT_STORED);
   }
 

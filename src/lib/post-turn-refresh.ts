@@ -54,6 +54,7 @@ export function settleLiveFrames(
   frames: LiveHermesEvent[],
   stored: HermesSessionMessage[],
   mark?: FetchMark,
+  options: { bind?: boolean } = {},
 ): { frames: LiveHermesEvent[]; settled: boolean } {
   const kept: LiveHermesEvent[] = [];
   let settled = true;
@@ -79,7 +80,7 @@ export function settleLiveFrames(
       kept.push(...errors);
       continue;
     }
-    if (promptId && turn.prompt !== promptId) {
+    if (promptId && turn.prompt !== promptId && options.bind !== false) {
       changed = true;
       kept.push(
         ...turn.frames.map((frame) => (frame.turn ? { ...frame, prompt: promptId } : frame)),

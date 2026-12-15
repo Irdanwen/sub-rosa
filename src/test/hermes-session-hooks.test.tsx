@@ -429,10 +429,16 @@ describe("useSessionStream", () => {
         .filter((frame) => frame.type === "message.delta")
         .map((frame) => String((frame.payload as { text?: string }).text))
         .join("");
-    // Held while the resume may still answer.
+    // Held while the resume may still answer: five seconds, no less (a
+    // resume answers in tens of ms, and a release before it brings E1 back)
+    // and no more (the stream stands still meanwhile).
+    expect(RESUME_PATIENCE_MS).toBe(5000);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4999);
+    });
     expect(text()).toBe("Un");
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(RESUME_PATIENCE_MS);
+      await vi.advanceTimersByTimeAsync(1);
       await recovery;
     });
     expect(text()).toBe("Un deux");
@@ -452,6 +458,79 @@ describe("useSessionStream", () => {
     expect(new Set(result.current.buffer.liveEventsRef.current.s1?.map((f) => f.turn))).toEqual(
       new Set(["0:1"]),
     );
+  });
+
+  it("applies a resume that answers just within the wait, frames held until then", async () => {
+    // The answer at 4 999 ms is the resume's: the frames that came before it
+    // play after the resync, in the new connection (E1).
+    vi.useFakeTimers();
+    const shared = fakeGateway();
+    const resolveRuntimeSession = vi.fn(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                gateway: shared.client,
+                runtimeSessionId: "rt-1",
+                resumed: {
+                  running: true,
+                  message_count: 0,
+                  inflight: { user: "", assistant: "Un" },
+                },
+              }),
+            4999,
+          ),
+        ),
+    );
+    const gateways = {
+      runtimeSessionIdsRef: { current: { s1: "rt-1" } },
+      ensureHermesGateway: async () => shared.client,
+      resolveRuntimeSession,
+      hasOwnSocket: () => false,
+    } as unknown as HermesGateways;
+    const { result } = renderHook(() => {
+      const buffer = useLiveEventBuffer({ storedMessages: () => [] });
+      const activity = useSessionActivity();
+      const stream = useSessionStream({
+        activity,
+        buffer,
+        gateways,
+        refreshSession: async () => true,
+        sessionTitle: () => "Session",
+      });
+      return { buffer, stream };
+    });
+    act(() => {
+      result.current.stream.attachSessionEventListener({
+        gateway: shared.client,
+        runtimeSessionId: "rt-1",
+        sessionDisplayTitle: "Session",
+        storedSessionId: "s1",
+      });
+    });
+    act(() => shared.emit({ type: "message.start", session_id: "rt-1" }));
+    act(() => shared.emit({ type: "message.delta", session_id: "rt-1", payload: { text: "Un" } }));
+    let recovery: Promise<void> = Promise.resolve();
+    await act(async () => {
+      recovery = result.current.stream.recoverFromGatewayClose(false);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    act(() =>
+      shared.emit({ type: "message.delta", session_id: "rt-1", payload: { text: " deux" } }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4999);
+      await recovery;
+    });
+    const deltas = (result.current.buffer.liveEventsRef.current.s1 ?? []).filter(
+      (frame) => frame.type === "message.delta",
+    );
+    expect(deltas.map((frame) => String((frame.payload as { text?: string }).text)).join("")).toBe(
+      "Un deux",
+    );
+    // The held delta came after the resync: the new connection's.
+    expect(deltas.at(-1)?.epoch).toBe(1);
   });
 
   it("calls the turn-end callbacks of the latest render, not the attaching one", () => {

@@ -5008,7 +5008,9 @@ export function AgentWorkspace({
       // keeping the current turn's error frames, which Hermes never stores
       // (ADR-0012: "the chat just stops"). Dropping them on the first stored
       // assistant row erased the answer as it streamed.
-      const settled = liveEventBuffer.settle(sessionId, combined, mark) && !options?.keepLiveFrames;
+      const settled = liveEventBuffer.fetched(sessionId, combined, mark, {
+        keep: options?.keepLiveFrames,
+      });
       await loadHermesSessions();
       return settled;
     } catch (err) {

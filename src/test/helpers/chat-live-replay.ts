@@ -164,6 +164,8 @@ export async function replay(
   let storage: Row[] = [...history];
   let stored: Row[] = storage;
   const snaps: Row[][] = [];
+  const fetchMarks: FrameMark[] = [];
+  const fetchOrder: number[] = [];
   let pending: Row[] = [];
   let connected = true;
   let queue: Fetch[] = [];
@@ -254,7 +256,7 @@ export async function replay(
     });
     if (!hooks) return false;
     // AgentWorkspace.refreshHermesSession.
-    return hooks.buffer.settle(S, all(), mark) && !keep;
+    return hooks.buffer.fetched(S, all(), mark, { keep });
   };
   const model: Model = {
     all,
@@ -300,6 +302,11 @@ export async function replay(
   for (const [index, op] of ops.entries()) {
     snaps.push(storage);
     hooks = h();
+    // Where the frames stood as each op began: a fetch issued then.
+    fetchMarks.push(hooks.buffer.frameMark(S));
+    // A fetch issued as this op began ranks after every one issued before
+    // (listSessionMessagesOrdered drops an answer older than one applied).
+    fetchOrder.push(fetchSeq + 0.5);
     let label = `${index}:${op.k}`;
     if (op.k === "f") {
       tick += 1;
@@ -355,12 +362,15 @@ export async function replay(
       stored = op.rows;
     } else if (op.k === "refresh") {
       if (op.label) label += ` ${op.label}`;
-      const back = op.stale ?? 0;
+      // A fetch issued `stale` ops ago answers now, with the transcript and
+      // the mark of then.
+      const back = Math.max(0, snaps.length - 1 - (op.stale ?? 0));
       act(() => {
         apply(
-          snaps[Math.max(0, snaps.length - 1 - back)] ?? storage,
+          snaps[back] ?? storage,
           false,
-          h().buffer.frameMark(S),
+          fetchMarks[back] ?? h().buffer.frameMark(S),
+          op.stale ? (fetchOrder[back] ?? ++fetchSeq) : ++fetchSeq,
         );
       });
     } else if (op.k === "flush") {

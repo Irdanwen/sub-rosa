@@ -5216,6 +5216,101 @@ describe("AgentWorkspace", () => {
     expect(mocks.listHermesSessionMessages.mock.calls.length).toBe(settledAt);
   }, 10000);
 
+  it("settles a goal turn the resume held on the fetch the next turn's start asks for", async () => {
+    // The gateway drops; while its resume is answered, a goal's turn runs
+    // whole and the next one starts (their frames held). The fetches that
+    // left meanwhile found nothing of it; the one the next turn's start asks
+    // for, once the frames play, settles the finished turn.
+    const user = userEvent.setup();
+    let transcript: Record<string, unknown>[] = [];
+    const answers: (() => void)[] = [];
+    mocks.listHermesSessionMessages.mockImplementation(() => {
+      const asItWas = transcript;
+      return new Promise((resolve) => answers.push(() => resolve(asItWas)));
+    });
+    const answer = async (pick: (() => void)[]) => {
+      await act(async () => {
+        for (const one of pick) one();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await answer(answers.splice(0));
+    await sendFirstTurn(user, "first question");
+    const at = new Date().toISOString();
+    const goal = (id: string) => ({
+      id,
+      role: "user",
+      content:
+        "[Continuing toward your standing goal]\nGoal: answer.\n\nContinue working toward this goal.",
+      timestamp: at,
+    });
+    transcript = [
+      { id: "m1", role: "user", content: "first question", timestamp: at },
+      { id: "m2", role: "assistant", content: "Answer A.", timestamp: at },
+    ];
+    streamReply("Answer A.");
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+    await answer(answers.splice(0));
+    await flushDeferredSessionWork();
+    await answer(answers.splice(0));
+    let resumed: (value: unknown) => void = () => {};
+    mocks.gatewayRequest.mockImplementation((method: string) => {
+      if (method === "session.resume") {
+        return new Promise((resolve) => {
+          resumed = resolve;
+        });
+      }
+      return Promise.resolve({});
+    });
+    await act(async () => {
+      for (const handler of mocks.gatewayCloseHandlers) handler();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // Held: a goal's turn, whole, then the next one's start.
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: "runtime-session-1",
+      payload: { text: "Kappa." },
+    });
+    emitGatewayEvent({
+      type: "message.complete",
+      session_id: "runtime-session-1",
+      payload: { text: "Kappa.", status: "complete" },
+    });
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    emitGatewayEvent({ type: "message.start", session_id: "runtime-session-1" });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 350)));
+    // What left meanwhile answers with nothing of it.
+    await answer(answers.splice(0));
+    transcript = [
+      ...transcript,
+      goal("m3"),
+      { id: "m4", role: "assistant", content: "Kappa.", timestamp: at },
+      goal("m5"),
+    ];
+    const beforeRelease = answers.length;
+    await act(async () => {
+      resumed({ session_id: "runtime-session-1", running: false, message_count: 2 });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: "runtime-session-1",
+      payload: { text: "Lambda" },
+    });
+    await waitFor(() => expect(answers.length).toBeGreaterThan(beforeRelease));
+    // Only the fetch the next turn's start asked for answers.
+    await answer(answers.splice(beforeRelease, 1));
+    expect(screen.getAllByText("Kappa.")).toHaveLength(1);
+    expect(screen.getByText("Lambda")).toBeInTheDocument();
+    await answer(answers.splice(0));
+    await flushDeferredSessionWork();
+    await answer(answers.splice(0));
+  }, 10000);
+
   it("shows one version of the reply when the stored copy is worded otherwise", async () => {
     const user = userEvent.setup();
     mocks.listHermesSessionMessages.mockResolvedValue([]);

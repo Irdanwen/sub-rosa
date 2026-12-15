@@ -90,6 +90,7 @@ export function generate(
   socket = false,
   socketMax = 4,
   tail = false,
+  attack = false,
 ): Gen {
   const r = rng(seed);
   const ops: Op[] = [];
@@ -234,6 +235,32 @@ export function generate(
         flags.push(`socket+${moved}`);
       }
     }
+  }
+  // `attack` (AUDIT_ATTACK, audit of pass 8): 1 to 3 fetches answer in the
+  // resume's window (or just after the release), issued while it waited or,
+  // one time in four, while the socket was down.
+  if (attack) {
+    const r3 = rng(seed * 104729 + 7);
+    const n = 1 + Math.floor(r3() * 3);
+    let added = 0;
+    for (let k = 0; k < n; k += 1) {
+      const si = ops.findIndex((o) => o.k === "socket");
+      const ri = ops.findIndex((o) => o.k === "reconnect");
+      const di = ops.findIndex((o) => o.k === "drop");
+      if (si < 0 || ri < si) break;
+      const pos = Math.min(ops.length, si + 1 + Math.floor(r3() * (ri - si + 2)));
+      const fromOutage = di >= 0 && r3() < 0.25;
+      const lo = fromOutage ? di + 1 : si + 1;
+      const hi = fromOutage ? si : pos;
+      const issue = lo + Math.floor(r3() * Math.max(1, hi - lo + 1));
+      ops.splice(pos, 0, {
+        k: "refresh",
+        stale: Math.max(0, pos - Math.min(issue, pos)),
+        label: "attaque",
+      } as Op);
+      added += 1;
+    }
+    if (added) flags.push(`attaque×${added}`);
   }
   if (tail) ops.push({ k: "flush" }, R0, { k: "flush" }, R0);
   return { name: `seed${seed} [${flags.join(",")}]`, ops, expect, async, flags };
