@@ -971,11 +971,13 @@ function appendLiveHermesEvents(
       if (key !== name && !parts.some((part) => part.type === "tool" && part.id === key)) {
         // `tool.generating` names the tool before its call has an id: that
         // row becomes the call's (the first frame with its id, `tool.start`
-        // or, that one lost, the next), as the stored copy will show it.
-        const named = parts.find(
-          (part) => part.type === "tool" && part.id === name && part.status === "running",
-        );
-        if (named?.type === "tool") named.id = key;
+        // or, that one lost, the next), as the stored copy will show it. Only
+        // the latest row: one with something drawn after it announced an
+        // earlier call, whose own frames went missing.
+        const named = [...parts].reverse().find((part) => !isSubagentPart(part));
+        if (named?.type === "tool" && named.id === name && named.status === "running") {
+          named.id = key;
+        }
       }
       upsertToolPart(currentAssistant.parts, {
         id: key,

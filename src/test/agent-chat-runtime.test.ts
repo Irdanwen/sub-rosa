@@ -87,6 +87,15 @@ describe("Agent chat runtime", () => {
         frame("tool.start", { tool_id: "call_2", name: "read_file" }),
       ]),
     ).toEqual(["call_1:complete", "call_2:running"]);
+    // A row with text drawn after it announced an earlier call whose frames
+    // went missing: the next call gets a row of its own, in its place.
+    expect(
+      tools([
+        ...announced,
+        frame("message.delta", { text: "Ensuite." }),
+        frame("tool.complete", { tool_id: "call_2", name: "read_file" }),
+      ]),
+    ).toEqual(["read_file:running", "call_2:complete"]);
   });
 
   it("does not show the runtime's model-switch note as a message the person sent", () => {
