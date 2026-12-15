@@ -590,27 +590,33 @@ export function useSessionStream({
     // session can still receive a gateway-initiated one (a background process
     // completing, the goal loop continuing, a routine firing) — and that only
     // reaches it if the socket comes back with its subscription attached.
-    // A Code mode chat on a socket of its own lost nothing: it is left alone
-    // (resumed on a live socket, what streams between Hermes reading its
-    // `inflight` and answering would come ahead of the answer and look like
-    // another turn).
-    const recoverableSessionIds = new Set(
-      [
+    const candidates = [
+      ...new Set([
         ...workingSessionIdsRef.current,
         ...waitingSessionIdsRef.current,
         ...Object.keys(gateways.runtimeSessionIdsRef.current),
-      ].filter(
-        (sessionId) =>
-          sessionUnrestricted(sessionId) === fullMode && !gateways.hasOwnSocket(sessionId),
-      ),
-    );
-    if (!recoverableSessionIds.size) return;
+      ]),
+    ].filter((sessionId) => sessionUnrestricted(sessionId) === fullMode);
+    if (!candidates.length) return;
+    // A Code mode chat on a socket of its own lost nothing: it is left alone
+    // (resumed on a live socket, what streams between Hermes reading its
+    // `inflight` and answering would come ahead of the answer and look like
+    // another turn). Which sockets live is read once the reconnection is
+    // through, when every close of this drop has been handled.
+    const recoverableSessionIds = new Set<string>();
+    const takeRecoverable = () => {
+      for (const sessionId of candidates) {
+        if (!gateways.hasOwnSocket(sessionId)) recoverableSessionIds.add(sessionId);
+      }
+    };
     // Sessions whose new connection said where the runtime stands.
     const resynced = new Set<string>();
     gatewayRecoveringRef.current.add(fullMode);
-    for (const sessionId of recoverableSessionIds) buffer.holdFrames(sessionId);
     try {
       const gateway = await gateways.ensureHermesGateway(fullMode);
+      // No session of this socket gets a frame before its resume binds it.
+      takeRecoverable();
+      for (const sessionId of recoverableSessionIds) buffer.holdFrames(sessionId);
       await Promise.all(
         Array.from(recoverableSessionIds).map(async (sessionId) => {
           try {
@@ -639,6 +645,7 @@ export function useSessionStream({
       );
     } catch {
       // Reconnect failed — fall back to the persisted-message poll.
+      if (!recoverableSessionIds.size) takeRecoverable();
     } finally {
       gatewayRecoveringRef.current.delete(fullMode);
       // No answer for a session: its held frames play as they came.

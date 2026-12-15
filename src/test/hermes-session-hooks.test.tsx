@@ -331,6 +331,49 @@ describe("useSessionStream", () => {
     expect(text()).toBe("Un deux");
   });
 
+  it("resumes a Code mode chat whose own socket died with the shared one", async () => {
+    // A socket killed outright reads open until its close is handled: which
+    // sockets live is read once the shared one is back, every close handled.
+    let ownOpen = true;
+    let reconnected: (client: HermesGatewayClient) => void = () => {};
+    const shared = fakeGateway(() => ({ session_id: "rt-2" }));
+    const resolveRuntimeSession = vi.fn(async () => ({
+      gateway: shared.client,
+      runtimeSessionId: "rt-2",
+    }));
+    const gateways = {
+      runtimeSessionIdsRef: { current: { s1: "rt-1" } },
+      ensureHermesGateway: () =>
+        new Promise<HermesGatewayClient>((resolve) => {
+          reconnected = resolve;
+        }),
+      resolveRuntimeSession,
+      hasOwnSocket: () => ownOpen,
+    } as unknown as HermesGateways;
+    const { result } = renderHook(() => {
+      const buffer = useLiveEventBuffer({ storedMessages: () => [] });
+      const activity = useSessionActivity();
+      const stream = useSessionStream({
+        activity,
+        buffer,
+        gateways,
+        refreshSession: async () => true,
+        sessionTitle: () => "Session",
+      });
+      return { stream };
+    });
+    let recovery: Promise<void> = Promise.resolve();
+    act(() => {
+      recovery = result.current.stream.recoverFromGatewayClose(false);
+    });
+    ownOpen = false;
+    await act(async () => {
+      reconnected(shared.client);
+      await recovery;
+    });
+    expect(resolveRuntimeSession).toHaveBeenCalledWith("s1", shared.client, { forceRefresh: true });
+  });
+
   it("calls the turn-end callbacks of the latest render, not the attaching one", () => {
     const fake = fakeGateway();
     const first = vi.fn();

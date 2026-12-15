@@ -208,6 +208,7 @@ export async function replay(
   // A reconnection under way: the socket is back, the resume not answered.
   let answerResume: (() => void) | undefined;
   let resumeAnswered: Promise<void> = Promise.resolve();
+  let resumeAsked: () => void = () => {};
   let recovering: Promise<void> | undefined;
   let heldAtSocket: Record<string, unknown> | undefined;
   const hermesResume = () => ({
@@ -226,6 +227,7 @@ export async function replay(
     ensureHermesGateway: async () => client,
     hasOwnSocket: () => Boolean(opts.ownSocket),
     resolveRuntimeSession: async () => {
+      resumeAsked();
       await resumeAnswered;
       if (resumeFails) throw new Error("Hermes did not resume the session.");
       return {
@@ -437,8 +439,14 @@ export async function replay(
       resumeAnswered = new Promise((resolve) => {
         answerResume = resolve;
       });
-      act(() => {
+      // The resume is asked once the socket is up; Hermes binds the session
+      // to it then, and only then sends it frames.
+      const asked = new Promise<void>((resolve) => {
+        resumeAsked = resolve;
+      });
+      await act(async () => {
         recovering = h().stream.recoverFromGatewayClose(false);
+        await Promise.race([asked, recovering]);
       });
     } else if (recovering && op.k.startsWith("reconnect")) {
       connected = op.k !== "reconnect-fail";
