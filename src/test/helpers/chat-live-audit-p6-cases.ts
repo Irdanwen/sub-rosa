@@ -80,12 +80,16 @@ const W = ["lire", "fichier", "puis", "note", "résumer", "clé", "ok,", "voir",
 type Gen = { name: string; ops: Op[]; expect: string[]; async: boolean; flags: string[] };
 /** `socket`: the socket comes back before the resume answers, with the
  * frames that follow the reconnection delivered in between (the audit of
- * pass 6, AUDIT_SOCKET). */
+ * pass 6, AUDIT_SOCKET), up to `socketMax` of them (AUDIT_SOCKET_MAX, audit
+ * of pass 7); `tail`: the fetches the app starts after the resume come back
+ * before the scenario ends (AUDIT_TAIL). */
 export function generate(
   seed: number,
   allowStartLost: boolean,
   sameGoal: boolean,
   socket = false,
+  socketMax = 4,
+  tail = false,
 ): Gen {
   const r = rng(seed);
   const ops: Op[] = [];
@@ -214,7 +218,7 @@ export function generate(
     const r2 = rng(seed * 7919 + 13);
     const at = ops.findIndex((op) => op.k === "reconnect");
     if (at >= 0) {
-      const want = 1 + Math.floor(r2() * 4);
+      const want = 1 + Math.floor(r2() * socketMax);
       let moved = 0;
       let to = at + 1;
       while (to < ops.length && moved < want) {
@@ -231,6 +235,7 @@ export function generate(
       }
     }
   }
+  if (tail) ops.push({ k: "flush" }, R0, { k: "flush" }, R0);
   return { name: `seed${seed} [${flags.join(",")}]`, ops, expect, async, flags };
 }
 

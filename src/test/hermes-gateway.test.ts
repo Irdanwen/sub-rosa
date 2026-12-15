@@ -74,6 +74,21 @@ describe("HermesGatewayClient", () => {
     vi.unstubAllGlobals();
   });
 
+  it("is open only once its socket opened, and no longer once it closed", async () => {
+    // The shared socket's recovery leaves a chat on an open socket of its
+    // own alone: one still connecting, or closed, is not.
+    const client = new HermesGatewayClient();
+    expect(client.isOpen()).toBe(false);
+    const connecting = client.connect("ws://gateway");
+    expect(client.isOpen()).toBe(false);
+    const socket = FakeWebSocket.instances[0] as FakeWebSocket;
+    socket.open();
+    await connecting;
+    expect(client.isOpen()).toBe(true);
+    socket.close();
+    expect(client.isOpen()).toBe(false);
+  });
+
   it("coalesces concurrent connect calls onto a single socket", async () => {
     const client = new HermesGatewayClient();
     const first = client.connect("ws://gateway");

@@ -297,22 +297,44 @@ describe("the plan Code audit's generator, goal prompts all alike", () => {
 });
 
 describe("the plan Code audit's generator, the socket back before the resume answers", () => {
-  // Its AUDIT_SOCKET mode (audit of pass 6). Two seeds of 10 000 still fail
-  // in every mode: 500 (frames lost in the drop: one text gone, the base
-  // loses two) and 4857 (a turn that started while the frames were held is
-  // placed only by a later fetch: its stored reply shows twice meanwhile,
-  // where the base erases it).
-  const DECLARED = new Set([500, 4857]);
-  it(`holds over ${AUDIT_SEEDS} of its sessions in each mode`, async () => {
+  // Its AUDIT_SOCKET mode (audit of pass 6), with the window between the
+  // socket and the answer up to 4 frames, then up to 12 with the fetches the
+  // app starts after the resume back before the end (AUDIT_SOCKET_MAX,
+  // AUDIT_TAIL, audit of pass 7). Seed 500 loses a text with the frames the
+  // drop took (the base loses two); 4857, 38505 and 45750 drew a reply twice
+  // until a fetch settled the turn the wait held.
+  it.each([4857, 38505, 45750])("seed %i ends on Hermes' screen, nothing doubled", async (seed) => {
+    for (const mode of [0, 1, 2]) {
+      for (const [max, tail] of [
+        [4, false],
+        [12, true],
+      ] as const) {
+        const g = generateAudited(seed, mode >= 1, mode === 2, true, max, tail);
+        const res = await replay(g.name, [U0, A0], g.ops, { async: g.async, expect: g.expect });
+        expect(res.anomalies, `mode ${mode} window ${max}`).toEqual([]);
+        expect(res.liveLeft).toBe(0);
+      }
+    }
+  });
+
+  it(`holds over ${AUDIT_SEEDS} of its sessions in each mode and window`, async () => {
     const failures: string[] = [];
     for (const mode of [0, 1, 2]) {
-      for (let seed = 1; seed <= AUDIT_SEEDS; seed += 1) {
-        if (DECLARED.has(seed)) continue;
-        const g = generateAudited(seed, mode >= 1, mode === 2, true);
-        const res = await replay(g.name, [U0, A0], g.ops, { async: g.async, expect: g.expect });
-        const bad = [...res.anomalies];
-        if (res.liveLeft) bad.push(`FIN: ${res.liveLeft} live frames left`);
-        if (bad.length) failures.push(`mode ${mode} ${g.name}\n  ${bad.slice(0, 4).join("\n  ")}`);
+      for (const [max, tail] of [
+        [4, false],
+        [12, true],
+      ] as const) {
+        for (let seed = 1; seed <= AUDIT_SEEDS; seed += 1) {
+          if (seed === 500) continue;
+          const g = generateAudited(seed, mode >= 1, mode === 2, true, max, tail);
+          const res = await replay(g.name, [U0, A0], g.ops, { async: g.async, expect: g.expect });
+          const bad = [...res.anomalies];
+          if (res.liveLeft) bad.push(`FIN: ${res.liveLeft} live frames left`);
+          if (bad.length)
+            failures.push(
+              `mode ${mode} window ${max} ${g.name}\n  ${bad.slice(0, 4).join("\n  ")}`,
+            );
+        }
       }
     }
     expect(failures.slice(0, 5), `${failures.length} sessions failed`).toEqual([]);

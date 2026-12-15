@@ -55,7 +55,7 @@ import {
   type ResumePayload,
   type TurnLedger,
 } from "../live-turn-ledger";
-import { liveFramesForNewPrompt } from "../post-turn-refresh";
+import { liveFramesForNewPrompt, settleLiveFrames } from "../post-turn-refresh";
 import type { HermesGateways } from "./use-hermes-gateways";
 import {
   agentStatusFromHermesEvent,
@@ -68,6 +68,19 @@ import {
 const STREAMED_DELTA = /^(message|thinking|reasoning)\.delta$/;
 
 export type LiveEventsBySession = Record<string, LiveHermesEvent[]>;
+
+/** How long a session's frames wait for its resume's answer. */
+export const RESUME_PATIENCE_MS = 5000;
+
+/** Frames a session received while it waited for a resume's answer. */
+type Hold = {
+  id: number;
+  frames: { event: LiveHermesEvent; working: boolean }[];
+  /** Where they were played: the first one's place in the protocol. */
+  played?: FrameMark;
+  /** The last fetch that answered meanwhile, to settle once they play. */
+  settled?: { stored: HermesSessionMessage[]; mark: FrameMark };
+};
 
 /** The fetches a frame calls for: one that keeps the live frames (a turn the
  * gateway started), one that may settle them (a turn ended unseen). */
@@ -140,27 +153,59 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
   // answers, and what it streams meanwhile reaches the surviving listener
   // ahead of the answer, though `inflight` was read before it: such a frame
   // belongs to the new connection, after the resync (live-turn-ledger.ts).
-  const heldRef = useRef<Record<string, { event: LiveHermesEvent; working: boolean }[]>>({});
+  const heldRef = useRef<Record<string, Hold>>({});
+  // Waits already over, by id: where their frames were played (`resolveMark`).
+  const playedRef = useRef<Map<number, Hold>>(new Map());
+  const holdIdRef = useRef(0);
 
   /** The session's socket dropped: its frames wait for the resume's answer. */
   function holdFrames(sessionId: string) {
-    heldRef.current[sessionId] ??= [];
+    heldRef.current[sessionId] ??= { id: ++holdIdRef.current, frames: [] };
   }
 
-  /** Plays the frames held for a session, in order. The recovery's own
-   * fetch, after it, fetches what they call for. */
+  /** Plays the frames held for a session, in order. A fetch that answered
+   * meanwhile settles them now, rather than at the next one (the recovery's
+   * own fetch, after it, fetches what they call for). */
   function releaseFrames(sessionId: string) {
-    const held = heldRef.current[sessionId] ?? [];
+    const hold = heldRef.current[sessionId];
+    if (!hold) return;
     delete heldRef.current[sessionId];
-    for (const { event, working } of held) receiveFrame(sessionId, event, working);
+    const ledger = ledgerOf(sessionId);
+    hold.played = { seq: ledger.seq + 1, epoch: ledger.epoch };
+    playedRef.current.set(hold.id, hold);
+    if (playedRef.current.size > 16) {
+      playedRef.current.delete(playedRef.current.keys().next().value as number);
+    }
+    for (const { event, working } of hold.frames) receiveFrame(sessionId, event, working);
+    if (hold.settled) settle(sessionId, hold.settled.stored, hold.settled.mark);
+  }
+
+  /** A fetch's mark as the frames stand now: one taken during a wait counts
+   * the frames it held then, wherever they were played since. */
+  function resolveMark(mark: FrameMark): FrameMark {
+    const played = mark.hold && playedRef.current.get(mark.hold.id)?.played;
+    if (!mark.hold || !played) return { seq: mark.seq, epoch: mark.epoch };
+    return { seq: played.seq + mark.hold.count - 1, epoch: played.epoch };
+  }
+
+  /** Settles a session's live frames against a transcript fetched at `mark`
+   * (settleLiveFrames): says whether they are settled. While its frames wait,
+   * the fetch is settled again once they are played. */
+  function settle(sessionId: string, stored: HermesSessionMessage[], mark: FrameMark) {
+    const hold = heldRef.current[sessionId];
+    if (hold) hold.settled = { stored, mark };
+    const frames = liveEventsRef.current[sessionId] ?? [];
+    const live = settleLiveFrames(frames, stored, resolveMark(mark));
+    if (live.frames !== frames) setLiveFrames(sessionId, live.frames, "session.settle");
+    return live.settled;
   }
 
   /** Takes one gateway frame of a session (`working`: the app has the session
    * working or waiting on the person). Says which fetches it calls for. */
   function receiveFrame(sessionId: string, event: LiveHermesEvent, working: boolean): FrameRefresh {
-    const held = heldRef.current[sessionId];
-    if (held) {
-      held.push({ event, working });
+    const hold = heldRef.current[sessionId];
+    if (hold) {
+      hold.frames.push({ event, working });
       return { refreshKeeping: false, refreshSettling: false };
     }
     const outcome = ledgerOnFrame(
@@ -195,7 +240,12 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
    * everything Hermes stored up to here (settleLiveFrames). */
   function frameMark(sessionId: string): FrameMark {
     const ledger = ledgerOf(sessionId);
-    return { seq: ledger.seq, epoch: ledger.epoch };
+    const hold = heldRef.current[sessionId];
+    return {
+      seq: ledger.seq,
+      epoch: ledger.epoch,
+      ...(hold ? { hold: { id: hold.id, count: hold.frames.length } } : {}),
+    };
   }
 
   // A new prompt (or a steer) opens a new beat of the conversation: drop what a
@@ -264,6 +314,7 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     releaseFrames,
     resync,
     frameMark,
+    settle,
     forgetFinishedTurns,
     liveErrorsOfCurrentTurn,
   };
@@ -622,9 +673,24 @@ export function useSessionStream({
           try {
             // forceRefresh: the drop may have taken the runtime with it, so the
             // memoized id is exactly what must not be trusted here.
-            const resolved = await gateways.resolveRuntimeSession(sessionId, gateway, {
+            const answered = gateways.resolveRuntimeSession(sessionId, gateway, {
               forceRefresh: true,
             });
+            // A resume that does not answer in time is taken as failed: the
+            // held frames play as they came, and a late answer is dropped
+            // (applied, it would read them as another turn's).
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const late = new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), RESUME_PATIENCE_MS);
+            });
+            const resolved = await Promise.race([answered, late]).finally(() =>
+              clearTimeout(timer),
+            );
+            if (!resolved) {
+              answered.catch(() => {});
+              buffer.releaseFrames(sessionId);
+              return;
+            }
             // The drop may have taken frames with it: the resume says whether
             // the turn goes on, and what it streamed meanwhile (`inflight`).
             buffer.resync(sessionId, resolved.resumed ?? null);

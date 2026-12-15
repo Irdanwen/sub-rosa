@@ -120,7 +120,13 @@ export type TurnLedger = {
 };
 
 /** Where the protocol stood when a transcript fetch was issued. */
-export type FrameMark = { seq: number; epoch: number };
+export type FrameMark = {
+  seq: number;
+  epoch: number;
+  /** Taken while the session's frames waited for a resume: the wait, and
+   * how many frames it held then (use-session-stream.ts resolves it). */
+  hold?: { id: number; count: number };
+};
 
 /** What `session.resume` answers about a live session (`_live_session_payload`). */
 export type ResumePayload = {

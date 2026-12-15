@@ -30,6 +30,7 @@ import { rememberAnsweredOnPhone } from "../lib/code/phone-approval";
 import { rememberRuleApproval, setRuleEdit } from "../lib/code/rule-approval";
 import { useSessionCommands } from "../lib/hermes-control-plane/use-session-commands";
 import {
+  RESUME_PATIENCE_MS,
   type SessionStreamOptions,
   useLiveEventBuffer,
   useSessionStream,
@@ -372,6 +373,85 @@ describe("useSessionStream", () => {
       await recovery;
     });
     expect(resolveRuntimeSession).toHaveBeenCalledWith("s1", shared.client, { forceRefresh: true });
+  });
+
+  it("plays held frames as they came when the resume does not answer in time", async () => {
+    // A runtime that binds the session to the new socket but never answers:
+    // its frames stream on after RESUME_PATIENCE_MS, and the late answer is
+    // dropped (applied, it would read them as another turn's).
+    vi.useFakeTimers();
+    const shared = fakeGateway();
+    let answer: (value: unknown) => void = () => {};
+    const resolveRuntimeSession = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const gateways = {
+      runtimeSessionIdsRef: { current: { s1: "rt-1" } },
+      ensureHermesGateway: async () => shared.client,
+      resolveRuntimeSession,
+      hasOwnSocket: () => false,
+    } as unknown as HermesGateways;
+    const { result } = renderHook(() => {
+      const buffer = useLiveEventBuffer({ storedMessages: () => [] });
+      const activity = useSessionActivity();
+      const stream = useSessionStream({
+        activity,
+        buffer,
+        gateways,
+        refreshSession: async () => true,
+        sessionTitle: () => "Session",
+      });
+      return { buffer, stream };
+    });
+    act(() => {
+      result.current.stream.attachSessionEventListener({
+        gateway: shared.client,
+        runtimeSessionId: "rt-1",
+        sessionDisplayTitle: "Session",
+        storedSessionId: "s1",
+      });
+    });
+    act(() => shared.emit({ type: "message.start", session_id: "rt-1" }));
+    act(() => shared.emit({ type: "message.delta", session_id: "rt-1", payload: { text: "Un" } }));
+    let recovery: Promise<void> = Promise.resolve();
+    await act(async () => {
+      recovery = result.current.stream.recoverFromGatewayClose(false);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    act(() =>
+      shared.emit({ type: "message.delta", session_id: "rt-1", payload: { text: " deux" } }),
+    );
+    const text = () =>
+      (result.current.buffer.liveEventsRef.current.s1 ?? [])
+        .filter((frame) => frame.type === "message.delta")
+        .map((frame) => String((frame.payload as { text?: string }).text))
+        .join("");
+    // Held while the resume may still answer.
+    expect(text()).toBe("Un");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RESUME_PATIENCE_MS);
+      await recovery;
+    });
+    expect(text()).toBe("Un deux");
+    // The late answer changes nothing: no new turn, the text in one piece.
+    await act(async () => {
+      answer({
+        gateway: shared.client,
+        runtimeSessionId: "rt-1",
+        resumed: { running: true, inflight: { user: "", assistant: "U" } },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    act(() =>
+      shared.emit({ type: "message.delta", session_id: "rt-1", payload: { text: " trois" } }),
+    );
+    expect(text()).toBe("Un deux trois");
+    expect(new Set(result.current.buffer.liveEventsRef.current.s1?.map((f) => f.turn))).toEqual(
+      new Set(["0:1"]),
+    );
   });
 
   it("calls the turn-end callbacks of the latest render, not the attaching one", () => {

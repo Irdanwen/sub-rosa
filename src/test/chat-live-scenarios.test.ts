@@ -1216,7 +1216,7 @@ describe("a session the app holds idle, resumed while a turn runs", () => {
 });
 
 describe("a Code mode chat on a socket of its own, when the shared one drops", () => {
-  it("keeps streaming: its frames are not held, and its resume holds them already", async () => {
+  it("keeps streaming: it is not resumed, and nothing of it is held", async () => {
     // The second independent audit of pass 6 (N1): the shared gateway drops,
     // the chat's own socket does not; held, its frames came back twice.
     const ops: Op[] = [

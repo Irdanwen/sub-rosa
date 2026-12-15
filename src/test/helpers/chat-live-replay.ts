@@ -15,7 +15,6 @@ import {
   useSessionStream,
 } from "../../lib/hermes-control-plane/use-session-stream";
 import type { FrameMark } from "../../lib/live-turn-ledger";
-import { settleLiveFrames } from "../../lib/post-turn-refresh";
 import type { HermesSessionMessage } from "../../lib/tauri";
 
 // Replays a session through the chat's session hooks themselves: the buffer,
@@ -23,7 +22,7 @@ import type { HermesSessionMessage } from "../../lib/tauri";
 // the run reconciler (the runtime reporting a session idle) run as the chat
 // runs them, over a stand-in gateway. Only what AgentWorkspace does around
 // them is written here: the send (its pending row and `dropFinishedLiveTurns`)
-// and the fetch (`refreshHermesSession`: the mark, then `settleLiveFrames`).
+// and the fetch (`refreshHermesSession`: the mark, then `buffer.settle`).
 // Fetches may come back late (`async`), and an older answer than the last
 // applied is dropped, as listSessionMessagesOrdered does.
 //
@@ -253,17 +252,9 @@ export async function replay(
           (typeof m.timestamp !== "number" || m.timestamp * 1000 >= pAt - SKEW),
       );
     });
-    if (keep || !hooks) return false;
+    if (!hooks) return false;
     // AgentWorkspace.refreshHermesSession.
-    const frames = live();
-    const settled = settleLiveFrames(frames, all(), mark);
-    if (settled.frames !== frames) {
-      hooks.buffer.liveEventsRef.current = {
-        ...hooks.buffer.liveEventsRef.current,
-        [S]: settled.frames,
-      };
-    }
-    return settled.settled;
+    return hooks.buffer.settle(S, all(), mark) && !keep;
   };
   const model: Model = {
     all,

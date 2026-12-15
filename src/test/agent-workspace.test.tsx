@@ -5114,7 +5114,6 @@ describe("AgentWorkspace", () => {
     // the wrong place, it is put on the previous prompt or on none, and its
     // stored rows are drawn a second time.
     const user = userEvent.setup();
-    const at = new Date().toISOString();
     let transcript: Record<string, unknown>[] = [];
     const answers: (() => void)[] = [];
     mocks.listHermesSessionMessages.mockImplementation(() => {
@@ -5130,6 +5129,9 @@ describe("AgentWorkspace", () => {
     render(<AgentWorkspace initialSession={existingSession} />);
     await answerAll();
     await sendFirstTurn(user, "first question");
+    // Hermes stores the prompt once it is sent (dated before the send, a
+    // slow render would leave it unmatched to its pending row).
+    const at = new Date().toISOString();
     await answerAll();
     const prompt = { id: "m1", role: "user", content: "first question", timestamp: at };
     const answered = { id: "m2", role: "assistant", content: "Answer A.", timestamp: at };
