@@ -1481,8 +1481,10 @@ describe("the fallback holds no place once a later turn has started", () => {
   // stores the goal it chains, prompt and reply, before the goal's frames
   // arrive, and a fetch leaves after its two starts. The first turn's place
   // by the protocol is then the goal's prompt, followed by the goal's reply:
-  // only "no later turn had started" keeps the fallback from it. Both draw
-  // the first reply twice until the goal shows something, as pass 9 does.
+  // only "no later turn had started" keeps the fallback from it. A fetch
+  // that leaves before the starts meets the same rows: only "the turn's own
+  // last words are stored after the row" keeps the fallback from it. All
+  // draw the first reply twice until the goal shows something, as pass 9.
   const history: Row[] = [
     U0,
     A0,
@@ -1513,6 +1515,7 @@ describe("the fallback holds no place once a later turn has started", () => {
     ["reply stored before the starts", 17],
     ["reply stored after the starts", 17],
     ["reply stored after the fetch", 0],
+    ["reply stored, fetch before the starts", 19],
   ] as const) {
     for (const async of [false, true]) {
       it(`${where}${async ? ", async" : ""}`, async () => {
@@ -1528,10 +1531,13 @@ describe("the fallback holds no place once a later turn has started", () => {
           f("session.info", { running: false }),
           store("g1", "user", "[Objectif] Continue (1)."),
           ...(where === "reply stored before the starts" ? [reply] : []),
+          ...(where === "reply stored, fetch before the starts"
+            ? [reply, { k: "refresh" } as Op]
+            : []),
           f("message.start"),
           f("message.start"),
           ...(where === "reply stored after the starts" ? [reply] : []),
-          { k: "refresh" },
+          ...(where === "reply stored, fetch before the starts" ? [] : [{ k: "refresh" } as Op]),
           ...(where === "reply stored after the fetch" ? [reply, { k: "refresh" } as Op] : []),
           ...chunks(NEXT),
           f("message.complete", { text: NEXT, status: "complete" }),

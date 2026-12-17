@@ -364,23 +364,29 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     // late), and the newest stored one is then another turn's. Words are
     // compared as `promptWords` gives them, the same on both sides. The guard
     // fails closed only with a proof of order, fetch by fetch: the turn ended
-    // cleanly before the fetch left, no later turn had started by then, and
-    // the row is followed by stored rows before any later prompt (a clean
-    // turn's reply is stored before its end). Then the row is the turn's own,
-    // whatever the words (a resume may word them otherwise); without the
-    // proof, the guard stands.
+    // before the fetch left, no later turn had started by then, and the
+    // turn's own last words are stored after the row, before any later
+    // prompt (Hermes stores a reply before its end). Then the row is the
+    // turn's own, whatever the words (a resume may word them otherwise);
+    // without the proof, the guard stands.
     const ordered = (index: number, row: number) => {
       const turn = turns[index] as LiveTurn;
-      if (!mark || !turn.closed || turn.end !== "clean") return false;
-      if (turn.endSeq === undefined || turn.endSeq > mark.seq) return false;
+      if (!mark || !turn.closed || turn.endSeq === undefined || turn.endSeq > mark.seq) {
+        return false;
+      }
       for (let later = index + 1; later < turns.length; later += 1) {
         const start = turns[later]?.frames[0]?.seq;
         if (turns[later]?.key && start !== undefined && start <= mark.seq) return false;
       }
+      const end = [...turn.frames].reverse().find((frame) => deps.isTerminal(frame.type));
+      const said = (end?.payload as Record<string, unknown> | undefined)?.text;
+      const words = typeof said === "string" ? squashed(said) : "";
+      if (!words) return false;
       for (let at = row + 1; at < messages.length; at += 1) {
         const message = messages[at] as HermesSessionMessage;
         if (deps.isPending(message)) continue;
-        return !deps.isPrompt(message);
+        if (deps.isPrompt(message)) return false;
+        if (squashed(deps.storedText(message)).includes(words)) return true;
       }
       return false;
     };

@@ -58,9 +58,11 @@ and a resume may word a prompt otherwise than the stored row.
    replay of each path draws its turn once.
 3. **The guard's fallback is decided fetch by fetch, on a proof of order.**
    For one fetch only, a place stands whatever the words when the turn ended
-   cleanly before that fetch left, no later turn had started by then, and
-   stored rows follow the row before any later prompt (a clean turn's reply
-   is stored before its end). Without that proof the guard stands, and the
+   before that fetch left, no later turn had started by then, and the turn's
+   own last words (its `message.complete` text) are stored after the row,
+   before any later prompt (Hermes stores a reply before its end). Rows
+   alone after the row prove nothing: Hermes can store the next goal's
+   prompt and reply before their frames arrive. Without that proof the guard stands, and the
    turn waits for a fetch that can place it: nothing is remembered from one
    fetch to the next. Pass 10's fallback, without the proof, placed a
    finished turn on the next turn's prompt when a fetch already read it.
