@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { cases as audit5bCases } from "./helpers/chat-live-audit-p5b-cases";
 import { cases as auditP5Cases } from "./helpers/chat-live-audit-p6-cases";
+import attacksP8 from "./fixtures/chat-live-audit-p8-attacks.json";
 import {
   A0,
   BASE,
@@ -1259,4 +1260,31 @@ describe("frames held for a resume that fails", () => {
     );
     expect(res.final.at(-1)).toBe(`A:${FINAL.slice(0, 35)}`);
   });
+});
+
+describe("the plan Code audit's attacks of pass 8 (R8-1)", () => {
+  // A goal's turn starts while the shared socket is down, and a fetch
+  // answers in the resume's window before Hermes holds the goal's prompt.
+  // Settled again once the frames play, it binds no prompt: the reply
+  // already stored stays. With the goal's words in the answer, P8-c0e
+  // holds by the words guard of live-turn-overlap (a protocol-given place
+  // never stands against a turn's known words); with the stand-in's answer
+  // (no words), its synchronous run keeps one anomaly, as pass 7 and base.
+  const H8 = [U0, A0, U1];
+  for (const answered of [false, true]) {
+    for (const sc of attacksP8.cases) {
+      const name = `${sc.name}${answered ? " (goal's words in the answer)" : ""}`;
+      it(name, async () => {
+        const ops = (sc.ops as Op[]).map((op) =>
+          answered && op.k === "reconnect"
+            ? { k: "reconnect" as const, answer: attacksP8.answer }
+            : op,
+        );
+        const res = await replay(name, H8, ops, { async: sc.async, expect: sc.expect });
+        const declared = !answered && !sc.async && sc.name.startsWith("c0e-");
+        expect(res.anomalies.length).toBe(declared ? 1 : 0);
+        expect(res.liveLeft).toBe(0);
+      });
+    }
+  }
 });

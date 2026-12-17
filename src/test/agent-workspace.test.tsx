@@ -5216,11 +5216,11 @@ describe("AgentWorkspace", () => {
     expect(mocks.listHermesSessionMessages.mock.calls.length).toBe(settledAt);
   }, 10000);
 
-  it("settles a goal turn the resume held on the fetch the next turn's start asks for", async () => {
+  it("settles a goal turn the resume held on the fetch the recovery starts once they play", async () => {
     // The gateway drops; while its resume is answered, a goal's turn runs
     // whole and the next one starts (their frames held). The fetches that
-    // left meanwhile found nothing of it; the one the next turn's start asks
-    // for, once the frames play, settles the finished turn.
+    // left meanwhile found nothing of it; the recovery's own, which leaves
+    // once the frames have played, settles the finished turn.
     const user = userEvent.setup();
     let transcript: Record<string, unknown>[] = [];
     const answers: (() => void)[] = [];
@@ -5302,7 +5302,7 @@ describe("AgentWorkspace", () => {
       payload: { text: "Lambda" },
     });
     await waitFor(() => expect(answers.length).toBeGreaterThan(beforeRelease));
-    // Only the fetch the next turn's start asked for answers.
+    // Only the recovery's fetch answers.
     await answer(answers.splice(beforeRelease, 1));
     expect(screen.getAllByText("Kappa.")).toHaveLength(1);
     expect(screen.getByText("Lambda")).toBeInTheDocument();

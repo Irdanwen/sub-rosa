@@ -166,10 +166,9 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
   /** Plays the frames held for a session, in order. A fetch that answered
    * meanwhile settles them now, rather than at the next one (the recovery's
    * own fetch, after it, fetches what they call for). */
-  function releaseFrames(sessionId: string): FrameRefresh {
-    const refresh = { refreshKeeping: false, refreshSettling: false };
+  function releaseFrames(sessionId: string) {
     const hold = heldRef.current[sessionId];
-    if (!hold) return refresh;
+    if (!hold) return;
     delete heldRef.current[sessionId];
     const ledger = ledgerOf(sessionId);
     hold.played = { seq: ledger.seq + 1, epoch: ledger.epoch };
@@ -177,28 +176,10 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     if (playedRef.current.size > 16) {
       playedRef.current.delete(playedRef.current.keys().next().value as number);
     }
-    for (const { event, working } of hold.frames) {
-      const outcome = receiveFrame(sessionId, event, working);
-      refresh.refreshKeeping ||= outcome.refreshKeeping;
-      refresh.refreshSettling ||= outcome.refreshSettling;
-    }
+    for (const { event, working } of hold.frames) receiveFrame(sessionId, event, working);
     // Settled again, it only lets finished turns go: a turn the resume opened
     // may run a prompt that fetch did not hold yet, so it binds none.
     if (hold.settled) settle(sessionId, hold.settled.stored, hold.settled.mark, false);
-    return refresh;
-  }
-
-  /** A transcript fetch answered (`refreshHermesSession`): its frames are
-   * settled against it. One a chained turn's start asked for (`keep`)
-   * settles finished turns too (a running one never goes) but never counts
-   * as settled, so the post-turn retries go on. */
-  function fetched(
-    sessionId: string,
-    stored: HermesSessionMessage[],
-    mark: FrameMark,
-    options?: { keep?: boolean },
-  ) {
-    return settle(sessionId, stored, mark) && !options?.keep;
   }
 
   /** A fetch's mark as the frames stand now: one taken during a wait counts
@@ -245,7 +226,7 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
 
   /** A new connection for a session, and what its resume said (`null` when it
    * failed): see `ledgerResync`. The frames held since the drop follow. */
-  function resync(sessionId: string, resumed: ResumePayload | null): FrameRefresh {
+  function resync(sessionId: string, resumed: ResumePayload | null) {
     const outcome = ledgerResync(
       ledgerOf(sessionId),
       liveEventsRef.current[sessionId] ?? [],
@@ -254,7 +235,7 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     );
     ledgersRef.current[sessionId] = outcome.ledger;
     setLiveFrames(sessionId, outcome.frames, "session.resync");
-    return releaseFrames(sessionId);
+    releaseFrames(sessionId);
   }
 
   /** Where the protocol stands for a session: a fetch issued now holds
@@ -336,7 +317,6 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
     resync,
     frameMark,
     settle,
-    fetched,
     forgetFinishedTurns,
     liveErrorsOfCurrentTurn,
   };
@@ -685,12 +665,8 @@ export function useSessionStream({
     // Sessions whose new connection said where the runtime stands.
     const resynced = new Set<string>();
     gatewayRecoveringRef.current.add(fullMode);
-    // The fetches the frames played after the wait call for (a turn they
-    // start, one they end): the recovery's own leaves before they play.
-    const refreshFor = (sessionId: string, refresh: FrameRefresh) => {
-      if (refresh.refreshKeeping) void refreshSession(sessionId, { keepLiveFrames: true });
-      if (refresh.refreshSettling) void refreshSession(sessionId);
-    };
+    // The fetches the frames played after the wait call for are the
+    // recovery's own, which leaves once they have played (below).
     try {
       const gateway = await gateways.ensureHermesGateway(fullMode);
       // No session of this socket gets a frame before its resume binds it.
@@ -716,12 +692,12 @@ export function useSessionStream({
             );
             if (!resolved) {
               answered.catch(() => {});
-              refreshFor(sessionId, buffer.releaseFrames(sessionId));
+              buffer.releaseFrames(sessionId);
               return;
             }
             // The drop may have taken frames with it: the resume says whether
             // the turn goes on, and what it streamed meanwhile (`inflight`).
-            refreshFor(sessionId, buffer.resync(sessionId, resolved.resumed ?? null));
+            buffer.resync(sessionId, resolved.resumed ?? null);
             resynced.add(sessionId);
             // Re-point the subscription at the runtime the resume just minted:
             // the surviving handler filters on the id captured when it was
@@ -744,7 +720,7 @@ export function useSessionStream({
       gatewayRecoveringRef.current.delete(fullMode);
       // No answer for a session: its held frames play as they came.
       for (const sessionId of recoverableSessionIds) {
-        refreshFor(sessionId, buffer.releaseFrames(sessionId));
+        buffer.releaseFrames(sessionId);
       }
     }
     // Feature 04: the gateway is back. Any pending action not re-announced by a

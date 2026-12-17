@@ -1,0 +1,1455 @@
+{
+  "source": "The plan Code audit of pass 8 (_pilot/audit-d1/essais8/out/p8-attacks.json and p8-attacks-u.json): a goal's turn starts while the shared socket is down, and a fetch answers in the resume's window before Hermes holds the goal's prompt. Each case plays twice: with the stand-in Hermes' own resume answer, and with the answer `answer` (the goal's words in inflight.user).",
+  "answer": {
+    "inflight": {
+      "assistant": "Je continue av",
+      "streaming": true,
+      "user": "[Objectif] Continue."
+    },
+    "running": true
+  },
+  "cases": [
+    {
+      "name": "c0a-releve-sans-trame-retenue-prompt-pas-encore-stocke",
+      "async": false,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c0b-releve-sans-trame-retenue-prompt-stocke",
+      "async": false,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c1-releve-apres-une-trame-retenue-prompt-pas-encore-stocke",
+      "async": false,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c2-releve-juste-avant-la-liberation",
+      "async": false,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c0c1-deux-releves-en-vol",
+      "async": false,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c0e-releve-sans-trame-puis-prompt-stocke-avant-la-fin",
+      "async": false,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        { "k": "reconnect" },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c0a-releve-sans-trame-retenue-prompt-pas-encore-stocke-async",
+      "async": true,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c0b-releve-sans-trame-retenue-prompt-stocke-async",
+      "async": true,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c1-releve-apres-une-trame-retenue-prompt-pas-encore-stocke-async",
+      "async": true,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c2-releve-juste-avant-la-liberation-async",
+      "async": true,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c0c1-deux-releves-en-vol-async",
+      "async": true,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "reconnect" },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    },
+    {
+      "name": "c0e-releve-sans-trame-puis-prompt-stocke-avant-la-fin-async",
+      "async": true,
+      "expect": [
+        "U:Bonjour.",
+        "A:Bonjour ! Que puis-je faire ?",
+        "U:Résume la note.",
+        "T:call_1:complete",
+        "A:Je vais lire le fichier note.md pour voir.",
+        "A:Voici le résumé : trois points clés, puis la conclusion.",
+        "U:[Objectif] Continue.",
+        "A:Je continue avec la deuxième partie."
+      ],
+      "ops": [
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je vais" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": " lire l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e fichi" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "er note" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ".md pou" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "r voir." } },
+        {
+          "k": "f",
+          "type": "message.interim",
+          "payload": {
+            "text": "Je vais lire le fichier note.md pour voir.",
+            "already_streamed": true
+          }
+        },
+        { "k": "f", "type": "tool.generating", "payload": { "name": "read_file" } },
+        { "k": "f", "type": "tool.start", "payload": { "tool_id": "call_1", "name": "read_file" } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "a1",
+              "role": "assistant",
+              "content": "Je vais lire le fichier note.md pour voir.",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": { "name": "read_file", "arguments": "{}" }
+                }
+              ]
+            }
+          ]
+        },
+        { "k": "refresh" },
+        { "k": "drop" },
+        {
+          "k": "f",
+          "type": "tool.complete",
+          "payload": { "tool_id": "call_1", "name": "read_file", "result": "ok" }
+        },
+        {
+          "k": "store",
+          "rows": [{ "id": "t1", "role": "tool", "content": "ok", "tool_call_id": "call_1" }]
+        },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Voici l" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "e résum" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "é : tro" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "is poin" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ts clés" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": ", puis " } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "la conc" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "lusion." } },
+        {
+          "k": "store",
+          "rows": [
+            {
+              "id": "fin",
+              "role": "assistant",
+              "content": "Voici le résumé : trois points clés, puis la conclusion."
+            }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": {
+            "text": "Voici le résumé : trois points clés, puis la conclusion.",
+            "status": "complete"
+          }
+        },
+        { "k": "f", "type": "session.info", "payload": { "running": false } },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.start", "payload": {} },
+        { "k": "f", "type": "message.delta", "payload": { "text": "Je cont" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "inue av" } },
+        { "k": "socket" },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "ec la d" } },
+        { "k": "f", "type": "message.delta", "payload": { "text": "euxième" } },
+        { "k": "reconnect" },
+        {
+          "k": "store",
+          "rows": [{ "id": "u2", "role": "user", "content": "[Objectif] Continue." }]
+        },
+        { "k": "f", "type": "message.delta", "payload": { "text": " partie" } },
+        { "k": "refresh" },
+        { "k": "f", "type": "message.delta", "payload": { "text": "." } },
+        { "k": "refresh" },
+        {
+          "k": "store",
+          "rows": [
+            { "id": "f2", "role": "assistant", "content": "Je continue avec la deuxième partie." }
+          ]
+        },
+        {
+          "k": "f",
+          "type": "message.complete",
+          "payload": { "text": "Je continue avec la deuxième partie.", "status": "complete" }
+        },
+        { "k": "refresh", "label": "série" },
+        { "k": "refresh" },
+        { "k": "refresh" }
+      ]
+    }
+  ]
+}

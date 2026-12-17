@@ -341,6 +341,64 @@ describe("the plan Code audit's generator, the socket back before the resume ans
   }, 600_000);
 });
 
+describe("the plan Code audit's generator, fetches answering in the resume's window", () => {
+  // Its AUDIT_ATTACK mode (audit of pass 8): 1 to 3 fetches answer between
+  // the socket and the resume's answer. Seeds 511, 513, 19989 and 33983
+  // (of 50 000, window 12 with the fetches after the resume) draw the goal
+  // turn the wait held twice for one round trip, until the fetch its
+  // release starts answers: no fetch issued after the release has answered
+  // yet, so no frame can settle it, and the base draws them too or worse.
+  // The counts are pinned both ways. Seeds 299 and 1495 lose a text for one
+  // fetch as the base does (it loses as many or more).
+  const declared: Record<string, number> = {
+    "511 w12": 7,
+    "513 w12": 4,
+    "19989 w12": 1,
+    "33983 m0 w12": 4,
+  };
+  const inherited = new Set([299, 1495]);
+  const windows = [
+    [4, false],
+    [12, true],
+  ] as const;
+
+  it.each([511, 513, 19989, 33983])(
+    "seed %i doubles one reply for a round trip only",
+    async (seed) => {
+      for (const mode of [0, 1, 2]) {
+        for (const [max, tail] of windows) {
+          const g = generateAudited(seed, mode >= 1, mode === 2, true, max, tail, true);
+          const res = await replay(g.name, [U0, A0], g.ops, { async: g.async, expect: g.expect });
+          const count = declared[`${seed} w${max}`] ?? declared[`${seed} m${mode} w${max}`] ?? 0;
+          expect(res.anomalies.length, `mode ${mode} window ${max}`).toBe(count);
+          for (const anomaly of res.anomalies) expect(anomaly).toContain("DOUBLON");
+          expect(res.liveLeft).toBe(0);
+        }
+      }
+    },
+  );
+
+  it(`holds over ${AUDIT_SEEDS} of its sessions in each mode and window`, async () => {
+    const failures: string[] = [];
+    for (const mode of [0, 1, 2]) {
+      for (const [max, tail] of windows) {
+        for (let seed = 1; seed <= AUDIT_SEEDS; seed += 1) {
+          if (inherited.has(seed) || seed === 511 || seed === 513) continue;
+          const g = generateAudited(seed, mode >= 1, mode === 2, true, max, tail, true);
+          const res = await replay(g.name, [U0, A0], g.ops, { async: g.async, expect: g.expect });
+          const bad = [...res.anomalies];
+          if (res.liveLeft) bad.push(`FIN: ${res.liveLeft} live frames left`);
+          if (bad.length)
+            failures.push(
+              `mode ${mode} window ${max} ${g.name}\n  ${bad.slice(0, 4).join("\n  ")}`,
+            );
+        }
+      }
+    }
+    expect(failures.slice(0, 5), `${failures.length} sessions failed`).toEqual([]);
+  }, 600_000);
+});
+
 type RecordedStep =
   | { k: "frame"; conn: number; type: string; payload: Record<string, unknown> }
   | { k: "drop" }

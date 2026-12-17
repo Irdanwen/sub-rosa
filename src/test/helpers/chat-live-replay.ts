@@ -241,7 +241,9 @@ export async function replay(
 
   let hooks: ReturnType<typeof useChatHooks> | undefined;
   const live = () => hooks?.buffer.liveEventsRef.current[S] ?? [];
-  const apply = (snap: Row[], keep: boolean, mark: FrameMark, seq = ++fetchSeq) => {
+  // Every fetch settles the finished turns, the one a chained turn's start
+  // asks for (`keep`) too; only AgentWorkspace's issue report tells them apart.
+  const apply = (snap: Row[], _keep: boolean, mark: FrameMark, seq = ++fetchSeq) => {
     if (seq < appliedSeq) return false;
     appliedSeq = seq;
     stored = snap;
@@ -256,7 +258,7 @@ export async function replay(
     });
     if (!hooks) return false;
     // AgentWorkspace.refreshHermesSession.
-    return hooks.buffer.fetched(S, all(), mark, { keep });
+    return hooks.buffer.settle(S, all(), mark);
   };
   const model: Model = {
     all,

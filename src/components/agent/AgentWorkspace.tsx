@@ -4967,8 +4967,8 @@ export function AgentWorkspace({
 
   /** Resolves true once the live frames are settled (`settleLiveFrames`: the
    * post-turn retries stop there). `keepLiveFrames`: the fetch a turn the
-   * gateway chains asks for; it settles only finished turns (a running one
-   * never goes), and stops no retries. */
+   * gateway chains asks for; like any, it settles only finished turns (a
+   * running one never goes), and it promotes no issue report. */
   async function refreshHermesSession(
     sessionId: string,
     options?: { keepLiveFrames?: boolean },
@@ -5008,9 +5008,7 @@ export function AgentWorkspace({
       // keeping the current turn's error frames, which Hermes never stores
       // (ADR-0012: "the chat just stops"). Dropping them on the first stored
       // assistant row erased the answer as it streamed.
-      const settled = liveEventBuffer.fetched(sessionId, combined, mark, {
-        keep: options?.keepLiveFrames,
-      });
+      const settled = liveEventBuffer.settle(sessionId, combined, mark);
       await loadHermesSessions();
       return settled;
     } catch (err) {
