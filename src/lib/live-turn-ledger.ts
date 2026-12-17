@@ -2,6 +2,7 @@ import {
   appendLiveHermesEvent,
   isTerminalHermesEvent,
   type LiveHermesEvent,
+  promptWords as wordsOf,
   turnRunning,
   visiblePromptText,
 } from "./agent-chat-runtime";
@@ -392,12 +393,13 @@ export function ledgerSend(
   return { ...ledger, sent: sent ?? undefined };
 }
 
-/** Whether two prompts are the same, on their visible words (`inflight.user`
- * holds the submitted text, with any context block the send path appends). */
+/** Whether two prompts are the same, on their words as `promptWords` gives
+ * them (`inflight.user` holds the submitted text, with any context block the
+ * send path appends), the words guard's one function. */
 function samePrompt(a: string, b: string) {
-  // A context block or the send path's scaffolding is appended: one holds the other.
-  const left = collapsedWords(a);
-  const right = collapsedWords(b);
+  // What the canonical words leave of scaffolding: one may still hold the other.
+  const left = wordsOf(a);
+  const right = wordsOf(b);
   if (!left || !right) return true;
   return left === right || left.includes(right) || right.includes(left);
 }
@@ -406,10 +408,6 @@ function deltaText(frame: LiveHermesEvent) {
   const payload = frame.payload as Record<string, unknown> | undefined;
   const text = payload?.text ?? payload?.delta ?? payload?.content;
   return typeof text === "string" ? text : "";
-}
-
-function collapsedWords(text: string) {
-  return text.replace(/\s+/g, " ").trim();
 }
 
 function promptTextOf(message: HermesSessionMessage) {

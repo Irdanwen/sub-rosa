@@ -102,6 +102,10 @@ export type LiveTurnOverlapDeps = {
   isPending: (message: HermesSessionMessage) => boolean;
   /** A prompt's words as the person typed them. */
   promptText: (message: HermesSessionMessage) => string;
+  /** The words of a stored prompt and of a text this app sent, as the words
+   * guard compares them: one function (`promptWords`) for both sides. */
+  promptWords: (message: HermesSessionMessage) => string;
+  sentWords: (text: string) => string;
   storedText: (message: HermesSessionMessage) => string;
   /** A row's tool calls as the runtime parses them (a shape it reads back). */
   toolCalls: (message: HermesSessionMessage) => { id: string }[];
@@ -256,7 +260,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     const byWords = (index: number) => {
       const turn = turns[index] as LiveTurn;
       if (resolved[index] !== undefined || !turn.promptText) return;
-      const words = collapsed(turn.promptText);
+      const words = deps.sentWords(turn.promptText);
       let after = -1;
       for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
         const row = resolved[earlier];
@@ -270,7 +274,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
           !taken.has(row) &&
           row > after &&
           !deps.isPending(messages[row] as HermesSessionMessage) &&
-          collapsed(deps.promptText(messages[row] as HermesSessionMessage)) === words,
+          deps.promptWords(messages[row] as HermesSessionMessage) === words,
       );
       const found = candidates.length === 1 ? candidates[0] : undefined;
       if (found === undefined) return;
@@ -357,21 +361,36 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     propagate();
     // A place the protocol gives never stands against the words a turn is
     // known to run: a fetch may not hold its prompt yet (a goal's, written
-    // late), and the newest stored one is then another turn's. Only the same
-    // words (spacing aside) let the place stand: a prompt that merely holds
-    // or is held by them may be another turn's ("Continue." and "[Goal]
-    // Continue."). It fails closed: once a fetch left after the turn ended,
-    // its prompt is stored and the protocol's place stands, whatever the
-    // words (a resume may word them otherwise: accents, case, cut short), so
-    // no turn stays unplaced for good.
+    // late), and the newest stored one is then another turn's. Words are
+    // compared as `promptWords` gives them, the same on both sides. The guard
+    // fails closed only with a proof of order, fetch by fetch: the turn ended
+    // cleanly before the fetch left, no later turn had started by then, and
+    // the row is followed by stored rows before any later prompt (a clean
+    // turn's reply is stored before its end). Then the row is the turn's own,
+    // whatever the words (a resume may word them otherwise); without the
+    // proof, the guard stands.
+    const ordered = (index: number, row: number) => {
+      const turn = turns[index] as LiveTurn;
+      if (!mark || !turn.closed || turn.end !== "clean") return false;
+      if (turn.endSeq === undefined || turn.endSeq > mark.seq) return false;
+      for (let later = index + 1; later < turns.length; later += 1) {
+        const start = turns[later]?.frames[0]?.seq;
+        if (turns[later]?.key && start !== undefined && start <= mark.seq) return false;
+      }
+      for (let at = row + 1; at < messages.length; at += 1) {
+        const message = messages[at] as HermesSessionMessage;
+        if (deps.isPending(message)) continue;
+        return !deps.isPrompt(message);
+      }
+      return false;
+    };
     turns.forEach((turn, index) => {
       const row = resolved[index];
       if (row === undefined || row < 0 || !turn.promptText) return;
       if (turn.prompt && messages[row]?.id === turn.prompt) return;
-      if (mark && turn.closed && turn.endSeq !== undefined && turn.endSeq <= mark.seq) return;
-      const words = collapsed(turn.promptText);
-      const stored = collapsed(deps.promptText(messages[row] as HermesSessionMessage));
-      if (words && stored && words !== stored) {
+      const words = deps.sentWords(turn.promptText);
+      const stored = deps.promptWords(messages[row] as HermesSessionMessage);
+      if (words && stored && words !== stored && !ordered(index, row)) {
         resolved[index] = NOT_STORED;
       }
     });

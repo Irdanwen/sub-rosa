@@ -396,6 +396,8 @@ const liveTurnOverlap = createLiveTurnOverlap({
   // A prompt sent from this app and not stored yet (see `pendingMessageIds`).
   isPending: (message) => message.id.startsWith("pending:"),
   promptText: (message) => visiblePromptText(resolveHermesMessageText(message)),
+  promptWords: (message) => promptWords(resolveHermesMessageText(message)),
+  sentWords: (text) => promptWords(text),
   storedText: (message) => displayContentForHermesMessage(message),
   toolCalls: (message) => parseToolCalls(message.tool_calls),
   completedTurn: (messages) => hermesMessagesShowCompletedTurn(messages),
@@ -1698,6 +1700,53 @@ function displayedUserPromptText(content: string) {
  * stored (context blocks and the send path's scaffolding removed). */
 export function visiblePromptText(content: string): string {
   return displayedComposerUserMessageText(stripHermesContextMarkers(content));
+}
+
+// Hermes 0.19's context references (`REFERENCE_PATTERN`,
+// agent/context_references.py). When a prompt has any, Hermes takes the
+// tokens out of the whole text, folds every run of blanks to one space, and
+// puts what they name in an "Attached Context" block.
+const HERMES_CONTEXT_REFERENCE =
+  /(?<![\p{L}\p{N}_/])@(?:(?:diff|staged)(?![\p{L}\p{N}_])|(?:file|folder|git|url):(?:(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+')(?::\d+(?:-\d+)?)?|\S+))/gu;
+// What Hermes 0.19 puts before a prompt it reads an image for in text mode
+// (`_enrich_with_attached_images`, tui_gateway/server.py).
+const HERMES_ATTACHED_IMAGES =
+  /^\s*(?:\[The user attached an image(?::[\s\S]*?| but analysis failed\.)\]\n\[You can examine it with vision_analyze using image_url: [^\n]*\]\s*)+/;
+
+/** `_remove_reference_tokens`, done to a text as Hermes does it, and again
+ * until nothing is left to take out: a token Hermes took out can bring two
+ * pieces together into one it did not see, and both sides must end alike. */
+function withoutContextReferences(content: string): string {
+  let current = content;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const text = current.replace(HERMES_CONTEXT_REFERENCE, "");
+    if (text === current) return current;
+    current = text
+      .replace(/\s{2,}/g, " ")
+      .replace(/\s+([,.;:!?])/g, "$1")
+      .trim();
+  }
+  return current;
+}
+
+/**
+ * A prompt's words as the person wrote them, the same whichever side they come
+ * from: the text this app sent (with the attachment, mention, skill or report
+ * scaffolding it adds) or the prompt Hermes 0.19 stored from it (its context
+ * references taken out and their "Attached Context" added, the images it
+ * described put before). Both sides go through the same steps, so what Hermes
+ * folds on one it folds on the other. Accents and case are set aside too: a
+ * resume never words a prompt otherwise in Hermes 0.19, and two prompts told
+ * apart by them alone are not worth a turn drawn twice. The live turns' words
+ * guard and the ledger compare prompts through this one function.
+ */
+export function promptWords(content: string): string {
+  return visiblePromptText(withoutContextReferences(content.replace(HERMES_ATTACHED_IMAGES, "")))
+    .replace(/\s+/g, " ")
+    .trim()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase();
 }
 
 export function displayedComposerUserMessageText(content: string): string {

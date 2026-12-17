@@ -247,12 +247,14 @@ export async function replay(
     if (seq < appliedSeq) return false;
     appliedSeq = seq;
     stored = snap;
+    // AgentWorkspace's retainUnpersistedPendingMessages: the stored copy of
+    // a sent prompt, on its words as `promptWords` gives them.
     pending = pending.filter((p) => {
       const pAt = Date.parse(String(p.timestamp));
       return !stored.some(
         (m) =>
           m.role === "user" &&
-          m.content === p.content &&
+          rt.promptWords(String(m.content ?? "")) === rt.promptWords(String(p.content ?? "")) &&
           (typeof m.timestamp !== "number" || m.timestamp * 1000 >= pAt - SKEW),
       );
     });
@@ -306,9 +308,11 @@ export async function replay(
     hooks = h();
     // Where the frames stood as each op began: a fetch issued then.
     fetchMarks.push(hooks.buffer.frameMark(S));
-    // A fetch issued as this op began ranks after every one issued before
-    // (listSessionMessagesOrdered drops an answer older than one applied).
-    fetchOrder.push(fetchSeq + 0.5);
+    // A fetch issued as this op began ranks after every one issued before,
+    // and before every one issued after: listSessionMessagesOrdered numbers
+    // each fetch it issues, and drops an answer older than one applied. Two
+    // fetches issued at different ops never share a rank.
+    fetchOrder.push(fetchSeq + (index + 1) / (ops.length + 2));
     let label = `${index}:${op.k}`;
     if (op.k === "f") {
       tick += 1;

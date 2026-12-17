@@ -53,6 +53,7 @@ import { IconToolbox } from "central-icons/IconToolbox";
 import { IconTrashCan } from "central-icons/IconTrashCan";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { PRODUCT_NAME } from "../../lib/branding";
+import { promptWithAttachments } from "../../lib/agent-attachment-prompt";
 import { noteAssistantTurnCompleted } from "../../lib/memory";
 import * as projects from "../../lib/projects";
 import { isMacDesktopPlatform } from "../../lib/platform";
@@ -358,6 +359,7 @@ import {
   buildAgentChatTurns,
   buildHermesSessionChatTurns,
   displayedComposerUserMessageText,
+  promptWords,
   hermesMessagesEndInterrupted,
   hermesMessagesHaveAssistantReply,
   isProcessNoticeTurn,
@@ -389,7 +391,6 @@ import { DesktopComposerVoice } from "../voice/DesktopComposerVoice";
 import { ReasoningEffortControl, RegenerateAction, UserTurnEditor } from "./ChatTurnControls";
 import {
   assignArtifactsToTurns,
-  attachmentPromptPath,
   chatTurnsSignature,
   mergeThinkingTurns,
   stabilizeLists,
@@ -11047,21 +11048,6 @@ export function mentionedImageAttachments(mentions: ComposerMention[]): AgentAtt
   });
 }
 
-function promptWithAttachments(message: string, attachments: AgentAttachment[]): string {
-  if (!attachments.length) return message;
-  return [
-    message || "Use the attached file(s).",
-    "",
-    `Attached files copied into the ${PRODUCT_NAME} workspace:`,
-    ...attachments.map(
-      (attachment) =>
-        `- ${attachment.name} (${attachment.rootLabel}): ${attachmentPromptPath(attachment.path)}${projects.attachmentTextNote(attachment)}`,
-    ),
-    "",
-    "Use these file paths when inspecting or operating on the files.",
-  ].join("\n");
-}
-
 function unsupportedImageInputPrompt({
   displayContent,
   imageNames,
@@ -11181,11 +11167,11 @@ function retainUnpersistedPendingMessages(
     const pendingAt = hermesMessageTimestampMs(pendingMessage);
     return !persisted.some((message) => {
       if (message.role !== pendingMessage.role) return false;
+      // The stored copy of what was sent, as Hermes 0.19 rewrites it (its
+      // context references, the images it describes): the words guard's
+      // one comparison of a prompt.
       if (
-        !sameVisibleMessageText(
-          visibleHermesMessageText(message),
-          visibleHermesMessageText(pendingMessage),
-        )
+        promptWords(hermesMessageText(message)) !== promptWords(hermesMessageText(pendingMessage))
       ) {
         return false;
       }
@@ -11225,9 +11211,12 @@ function shouldResumeSessionActivity(messages: HermesSessionMessage[]) {
   return sentAt !== undefined && Date.now() - sentAt < RESUME_ACTIVITY_WINDOW_MS;
 }
 
+function hermesMessageText(message: HermesSessionMessage) {
+  return textFromHermesContent(message.content) ?? textFromHermesContent(message.text) ?? "";
+}
+
 function visibleHermesMessageText(message: HermesSessionMessage) {
-  const text = textFromHermesContent(message.content) ?? textFromHermesContent(message.text) ?? "";
-  return displayedComposerUserMessageText(stripHermesVisibleContext(text));
+  return displayedComposerUserMessageText(stripHermesVisibleContext(hermesMessageText(message)));
 }
 
 function isResolvedSkillSlashResolution(
@@ -11268,10 +11257,6 @@ function commandTokensForResolutions(
 
 function slashCommandKey(name: string) {
   return name.trim().toLowerCase();
-}
-
-function sameVisibleMessageText(left: string, right: string) {
-  return left.replace(/\s+/g, " ").trim() === right.replace(/\s+/g, " ").trim();
 }
 
 function stripHermesVisibleContext(value: string) {

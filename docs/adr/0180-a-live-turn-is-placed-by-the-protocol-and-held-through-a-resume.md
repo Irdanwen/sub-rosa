@@ -40,20 +40,37 @@ and a resume may word a prompt otherwise than the stored row.
    sent, then from the fetch's mark, then by the turns of one connection
    being consecutive. Words place a turn only when one stored prompt has
    them.
-2. **Words only guard, and the guard fails closed.** A place the protocol
-   gives does not stand against the words a turn is known to run (the same
-   words, spacing aside), but only while no fetch that left after the turn
-   ended has answered: from then on the turn's prompt is stored and the
-   protocol's place stands, whatever the words. A resume that words a prompt
-   with another accent, case, spacing, or cut short can delay a placement; it
-   can never leave a turn unplaced for good.
-3. **Frames are held through a resume.** From the new socket to the resume's
+2. **Words only guard, compared through one function.** A place the
+   protocol gives does not stand against the words a turn is known to run.
+   Both sides of that comparison, and every other comparison of a prompt
+   (placing a turn by its words, the ledger's resume, retiring the bubble a
+   send left), go through `promptWords` (`agent-chat-runtime.ts`): the words
+   the person wrote, whichever side they come from. On the app's side, the
+   send adds blocks the transcript hides (attachments, mentions, a skill's
+   instructions, an issue report's wrapper, a model's image notice); on
+   Hermes' side, the stored prompt loses its context references (`@diff`,
+   `@staged`, `@file:`, `@folder:`, `@git:`, `@url:`, with every run of
+   blanks folded, as `_remove_reference_tokens` does) and gains their
+   "Attached Context", or gains the description of an image read in text
+   mode. `promptWords` undoes all of it the same way on both sides, and sets
+   accents, case and spacing aside. A property test holds every send path
+   against what Hermes 0.19 stores from it (`prompt-words.test.ts`), and a
+   replay of each path draws its turn once.
+3. **The guard's fallback is decided fetch by fetch, on a proof of order.**
+   For one fetch only, a place stands whatever the words when the turn ended
+   cleanly before that fetch left, no later turn had started by then, and
+   stored rows follow the row before any later prompt (a clean turn's reply
+   is stored before its end). Without that proof the guard stands, and the
+   turn waits for a fetch that can place it: nothing is remembered from one
+   fetch to the next. Pass 10's fallback, without the proof, placed a
+   finished turn on the next turn's prompt when a fetch already read it.
+4. **Frames are held through a resume.** From the new socket to the resume's
    answer, a session's frames are held (`use-session-stream.ts`); a fetch
    that answers meanwhile is settled again when they play, binding no prompt
    (a turn the resume opened may run a prompt that fetch did not hold). The
    wait is `RESUME_PATIENCE_MS` (5 s): past it, the frames play as they came
    and a late answer is dropped.
-4. **Every fetch settles through the buffer**, with the mark it left with:
+5. **Every fetch settles through the buffer**, with the mark it left with:
    `refreshHermesSession`, and the fetch a session's selection makes. A fetch
    a chained turn's start asks for (`keepLiveFrames`) settles finished turns
    like any other. No test tells the selection's settling apart: in every
@@ -75,10 +92,15 @@ held frames to wait for the resume's own fetch, a design change with a
 second wait in which a new drop can land, and a replay helper that can play
 it. That path is kept as a follow-up if a real trial shows the double.
 
-Seed 39994 (mode 0, 1 of 40 000, as at pass 7) is of another kind and is
-pinned with the four: a stored reply a fetch in the wait showed goes with
-the next fetch in the wait, whose copy already holds the goal's prompt, and
-comes back only at the release: up to 5 s when the resume is slow.
+Seed 39994 (mode 0, 1 of 40 000, as at pass 7) was of another kind: a
+stored reply a fetch in the wait showed went with the next fetch in the
+wait, and came back only at the release. Measured again on 2026-12-17, it is
+the replay's, not the app's: the helper gave two fetches issued at different
+moments, with none between them, the same rank, so the older answer applied
+after the newer one. The app numbers every fetch it issues
+(`listSessionMessagesOrdered`) and drops that answer. With the helper ranking
+fetches as the app does, the seed loses nothing, in every mode and window,
+and no other seed of the 50 000 changes; it is pinned at zero.
 
 ## Consequences
 

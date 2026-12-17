@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
+import { visiblePromptText } from "../lib/agent-chat-runtime";
 import { cases as audit5bCases } from "./helpers/chat-live-audit-p5b-cases";
 import { cases as auditP5Cases } from "./helpers/chat-live-audit-p6-cases";
 import attacksP8 from "./fixtures/chat-live-audit-p8-attacks.json";
 import { cases as auditP9Cases } from "./helpers/chat-live-audit-p9-cases";
+import {
+  cases as auditP10Cases,
+  fallbackCases,
+  sendCases,
+} from "./helpers/chat-live-audit-p10-cases";
+import { none, sendAndStore, sendPaths } from "./helpers/send-paths";
 import {
   A0,
   BASE,
@@ -1381,5 +1388,90 @@ describe("a fetch that left before a goal's prompt was stored answers after its 
         });
       }
     }
+  }
+});
+
+// The screen draws a prompt as its visible words; the helper keeps it as
+// stored (with the blocks the view takes off).
+const shownFinal = (final: string[]) =>
+  final.map((line) => (line.startsWith("U:") ? `U:${visiblePromptText(line.slice(2))}` : line));
+const realAnomalies = (anomalies: string[]) => anomalies.filter((line) => !line.startsWith("FIN"));
+
+describe("the plan Code audit's cases of pass 10 (sends with a block, the fallback)", () => {
+  // helpers/chat-live-audit-p10-cases.ts. Every case not listed draws
+  // nothing twice and loses nothing. F3 (a goal stopped, then sent again)
+  // loses the stopped turn's words at the send, as pass 9 does.
+  // Final screens the replay cannot read right, as at pass 9: two blocks
+  // (the view takes off only the last one), and W and F2, whose history
+  // lacks the prompt their ops start from.
+  const counts: Record<string, number> = {
+    "F3-temoin-objectif-arrete-puis-relance": 1,
+    "F3-temoin-objectif-arrete-puis-relance-async": 1,
+    "F3-mention-objectif-arrete-puis-relance": 1,
+    "F3-mention-objectif-arrete-puis-relance-async": 1,
+  };
+  const unreadable = (name: string) =>
+    name.includes("deux-blocs") || name.startsWith("W-") || name.startsWith("F2");
+  it.each(auditP10Cases.map((sc) => [sc.name, sc] as const))("%s", async (_name, sc) => {
+    const res = await replay(sc.name, sc.history ?? [U0, A0], sc.ops, {
+      async: sc.async,
+      expect: sc.expect,
+    });
+    expect(realAnomalies(res.anomalies)).toHaveLength(counts[sc.name] ?? 0);
+    expect(res.liveLeft).toBe(0);
+    if (!unreadable(sc.name)) expect(shownFinal(res.final)).toEqual(sc.expect);
+  });
+});
+
+describe("every way this app sends a prompt draws its turn once", () => {
+  // helpers/send-paths.ts: the text the app sends and the prompt Hermes 0.19
+  // stores from it, through a tool turn polled at every frame, a plain one,
+  // a rarely polled one and one cut by a drop (sendCases).
+  for (const [path, partial] of sendPaths) {
+    const { display, stored } = sendAndStore({ ...none, ...partial });
+    for (const sc of sendCases(path, display, stored, visiblePromptText(display))) {
+      it(sc.name, async () => {
+        const res = await replay(sc.name, sc.history ?? [U0, A0], sc.ops, {
+          async: sc.async,
+          expect: sc.expect,
+        });
+        expect(realAnomalies(res.anomalies)).toEqual([]);
+        expect(res.liveLeft).toBe(0);
+      });
+    }
+  }
+});
+
+describe("the words guard's fallback needs a proof of order", () => {
+  // A prompt whose words name no single stored prompt (the same words were
+  // sent before), then a goal Hermes chains; a fetch that left after the
+  // first turn ended already reads the goal's prompt. The fallback keeps a
+  // place only when the turn ended before the fetch left, no later turn had
+  // started, and stored rows follow the row before any later prompt:
+  // without that proof, F1c would end with the goal's reply gone. F1c draws
+  // the first turn twice until the goal's own fetch, and F3 loses the
+  // stopped turn's words at the send, both as pass 9.
+  const history: Row[] = [
+    U0,
+    A0,
+    { id: "u-old", role: "user", content: "Continue.", timestamp: 1_790_000_000 - 50 },
+    { id: "a-old", role: "assistant", content: "C'est fait.", timestamp: 1_790_000_000 - 49 },
+  ];
+  const counts: Record<string, number> = {
+    "F1c-repete-seule-releve-apres-la-fin": 24,
+    "F1c-repete-seule-releve-apres-la-fin-async": 24,
+    "F3-repete-objectif-arrete-puis-relance": 1,
+    "F3-repete-objectif-arrete-puis-relance-async": 1,
+  };
+  for (const sc of fallbackCases("repete", "Continue.", history, "Continue.")) {
+    it(sc.name, async () => {
+      const res = await replay(sc.name, sc.history ?? history, sc.ops, {
+        async: sc.async,
+        expect: sc.expect,
+      });
+      expect(realAnomalies(res.anomalies)).toHaveLength(counts[sc.name] ?? 0);
+      expect(res.liveLeft).toBe(0);
+      expect(shownFinal(res.final)).toEqual(sc.expect);
+    });
   }
 });

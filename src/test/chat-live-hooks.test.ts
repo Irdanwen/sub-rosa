@@ -378,19 +378,18 @@ describe("the plan Code audit's generator, fetches answering in the resume's win
     },
   );
 
-  // Seed 39994 (mode 0, window 12, 1 of 40 000, as at pass 7): a stored
-  // reply a fetch in the wait showed goes with the next fetch in the wait,
-  // whose copy already holds the goal's prompt, and comes back only at the
-  // release: up to 5 s when the resume is slow. The base keeps it. The
-  // final screen is right. The class of 511 shows nothing of it.
-  it("seed 39994 loses a stored reply for the rest of the wait only", async () => {
+  // Seed 39994 (mode 0, window 12, 1 of 40 000): it lost a stored reply for
+  // the rest of the wait while this helper gave two fetches issued at
+  // different ops, with none between, the same rank, so the older answer
+  // applied after the newer one. The app numbers every fetch it issues
+  // (listSessionMessagesOrdered) and drops that answer: so does the helper
+  // now, and nothing is lost.
+  it("seed 39994 loses nothing in the wait", async () => {
     for (const mode of [0, 1, 2]) {
       for (const [max, tail] of windows) {
         const g = generateAudited(39994, mode >= 1, mode === 2, true, max, tail, true);
         const res = await replay(g.name, [U0, A0], g.ops, { async: g.async, expect: g.expect });
-        const lost = mode === 0 && max === 12 ? 1 : 0;
-        expect(res.anomalies.length, `mode ${mode} window ${max}`).toBe(lost);
-        for (const anomaly of res.anomalies) expect(anomaly).toContain("PERDU");
+        expect(res.anomalies, `mode ${mode} window ${max}`).toEqual([]);
         expect(res.liveLeft).toBe(0);
         expect(res.final).toEqual(g.expect);
       }

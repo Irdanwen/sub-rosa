@@ -5413,6 +5413,32 @@ describe("AgentWorkspace", () => {
     await answer(pending.splice(0));
   }, 10000);
 
+  it("draws a prompt with a context reference once, as Hermes stores it", async () => {
+    // Hermes 0.19 takes `@diff` out of the prompt it stores and adds what it
+    // names in an "Attached Context" block: the bubble the send left must
+    // give way to that copy, and the reply be drawn once.
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await sendFirstTurn(user, "Compare @diff avec la note.");
+    const at = new Date().toISOString();
+    streamReply("Deux fichiers changent.");
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      {
+        id: "m1",
+        role: "user",
+        content:
+          "Compare avec la note.\n\n--- Attached Context ---\n\n🧾 git diff\n```diff\n+ une ligne\n```",
+        timestamp: at,
+      },
+      { id: "m2", role: "assistant", content: "Deux fichiers changent.", timestamp: at },
+    ]);
+    await flushDeferredSessionWork();
+    await waitFor(() => expect(screen.queryByText("Compare @diff avec la note.")).toBeNull());
+    expect(screen.getAllByText("Compare avec la note.")).toHaveLength(1);
+    expect(screen.getAllByText("Deux fichiers changent.")).toHaveLength(1);
+  }, 10000);
+
   it("shows one version of the reply when the stored copy is worded otherwise", async () => {
     const user = userEvent.setup();
     mocks.listHermesSessionMessages.mockResolvedValue([]);
