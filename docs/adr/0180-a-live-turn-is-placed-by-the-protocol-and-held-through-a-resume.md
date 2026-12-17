@@ -122,5 +122,13 @@ and no other seed of the 50 000 changes; it is pinned at zero.
   goal turn, then the screen is right: 24 anomalies in the replay, as at
   pass 9, where the base counts 2. A narrow race, declared as worse than the
   base.
+- The proof of order reads content: when the next goal's reply repeats
+  the first turn's last words ("Voici." then "Voici. Je continue..."), a
+  fetch that left before the goal's starts places the first turn under the
+  goal's prompt for one step; the screen ends right (28 anomalies in the
+  replay, 64 at pass 9). Two of its conditions, "the turn ended before the
+  fetch left" and "stop at a later prompt", show no measured effect: the
+  turn's own last words already imply both. They stay, as the order the
+  proof states.
 - A Hermes that tagged frames with the stored row they show would make the
   placement a lookup, and this ADR would be superseded.
