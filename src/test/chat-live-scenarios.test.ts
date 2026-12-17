@@ -1475,3 +1475,76 @@ describe("the words guard's fallback needs a proof of order", () => {
     });
   }
 });
+
+describe("the fallback holds no place once a later turn has started", () => {
+  // Words that name no single prompt ("Continue." sent before); Hermes
+  // stores the goal it chains, prompt and reply, before the goal's frames
+  // arrive, and a fetch leaves after its two starts. The first turn's place
+  // by the protocol is then the goal's prompt, followed by the goal's reply:
+  // only "no later turn had started" keeps the fallback from it. Both draw
+  // the first reply twice until the goal shows something, as pass 9 does.
+  const history: Row[] = [
+    U0,
+    A0,
+    { id: "u-old", role: "user", content: "Continue.", timestamp: 1_790_000_000 - 50 },
+    { id: "a-old", role: "assistant", content: "C'est fait.", timestamp: 1_790_000_000 - 49 },
+  ];
+  const FINAL = "Voici le résumé.";
+  const NEXT = "Je continue avec la deuxième partie.";
+  const expected = [
+    "U:Bonjour.",
+    "A:Bonjour ! Que puis-je faire ?",
+    "U:Continue.",
+    "A:C'est fait.",
+    "U:Continue.",
+    `A:${FINAL}`,
+    "U:[Objectif] Continue (1).",
+    `A:${NEXT}`,
+  ];
+  const chunks = (text: string) =>
+    Array.from({ length: Math.ceil(text.length / 7) }, (_, i) =>
+      f("message.delta", { text: text.slice(i * 7, i * 7 + 7) }),
+    );
+  const store = (id: string, role: Row["role"], content: string): Op => ({
+    k: "store",
+    rows: [row(id, role, content)],
+  });
+  for (const [where, count] of [
+    ["reply stored before the starts", 17],
+    ["reply stored after the starts", 17],
+    ["reply stored after the fetch", 0],
+  ] as const) {
+    for (const async of [false, true]) {
+      it(`${where}${async ? ", async" : ""}`, async () => {
+        const reply = store("f2", "assistant", NEXT);
+        const ops: Op[] = [
+          { k: "send", text: "Continue." },
+          f("message.start"),
+          store("u1", "user", "Continue."),
+          { k: "refresh" },
+          ...chunks(FINAL),
+          store("fin", "assistant", FINAL),
+          f("message.complete", { text: FINAL, status: "complete" }),
+          f("session.info", { running: false }),
+          store("g1", "user", "[Objectif] Continue (1)."),
+          ...(where === "reply stored before the starts" ? [reply] : []),
+          f("message.start"),
+          f("message.start"),
+          ...(where === "reply stored after the starts" ? [reply] : []),
+          { k: "refresh" },
+          ...(where === "reply stored after the fetch" ? [reply, { k: "refresh" } as Op] : []),
+          ...chunks(NEXT),
+          f("message.complete", { text: NEXT, status: "complete" }),
+          f("session.info", { running: false }),
+          { k: "refresh", label: "série" },
+          { k: "refresh" },
+          { k: "refresh" },
+        ];
+        const res = await replay(where, history, ops, { async, expect: expected });
+        expect(realAnomalies(res.anomalies)).toHaveLength(count);
+        expect(res.liveLeft).toBe(0);
+        expect(shownFinal(res.final)).toEqual(expected);
+      });
+    }
+  }
+});
