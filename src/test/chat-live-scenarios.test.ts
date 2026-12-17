@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { cases as audit5bCases } from "./helpers/chat-live-audit-p5b-cases";
 import { cases as auditP5Cases } from "./helpers/chat-live-audit-p6-cases";
 import attacksP8 from "./fixtures/chat-live-audit-p8-attacks.json";
+import { cases as auditP9Cases } from "./helpers/chat-live-audit-p9-cases";
 import {
   A0,
   BASE,
@@ -1285,6 +1286,100 @@ describe("the plan Code audit's attacks of pass 8 (R8-1)", () => {
         expect(res.anomalies.length).toBe(declared ? 1 : 0);
         expect(res.liveLeft).toBe(0);
       });
+    }
+  }
+});
+
+describe("the plan Code audit's attacks of pass 9 (the words guard)", () => {
+  // helpers/chat-live-audit-p9-cases.ts. Every case not listed ends on
+  // Hermes' screen with nothing lost or doubled; the listed ones are pinned
+  // both ways. A4-m, A5-m, C-vide-c0e and the D-m cases lose the reply for
+  // one fetch, as pass 8 and the base. Bb-m-async draws a goal turn twice
+  // for a round trip (the class of seed 511). B-num-u (Ba, Bb, Bd) end
+  // wrong as at pass 8: a resume naming the second goal while the first's
+  // frames arrive after it, which Hermes 0.19 never sends (it reads
+  // `inflight` under the lock that binds the new socket).
+  const declared: Record<string, [number, boolean]> = {
+    "A4-m": [1, true],
+    "A5-m": [1, true],
+    "A5-m-async": [1, true],
+    "Bb-ident-m-async": [5, true],
+    "Bb-num-m-async": [5, true],
+    "Ba-num-u": [10, false],
+    "Ba-num-u-async": [5, false],
+    "Bb-num-u": [10, false],
+    "Bb-num-u-async": [10, false],
+    "Bd-num-u": [10, false],
+    "Bd-num-u-async": [10, false],
+    "C-vide-c0e": [1, true],
+    "D-court-dans-objectif-m-c0e": [1, true],
+    "D-court-dans-objectif-m-A4": [1, true],
+    "D-court-dans-objectif-m-A4-async": [1, true],
+    "D-objectif-dans-long-m-c0e": [1, true],
+    "D-objectif-dans-long-m-A4": [1, true],
+    "D-objectif-dans-long-m-A4-async": [1, true],
+  };
+  it.each(auditP9Cases.map((sc) => [sc.name, sc] as const))("%s", async (_name, sc) => {
+    const res = await replay(sc.name, sc.history ?? [U0, A0, U1], sc.ops, {
+      async: sc.async,
+      expect: sc.expect,
+    });
+    const [count, finalOk] = declared[sc.name] ?? [0, true];
+    expect(res.anomalies.length).toBe(count);
+    expect(res.final.join(" · ") === sc.expect.join(" · ")).toBe(finalOk);
+  });
+});
+
+describe("a fetch that left before a goal's prompt was stored answers after its turn ended", () => {
+  // The words guard fails closed only for a fetch that left after the turn
+  // ended: one that left before (it holds no prompt of the goal yet) still
+  // meets it, or it would place the goal's turn on the prompt before. With
+  // the stand-in's answer (no words), the turn is placed as in P8-c0e: the
+  // reply before it is gone at the end, and that fetch takes the goal's
+  // reply away until the next one when it left as the reply was stored
+  // (two ops back), as pass 9 did.
+  const c0a = attacksP8.cases[0] as { ops: Op[]; expect: string[] };
+  const o = (index: number) => c0a.ops[index] as Op;
+  for (const words of [false, true]) {
+    for (const back of [2, 3, 4, 5]) {
+      for (const async of [false, true]) {
+        const name = `${words ? "with" : "without"} the goal's words, ${back} ops back${async ? ", async" : ""}`;
+        it(name, async () => {
+          const resume: Op = words
+            ? {
+                k: "reconnect",
+                answer: {
+                  running: true,
+                  inflight: {
+                    user: "[Objectif] Continue.",
+                    assistant: "Je continue av",
+                    streaming: true,
+                  },
+                },
+              }
+            : { k: "reconnect" };
+          // The socket back, the goal's last words, its prompt and reply
+          // stored, its end; then the old fetch answers, then two more.
+          const ops: Op[] = [
+            ...c0a.ops.slice(0, 32),
+            o(33),
+            o(34),
+            resume,
+            o(37),
+            o(39),
+            o(35),
+            o(41),
+            o(42),
+            { k: "refresh", stale: back, label: "old" },
+            o(43),
+            o(44),
+          ];
+          const res = await replay(name, [U0, A0, U1], ops, { async, expect: c0a.expect });
+          const count = words || async ? 0 : back === 2 ? 2 : 1;
+          expect(res.anomalies.length).toBe(count);
+          expect(res.final).toEqual(c0a.expect);
+        });
+      }
     }
   }
 });

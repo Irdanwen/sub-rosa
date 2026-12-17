@@ -377,7 +377,7 @@ import {
 } from "../../lib/agent-chat-gallery";
 import { attachScrollThumbFade } from "../../lib/scroll-thumb-fade";
 import { requestFrame } from "../../lib/frame-batch";
-import { createPostTurnRefresher, settleLiveFrames } from "../../lib/post-turn-refresh";
+import { createPostTurnRefresher } from "../../lib/post-turn-refresh";
 import { useEventCallback } from "../../lib/use-event-callback";
 import { clipboardImageFiles } from "../../lib/clipboard-images";
 import { exportHermesChat } from "../../lib/conversation-export";
@@ -2858,6 +2858,8 @@ export function AgentWorkspace({
     if (!bridge.running || !selectedHermesSessionId) return;
     if (isProvisionalHermesSessionId(selectedHermesSessionId)) return;
     let cancelled = false;
+    // Where the protocol stood when the fetch left, as in refreshHermesSession.
+    const mark = liveEventBuffer.frameMark(selectedHermesSessionId);
     listSessionMessagesOrdered(selectedHermesSessionId)
       .then((messages) => {
         if (cancelled || !messages) return;
@@ -2899,15 +2901,8 @@ export function AgentWorkspace({
             queueDiagnosisRefresh: false,
           });
         }
-        const frames = liveEventsRef.current[selectedHermesSessionId] ?? [];
-        const live = settleLiveFrames(frames, combined);
-        if (live.frames !== frames) {
-          liveEventsRef.current = {
-            ...liveEventsRef.current,
-            [selectedHermesSessionId]: live.frames,
-          };
-          liveEventsPublisher.flush();
-        }
+        // Through the buffer, as any fetch: its mark, and a wait's hold.
+        liveEventBuffer.settle(selectedHermesSessionId, combined, mark);
       })
       .catch((err: unknown) => {
         if (cancelled) return;

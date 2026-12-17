@@ -357,14 +357,21 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     propagate();
     // A place the protocol gives never stands against the words a turn is
     // known to run: a fetch may not hold its prompt yet (a goal's, written
-    // late), and the newest stored one is then another turn's.
+    // late), and the newest stored one is then another turn's. Only the same
+    // words (spacing aside) let the place stand: a prompt that merely holds
+    // or is held by them may be another turn's ("Continue." and "[Goal]
+    // Continue."). It fails closed: once a fetch left after the turn ended,
+    // its prompt is stored and the protocol's place stands, whatever the
+    // words (a resume may word them otherwise: accents, case, cut short), so
+    // no turn stays unplaced for good.
     turns.forEach((turn, index) => {
       const row = resolved[index];
       if (row === undefined || row < 0 || !turn.promptText) return;
       if (turn.prompt && messages[row]?.id === turn.prompt) return;
+      if (mark && turn.closed && turn.endSeq !== undefined && turn.endSeq <= mark.seq) return;
       const words = collapsed(turn.promptText);
       const stored = collapsed(deps.promptText(messages[row] as HermesSessionMessage));
-      if (words && stored && !words.includes(stored) && !stored.includes(words)) {
+      if (words && stored && words !== stored) {
         resolved[index] = NOT_STORED;
       }
     });
