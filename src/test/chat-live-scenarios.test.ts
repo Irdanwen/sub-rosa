@@ -1479,29 +1479,20 @@ describe("the words guard's fallback needs a proof of order", () => {
 describe("the fallback holds no place once a later turn has started", () => {
   // Words that name no single prompt ("Continue." sent before); Hermes
   // stores the goal it chains, prompt and reply, before the goal's frames
-  // arrive, and a fetch leaves after its two starts. The first turn's place
-  // by the protocol is then the goal's prompt, followed by the goal's reply:
-  // only "no later turn had started" keeps the fallback from it. A fetch
-  // that leaves before the starts meets the same rows: only "the turn's own
-  // last words are stored after the row" keeps the fallback from it. All
-  // draw the first reply twice until the goal shows something, as pass 9.
+  // arrive. The first turn's place by the protocol is then the goal's
+  // prompt, followed by the goal's reply. The proof of order keeps the
+  // fallback from it: the turn's own last words are not after that row;
+  // and when the goal's reply repeats them ("Voici." then "Voici. Je
+  // continue..."), a fetch that left after the goal's starts still meets
+  // "a later turn had started". Without that check the first turn would
+  // take the goal's prompt for that fetch. Every count is pass 9's but the
+  // last (27, against 54): the first reply draws twice until the goal shows
+  // something, and the screen ends right.
   const history: Row[] = [
     U0,
     A0,
     { id: "u-old", role: "user", content: "Continue.", timestamp: 1_790_000_000 - 50 },
     { id: "a-old", role: "assistant", content: "C'est fait.", timestamp: 1_790_000_000 - 49 },
-  ];
-  const FINAL = "Voici le résumé.";
-  const NEXT = "Je continue avec la deuxième partie.";
-  const expected = [
-    "U:Bonjour.",
-    "A:Bonjour ! Que puis-je faire ?",
-    "U:Continue.",
-    "A:C'est fait.",
-    "U:Continue.",
-    `A:${FINAL}`,
-    "U:[Objectif] Continue (1).",
-    `A:${NEXT}`,
   ];
   const chunks = (text: string) =>
     Array.from({ length: Math.ceil(text.length / 7) }, (_, i) =>
@@ -1511,14 +1502,43 @@ describe("the fallback holds no place once a later turn has started", () => {
     k: "store",
     rows: [row(id, role, content)],
   });
-  for (const [where, count] of [
-    ["reply stored before the starts", 17],
-    ["reply stored after the starts", 17],
-    ["reply stored after the fetch", 0],
-    ["reply stored, fetch before the starts", 19],
-  ] as const) {
+  const cases = [
+    [
+      "Voici le résumé.",
+      "Je continue avec la deuxième partie.",
+      "reply stored before the starts",
+      17,
+    ],
+    [
+      "Voici le résumé.",
+      "Je continue avec la deuxième partie.",
+      "reply stored after the starts",
+      17,
+    ],
+    ["Voici le résumé.", "Je continue avec la deuxième partie.", "reply stored after the fetch", 0],
+    [
+      "Voici le résumé.",
+      "Je continue avec la deuxième partie.",
+      "reply stored, fetch before the starts",
+      19,
+    ],
+    ["Voici.", "Voici. Je continue avec la suite.", "reply stored before the starts", 48],
+    ["Voici.", "Voici. Je continue avec la suite.", "reply stored after the starts", 48],
+    ["Voici.", "Voici. Je continue avec la suite.", "reply stored, fetch before the starts", 27],
+  ] as const;
+  for (const [FINAL, NEXT, where, count] of cases) {
+    const expected = [
+      "U:Bonjour.",
+      "A:Bonjour ! Que puis-je faire ?",
+      "U:Continue.",
+      "A:C'est fait.",
+      "U:Continue.",
+      `A:${FINAL}`,
+      "U:[Objectif] Continue (1).",
+      `A:${NEXT}`,
+    ];
     for (const async of [false, true]) {
-      it(`${where}${async ? ", async" : ""}`, async () => {
+      it(`${FINAL} ${where}${async ? ", async" : ""}`, async () => {
         const reply = store("f2", "assistant", NEXT);
         const ops: Op[] = [
           { k: "send", text: "Continue." },
