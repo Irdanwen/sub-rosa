@@ -1574,3 +1574,79 @@ describe("the fallback holds no place once a later turn has started", () => {
     }
   }
 });
+
+describe("the plan Code audit's holes in the proof of order (pass 11)", () => {
+  // "Continue." sent again after a tool turn; Hermes stores the chained
+  // goal's prompt and reply before its frames, and a fetch leaves before its
+  // starts. N3: the proof needs the first turn's own words after the row.
+  // N3b: the goal's reply repeats them (the first turn drawn under the
+  // goal's prompt for one step, then right). N4: the first turn ends with
+  // no text, so nothing can prove its place and the guard stands. Counts
+  // as pass 9 (30, 64, 19) but N3b, better; the first reply draws twice
+  // until the goal shows something, and the screen ends right.
+  const BASE = 1_790_000_000;
+  const history: Row[] = [
+    U0,
+    A0,
+    row("c0", "user", "Continue.", { timestamp: BASE - 40 }),
+    row("c0r", "assistant", "Première suite.", { timestamp: BASE - 39 }),
+  ];
+  const goal = "[Objectif] Continue (1).";
+  const comm = "Étape 1 : je lis le fichier.";
+  const chunks = (text: string) =>
+    Array.from({ length: Math.ceil(text.length / 7) }, (_, i) =>
+      f("message.delta", { text: text.slice(i * 7, i * 7 + 7) }),
+    );
+  for (const [tag, ra, rb, count] of [
+    ["N3", "Deuxième suite.", "Je continue avec la troisième partie.", 30],
+    ["N3b", "Voici.", "Voici. Je continue avec la suite.", 28],
+    ["N4", "", "Je continue avec la troisième partie.", 19],
+  ] as const) {
+    for (const async of [false, true]) {
+      it(`${tag}${async ? ", async" : ""}`, async () => {
+        const ops: Op[] = [
+          { k: "send", text: "Continue." },
+          f("message.start"),
+          { k: "store", rows: [row("p1", "user", "Continue.")] },
+          { k: "refresh" },
+          ...chunks(comm),
+          f("message.interim", { text: comm, already_streamed: true }),
+          f("tool.start", { tool_id: "c1", name: "read_file" }),
+          { k: "store", rows: [row("a1", "assistant", comm, { tool_calls: [call("c1")] })] },
+          f("tool.complete", { tool_id: "c1", name: "read_file", result: "ok" }),
+          { k: "store", rows: [row("t1", "tool", "ok", { tool_call_id: "c1" })] },
+          ...(ra ? chunks(`\n\n${ra}`) : []),
+          ...(ra ? [{ k: "store", rows: [row("ra", "assistant", ra)] } as Op] : []),
+          f("message.complete", { text: ra, status: "complete" }),
+          f("session.info", { running: false }),
+          { k: "store", rows: [row("g1", "user", goal), row("rb", "assistant", rb)] },
+          { k: "refresh" },
+          f("message.start"),
+          f("message.start"),
+          ...chunks(rb),
+          f("message.complete", { text: rb, status: "complete" }),
+          f("session.info", { running: false }),
+          { k: "refresh" },
+          { k: "flush" },
+          { k: "refresh" },
+        ];
+        const expected = [
+          "U:Bonjour.",
+          "A:Bonjour ! Que puis-je faire ?",
+          "U:Continue.",
+          "A:Première suite.",
+          "U:Continue.",
+          "T:c1:complete",
+          `A:${comm}`,
+          ...(ra ? [`A:${ra}`] : []),
+          `U:${goal}`,
+          `A:${rb}`,
+        ];
+        const res = await replay(tag, history, ops, { async, expect: expected });
+        expect(realAnomalies(res.anomalies)).toHaveLength(count);
+        expect(res.liveLeft).toBe(0);
+        expect(shownFinal(res.final)).toEqual(expected);
+      });
+    }
+  }
+});
