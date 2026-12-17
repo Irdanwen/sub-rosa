@@ -19,8 +19,10 @@ match erases a reply (the frames go, and the stored copy is not there yet)
 or draws it twice (the frames stay, next to their stored copy).
 
 Hermes 0.19 gives no id that ties a frame to a stored row: `message.complete`
-carries `text`, `status` and `reasoning` only. It stores a goal's prompt
-after the turn's first deltas, and opens a goal's turn with two
+carries `text`, `status` and `reasoning` only. It writes a goal's prompt,
+best effort, just before the turn's first call to the model
+(`agent/turn_context.py`), so a fetch between the turn's `message.start`
+and that write holds no prompt of it; and it opens a goal's turn with two
 `message.start`. After a socket drop, a session sits on a detached transport
 until `session.resume` binds it to the new socket, and that answer
 (`inflight`) is read under the same lock; frames emitted meanwhile reach the
@@ -54,7 +56,9 @@ and a resume may word a prompt otherwise than the stored row.
 4. **Every fetch settles through the buffer**, with the mark it left with:
    `refreshHermesSession`, and the fetch a session's selection makes. A fetch
    a chained turn's start asks for (`keepLiveFrames`) settles finished turns
-   like any other.
+   like any other. No test tells the selection's settling apart: in every
+   case built, the other fetches settle the same frames; it goes through
+   the buffer so that it cannot take another mark or skip a resume's hold.
 
 ## Arbitration of 2026-12-17: the class of seed 511 is accepted as low
 
