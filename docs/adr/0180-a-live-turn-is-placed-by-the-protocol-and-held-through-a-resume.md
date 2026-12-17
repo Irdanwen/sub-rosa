@@ -105,12 +105,20 @@ and no other seed of the 50 000 changes; it is pinned at zero.
 ## Consequences
 
 - The tests are the contract: `chat-live-scenarios.test.ts` (the audits'
-  attacks of passes 8 and 9, pinned case by case),
+  attacks of passes 8, 9 and 10, pinned case by case, every send path
+  replayed, the proof of order held case by case), `prompt-words.test.ts`
+  (every send path against what Hermes 0.19 stores),
   `chat-live-hooks.test.ts` (the audit's generators, the five seeds
   pinned), `hermes-session-hooks.test.tsx` (the wait's 5 s, both sides) and
   `agent-workspace.test.tsx` (a keeping fetch through a reconnection).
 - A resume that names the second of two goals while the first's frames
   arrive after it ends on a wrong screen; Hermes 0.19 never sends it (it
   reads `inflight` under the lock that binds the new socket). Pinned as is.
+- Words that name no single prompt (a person sends "ok" again) leave a
+  turn to the protocol alone. If a fetch that left after it ended already
+  reads the next goal's prompt, the first reply draws twice for the whole
+  goal turn, then the screen is right: 24 anomalies in the replay, as at
+  pass 9, where the base counts 2. A narrow race, declared as worse than the
+  base.
 - A Hermes that tagged frames with the stored row they show would make the
   placement a lookup, and this ADR would be superseded.
