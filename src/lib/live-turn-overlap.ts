@@ -368,15 +368,20 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     // its own last words (its `message.complete` text) are then stored, and
     // the stored rows tell where. A turn that ended after the fetch left may
     // have its words echoed by a later turn's reply the copy already holds.
-    const lastWords = (index: number): string | undefined => {
+    const finished = (index: number) => {
       const turn = turns[index] as LiveTurn;
       if (!mark || !turn.closed || turn.endSeq === undefined || turn.endSeq > mark.seq) {
-        return undefined;
+        return false;
       }
       for (let later = index + 1; later < turns.length; later += 1) {
         const start = turns[later]?.frames[0]?.seq;
-        if (turns[later]?.key && start !== undefined && start <= mark.seq) return undefined;
+        if (turns[later]?.key && start !== undefined && start <= mark.seq) return false;
       }
+      return true;
+    };
+    const lastWords = (index: number): string | undefined => {
+      if (!finished(index)) return undefined;
+      const turn = turns[index] as LiveTurn;
       const end = [...turn.frames].reverse().find((frame) => deps.isTerminal(frame.type));
       const said = (end?.payload as Record<string, unknown> | undefined)?.text;
       const words = typeof said === "string" ? squashed(said) : "";
@@ -397,14 +402,29 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       }
       return false;
     };
+    // The ids of a finished turn's tool calls: Hermes stores each tool row
+    // with the call's id (`tool_call_id`), a mark of the turn no words give.
+    const toolIds = (index: number) => {
+      const ids = new Set<string>();
+      if (!finished(index)) return ids;
+      for (const frame of (turns[index] as LiveTurn).frames) {
+        if (frame.type !== "tool.start" && frame.type !== "tool.complete") continue;
+        const id = (frame.payload as Record<string, unknown> | undefined)?.tool_id;
+        if (typeof id === "string" && id) ids.add(id);
+      }
+      return ids;
+    };
     // Else the turn's own prompt is the one just before the row: the stored
     // prompt before it, when it has the turn's words, no other turn holds it,
-    // and the turn's last words are stored between the two. A turn whose
-    // words name no single prompt (sent again) takes its own place so, never
-    // a later prompt's, and an open turn never moves.
+    // and what lies between the two is the turn's own: a tool row with one of
+    // its calls' ids, or, for a turn without tools, its last words as the last
+    // stored text there (equal, not held: a later turn's reply may quote
+    // them). A turn whose words name no single prompt (sent again) takes its
+    // own place so, never a later prompt's, and an open turn never moves.
     const ownBefore = (index: number, row: number, words: string) => {
-      const last = lastWords(index);
-      if (!last) return undefined;
+      const ids = toolIds(index);
+      const last = ids.size ? undefined : lastWords(index);
+      if (!ids.size && !last) return undefined;
       let before = row - 1;
       while (before >= 0 && !isStoredPrompt(messages[before] as HermesSessionMessage)) before -= 1;
       if (before < 0) return undefined;
@@ -412,12 +432,16 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       if (taken.has(before) || resolved.some((other, at) => at !== index && other === before)) {
         return undefined;
       }
+      let text = "";
       for (let at = before + 1; at < row; at += 1) {
         const message = messages[at] as HermesSessionMessage;
         if (deps.isPending(message)) continue;
-        if (squashed(deps.storedText(message)).includes(last)) return before;
+        const call = (message as { tool_call_id?: unknown }).tool_call_id;
+        if (typeof call === "string" && ids.has(call)) return before;
+        const stored = squashed(deps.storedText(message));
+        if (stored) text = stored;
       }
-      return undefined;
+      return last && text === last ? before : undefined;
     };
     turns.forEach((turn, index) => {
       const row = resolved[index];

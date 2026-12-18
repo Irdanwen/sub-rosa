@@ -92,12 +92,19 @@ const EXP_PLAIN = ["U:Bonjour.", "A:Bonjour ! Que puis-je faire ?", `U:${TYPED}`
 
 /** The G and GD shapes for a text this app sends and the prompt Hermes
  * stores from it; `shown` is what the screen draws for that prompt. */
-export function sendCases(tag: string, sent: string, stored: string, shown = TYPED): AuditCase[] {
+export function sendCases(
+  tag: string,
+  sent: string,
+  stored: string,
+  shown = TYPED,
+  submitted?: string,
+): AuditCase[] {
   const out: AuditCase[] = [];
   const up = st("u1", "user", stored);
   const expTool = EXP_TOOL.map((line) => (line === `U:${TYPED}` ? `U:${shown}` : line));
   const expPlain = EXP_PLAIN.map((line) => (line === `U:${TYPED}` ? `U:${shown}` : line));
-  const send: Op = { k: "send", text: sent };
+  const send: Op =
+    submitted === undefined ? { k: "send", text: sent } : { k: "send", text: sent, submitted };
   const tool = [
     f("message.start"),
     up,

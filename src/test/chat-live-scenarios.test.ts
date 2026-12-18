@@ -3,6 +3,7 @@ import { visiblePromptText } from "../lib/agent-chat-runtime";
 import { cases as audit5bCases } from "./helpers/chat-live-audit-p5b-cases";
 import { cases as auditP5Cases } from "./helpers/chat-live-audit-p6-cases";
 import attacksP8 from "./fixtures/chat-live-audit-p8-attacks.json";
+import commandsP12 from "./fixtures/chat-live-audit-p12-commands.json";
 import { cases as auditP9Cases } from "./helpers/chat-live-audit-p9-cases";
 import {
   cases as auditP10Cases,
@@ -1429,8 +1430,8 @@ describe("every way this app sends a prompt draws its turn once", () => {
   // stores from it, through a tool turn polled at every frame, a plain one,
   // a rarely polled one and one cut by a drop (sendCases).
   for (const [path, partial] of sendPaths) {
-    const { display, stored } = sendAndStore({ ...none, ...partial });
-    for (const sc of sendCases(path, display, stored, visiblePromptText(display))) {
+    const { display, submitted, stored } = sendAndStore({ ...none, ...partial });
+    for (const sc of sendCases(path, display, stored, visiblePromptText(display), submitted)) {
       it(sc.name, async () => {
         const res = await replay(sc.name, sc.history ?? [U0, A0], sc.ops, {
           async: sc.async,
@@ -1582,9 +1583,9 @@ describe("the plan Code audit's holes in the proof of order (pass 11)", () => {
   // starts. N3: the proof needs the first turn's own words after the row.
   // N3b: the goal's reply repeats them (the first turn drawn under the
   // goal's prompt for one step, then right). N4: the first turn ends with
-  // no text, so nothing can prove its place and the guard stands. Counts:
-  // N3 8 (pass 9 30, the turn takes its own prompt), N3b 28 (64), N4 19
-  // (19); the screen always ends right.
+  // no text: no last words prove its place, but its tool call's id on the
+  // stored tool row does. Counts: N3 8 (pass 9 30, the turn takes its own
+  // prompt), N3b 28 (64), N4 8 (19, the base 9); the screen ends right.
   const BASE = 1_790_000_000;
   const history: Row[] = [
     U0,
@@ -1601,7 +1602,7 @@ describe("the plan Code audit's holes in the proof of order (pass 11)", () => {
   for (const [tag, ra, rb, count] of [
     ["N3", "Deuxième suite.", "Je continue avec la troisième partie.", 8],
     ["N3b", "Voici.", "Voici. Je continue avec la suite.", 28],
-    ["N4", "", "Je continue avec la troisième partie.", 19],
+    ["N4", "", "Je continue avec la troisième partie.", 8],
   ] as const) {
     for (const async of [false, true]) {
       it(`${tag}${async ? ", async" : ""}`, async () => {
@@ -1671,4 +1672,28 @@ describe("the plan Code audit's collisions of pass 11: words sent again", () => 
     expect(res.liveLeft).toBe(0);
     expect(shownFinal(res.final)).toEqual(shownFinal(sc.expect));
   });
+});
+
+describe("the plan Code audit's folder commands of pass 12", () => {
+  // fixtures/chat-live-audit-p12-commands.json: "/review src" shown, its
+  // template submitted and stored. The bubble gives way to the stored copy,
+  // which then shows what was typed; nothing draws twice (the base 6 and 24,
+  // pass 12 30, 60 and 69, the screen wrong).
+  for (const sc of commandsP12.cases as {
+    name: string;
+    async: boolean;
+    history?: Row[];
+    ops: Op[];
+    expect: string[];
+  }[]) {
+    it(sc.name, async () => {
+      const res = await replay(sc.name, sc.history ?? [U0, A0], sc.ops, {
+        async: sc.async,
+        expect: sc.expect,
+      });
+      expect(realAnomalies(res.anomalies)).toEqual([]);
+      expect(res.liveLeft).toBe(0);
+      expect(shownFinal(res.final)).toEqual(sc.expect);
+    });
+  }
 });

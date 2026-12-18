@@ -23,15 +23,19 @@ export type Send = {
   images: { path: string; description?: string }[];
   /** Images a model that sees reads (native mode, the mode this app sets). */
   nativeImages: { path?: string; url?: string }[];
+  /** A trusted folder's own command in Code mode (`projectCommandSubmission`):
+   * the template it expands to, submitted with the same blocks as what was
+   * typed. */
+  command?: string;
 };
 
 /** What the ledger keeps as the turn's words (`displayContent`), and what
  * Hermes stores from what the app submitted (`runtimeContent`). */
 export function sendAndStore(send: Send) {
-  const display = promptWithMentions(
-    promptWithAttachments(send.typed, send.attachments),
-    send.mentions,
-  );
+  const decorate = (text: string) =>
+    promptWithMentions(promptWithAttachments(text, send.attachments), send.mentions);
+  const display = decorate(send.typed);
+  const typed = send.command === undefined ? display : decorate(send.command);
   let runtime = send.skill
     ? explicitSkillInvocationPrompt(
         [
@@ -41,9 +45,9 @@ export function sendAndStore(send: Send) {
             content: "Relis le texte.\n\nPuis corrige.",
           },
         ],
-        display,
+        typed,
       )
-    : display;
+    : typed;
   if (send.report) runtime = categoryPrompt("bug", runtime);
   // AgentWorkspace's `unsupportedImageInputPrompt`: an app-written context block.
   if (send.unsupportedImage) {
@@ -53,7 +57,7 @@ export function sendAndStore(send: Send) {
     hermesStoredWithImages(hermesStoredWithReferences(runtime, send.references), send.images),
     send.nativeImages,
   );
-  return { display, stored };
+  return { display, submitted: runtime, stored };
 }
 
 export const none: Send = {
@@ -85,6 +89,9 @@ export const capture = {
   rootLabel: "Bureau",
   path: "/Users/x/Desktop/capture.png",
 };
+
+const REVIEW =
+  "Relis le code du dossier src et liste les défauts, du plus grave au moins grave.\n\n@src/main.ts";
 
 export const sendPaths: [string, Partial<Send>][] = [
   ["plain text", {}],
@@ -141,6 +148,19 @@ export const sendPaths: [string, Partial<Send>][] = [
   [
     "an image a model sees, with a reference",
     { typed: "Compare @diff.", attachments: [capture], nativeImages: [{ path: capture.path }] },
+  ],
+  ["a folder's command", { typed: "/review src", command: REVIEW }],
+  [
+    "a folder's command with arguments",
+    { typed: "/deploy target=prod now", command: "Déploie sur prod, maintenant, après les tests." },
+  ],
+  [
+    "a folder's command with an attachment",
+    { typed: "/review src", command: REVIEW, attachments: [attachment] },
+  ],
+  [
+    "a folder's command with a reference",
+    { typed: "/explain @diff", command: "Explique ce diff : @diff" },
   ],
   ["@diff", { typed: "Compare @diff avec la note." }],
   ["@staged at the end", { typed: "Relis @staged" }],

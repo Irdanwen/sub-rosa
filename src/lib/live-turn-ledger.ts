@@ -111,10 +111,12 @@ export type TurnLedger = {
   /** A turn has been seen on this epoch (opened, or gone on into it). */
   epochTurn?: boolean;
   /** A prompt this app submitted that no turn has started on yet. */
-  sent?: { id: string; text: string };
+  /** `submitted`: what the app submitted for it, when more than the turn's
+   * words (a folder's command expanded to its template). */
+  sent?: { id: string; text: string; submitted?: string };
   /** The prompt this app submitted for the latest turn, written on each of its
    * frames (they may leave the buffer, the turn's prompt must not). */
-  lastPrompt?: { id: string; text: string };
+  lastPrompt?: { id: string; text: string; submitted?: string };
   /** The last resume's `message_count`, and the turn ends seen since. */
   base?: { messageCount: number; endsSince: number };
 };
@@ -387,9 +389,15 @@ export function ledgerEnd(
  * no turn will run it. */
 export function ledgerSend(
   ledger: TurnLedger,
-  sent: { id: string; text: string } | null,
+  sent: { id: string; text: string; submitted?: string } | null,
 ): TurnLedger {
   return { ...ledger, sent: sent ?? undefined };
+}
+
+/** What Hermes was given for a sent prompt: `inflight.user` and `queued.user`
+ * read it. */
+function sentText(sent: { text: string; submitted?: string }) {
+  return sent.submitted ?? sent.text;
 }
 
 /** Whether two prompts are the same, on their words as `promptWords` gives
@@ -477,7 +485,7 @@ export function ledgerResync(
   // The prompt this app submitted still waits behind the running turn
   // (`queued`): no turn has run it yet, so the next one will.
   const waiting = resumed.queued?.user;
-  if (ledger.sent && waiting?.trim() && samePrompt(ledger.sent.text, waiting)) {
+  if (ledger.sent && waiting?.trim() && samePrompt(sentText(ledger.sent), waiting)) {
     next.sent = ledger.sent;
   }
   const open = ledger.open;
@@ -518,8 +526,14 @@ export function ledgerResync(
   const sameText = whole
     ? squashed(inflight).startsWith(squashed(streamed))
     : squashed(inflight).includes(squashed(streamed));
+  // The open turn runs what this app submitted for it, which `inflight.user`
+  // reads (a folder's command is submitted as its template).
+  const submitted = candidate === ledger.last ? ledger.lastPrompt?.submitted : undefined;
   const samePromptWords =
-    promptWords === undefined || !runningWords || samePrompt(promptWords, runningWords);
+    promptWords === undefined ||
+    !runningWords ||
+    samePrompt(promptWords, runningWords) ||
+    (submitted !== undefined && samePrompt(submitted, runningWords));
   const same =
     candidate !== undefined &&
     samePromptWords &&
@@ -589,7 +603,7 @@ export function ledgerResync(
     const runsSent =
       ledger.sent !== undefined &&
       Boolean(words) &&
-      samePrompt(ledger.sent.text, words) &&
+      samePrompt(sentText(ledger.sent), words) &&
       next.sent === undefined;
     next.open = key;
     // A turn that has shown nothing yet: its next `message.start` is its own.

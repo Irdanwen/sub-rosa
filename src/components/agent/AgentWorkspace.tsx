@@ -54,6 +54,11 @@ import { IconTrashCan } from "central-icons/IconTrashCan";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { PRODUCT_NAME } from "../../lib/branding";
 import { promptWithAttachments } from "../../lib/agent-attachment-prompt";
+import {
+  createSentPrompts,
+  hermesMessageText,
+  hermesMessageTimestampMs,
+} from "../../lib/sent-prompts";
 import { noteAssistantTurnCompleted } from "../../lib/memory";
 import * as projects from "../../lib/projects";
 import { isMacDesktopPlatform } from "../../lib/platform";
@@ -359,12 +364,10 @@ import {
   buildAgentChatTurns,
   buildHermesSessionChatTurns,
   displayedComposerUserMessageText,
-  promptWords,
   hermesMessagesEndInterrupted,
   hermesMessagesHaveAssistantReply,
   isProcessNoticeTurn,
   repairContractionSpacing,
-  textFromHermesContent,
   withInterruptedTurnNotice,
   type AgentApprovalChoice,
   type AgentChatPart,
@@ -1409,6 +1412,8 @@ export function AgentWorkspace({
   const [pendingHermesMessages, setPendingHermesMessages] = useState<
     Record<string, HermesSessionMessage[]>
   >(() => continuity?.pendingMessages ?? {});
+  // What was sent, and the bubbles its stored copies show (lib/sent-prompts.ts).
+  const sentPromptsRef = useRef(createSentPrompts());
   const pendingHermesMessagesRef =
     useRef<Record<string, HermesSessionMessage[]>>(pendingHermesMessages);
   // Per-session, client-synthesized assistant turns for the `/image` slash
@@ -2862,11 +2867,11 @@ export function AgentWorkspace({
     // Where the protocol stood when the fetch left, as in refreshHermesSession.
     const mark = liveEventBuffer.frameMark(selectedHermesSessionId);
     listSessionMessagesOrdered(selectedHermesSessionId)
-      .then((messages) => {
-        if (cancelled || !messages) return;
-        const retainedPending = retainUnpersistedPendingMessages(
+      .then((fetched) => {
+        if (cancelled || !fetched) return;
+        const { retained: retainedPending, messages } = sentPromptsRef.current.adopt(
           pendingHermesMessagesRef.current[selectedHermesSessionId] ?? [],
-          messages,
+          fetched,
         );
         setHermesSessionMessages((current) => ({
           ...current,
@@ -4786,7 +4791,10 @@ export function AgentWorkspace({
     const pendingId = optimisticSession?.userMessage.id ?? `pending:user:${Date.now()}`;
     // The reply those frames showed may not be stored yet: fetch it now, not at the next poll.
     // The next turn runs this prompt (`/image` submits none).
-    const sent = options?.skipPrompt ? undefined : { id: pendingId, text: displayContent };
+    const sent = options?.skipPrompt
+      ? undefined
+      : { id: pendingId, text: displayContent, submitted: promptSubmitContent };
+    sentPromptsRef.current.remember(pendingId, displayContent, promptSubmitContent);
     if (dropFinishedLiveTurns(storedSessionId, turnInProgress, sent)) {
       void refreshHermesSession(storedSessionId);
     }
@@ -4972,11 +4980,11 @@ export function AgentWorkspace({
     try {
       // Where the protocol stood when the fetch left (settleLiveFrames).
       const mark = liveEventBuffer.frameMark(sessionId);
-      const messages = await listSessionMessagesOrdered(sessionId);
-      if (!messages) return false;
-      const retainedPending = retainUnpersistedPendingMessages(
+      const fetched = await listSessionMessagesOrdered(sessionId);
+      if (!fetched) return false;
+      const { retained: retainedPending, messages } = sentPromptsRef.current.adopt(
         pendingHermesMessagesRef.current[sessionId] ?? [],
-        messages,
+        fetched,
       );
       setHermesSessionMessages((current) => ({
         ...current,
@@ -11154,48 +11162,6 @@ function shouldRetainHermesSessionId(
   );
 }
 
-// Hermes may persist timestamps with second precision while pending entries
-// carry millisecond ISO strings, so allow a little backward skew when deciding
-// whether a persisted message is the stored copy of a pending one.
-const PENDING_MATCH_SKEW_MS = 1500;
-
-function retainUnpersistedPendingMessages(
-  pending: HermesSessionMessage[],
-  persisted: HermesSessionMessage[],
-) {
-  return pending.filter((pendingMessage) => {
-    const pendingAt = hermesMessageTimestampMs(pendingMessage);
-    return !persisted.some((message) => {
-      if (message.role !== pendingMessage.role) return false;
-      // The stored copy of what was sent, as Hermes 0.19 rewrites it (its
-      // context references, the images it describes): the words guard's
-      // one comparison of a prompt.
-      if (
-        promptWords(hermesMessageText(message)) !== promptWords(hermesMessageText(pendingMessage))
-      ) {
-        return false;
-      }
-      if (pendingAt === undefined) return true;
-      // Only a message persisted at/after the pending send can be its stored
-      // copy — an older identical message (e.g. a re-sent "continue") must
-      // not swallow the new pending entry and fake a completed turn.
-      const persistedAt = hermesMessageTimestampMs(message);
-      return persistedAt === undefined || persistedAt >= pendingAt - PENDING_MATCH_SKEW_MS;
-    });
-  });
-}
-
-function hermesMessageTimestampMs(message: HermesSessionMessage) {
-  const raw = message.timestamp ?? message.created_at;
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw === "number") {
-    // Hermes sometimes reports epoch seconds rather than milliseconds.
-    return raw > 1e12 ? raw : raw * 1000;
-  }
-  const parsed = Date.parse(String(raw));
-  return Number.isNaN(parsed) ? undefined : parsed;
-}
-
 // A session whose latest message is a recent user prompt with no assistant
 // reply yet is treated as an in-flight run — e.g. the workspace was unmounted
 // mid-run (navigation) or the gateway dropped — so working state and the poll
@@ -11209,10 +11175,6 @@ function shouldResumeSessionActivity(messages: HermesSessionMessage[]) {
   if (!latestUser) return false;
   const sentAt = hermesMessageTimestampMs(latestUser);
   return sentAt !== undefined && Date.now() - sentAt < RESUME_ACTIVITY_WINDOW_MS;
-}
-
-function hermesMessageText(message: HermesSessionMessage) {
-  return textFromHermesContent(message.content) ?? textFromHermesContent(message.text) ?? "";
 }
 
 function visibleHermesMessageText(message: HermesSessionMessage) {

@@ -1,5 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import * as rt from "../../lib/agent-chat-runtime";
+import { createSentPrompts } from "../../lib/sent-prompts";
 import type { HermesGatewayClient, HermesGatewayEvent } from "../../lib/hermes-gateway";
 import type {
   HermesGateways,
@@ -48,7 +49,6 @@ export const S = "sess";
 const DEBUG_FRAMES = Boolean(process.env.CHAT_LIVE_FRAMES);
 export const RT = "rt-1";
 export const BASE = 1_790_000_000;
-const SKEW = 1500;
 
 export type Row = HermesSessionMessage;
 export type Op =
@@ -192,6 +192,7 @@ export async function replay(
   let runtimeLive = true;
   const at = () => new Date((BASE + tick) * 1000).toISOString();
   const all = () => [...stored, ...pending];
+  const sentPrompts = createSentPrompts();
 
   const listeners = new Set<(event: HermesGatewayEvent) => void>();
   const client = {
@@ -246,18 +247,12 @@ export async function replay(
   const apply = (snap: Row[], _keep: boolean, mark: FrameMark, seq = ++fetchSeq) => {
     if (seq < appliedSeq) return false;
     appliedSeq = seq;
-    stored = snap;
-    // AgentWorkspace's retainUnpersistedPendingMessages: the stored copy of
-    // a sent prompt, on its words as `promptWords` gives them.
-    pending = pending.filter((p) => {
-      const pAt = Date.parse(String(p.timestamp));
-      return !stored.some(
-        (m) =>
-          m.role === "user" &&
-          rt.promptWords(String(m.content ?? "")) === rt.promptWords(String(p.content ?? "")) &&
-          (typeof m.timestamp !== "number" || m.timestamp * 1000 >= pAt - SKEW),
-      );
-    });
+    // AgentWorkspace's fetch: the sent bubbles a stored copy holds give way
+    // (on the words of what was shown or submitted), and a copy of an
+    // expanded command shows what was typed (lib/sent-prompts.ts).
+    const adopted = sentPrompts.adopt(pending, snap);
+    pending = adopted.retained;
+    stored = adopted.messages;
     if (!hooks) return false;
     // AgentWorkspace.refreshHermesSession.
     return hooks.buffer.settle(S, all(), mark);
@@ -397,8 +392,13 @@ export async function replay(
         h().activity.waitingSessionIdsRef.current.has(S);
       let went = false;
       act(() => {
-        went = h().buffer.dropFinishedLiveTurns(S, working, { id, text: op.text });
+        went = h().buffer.dropFinishedLiveTurns(S, working, {
+          id,
+          text: op.text,
+          submitted: op.submitted ?? op.text,
+        });
       });
+      sentPrompts.remember(id, op.text, op.submitted ?? op.text);
       if (went) await act(async () => void (await model.refresh(S)));
       pending = [...pending, { id, role: "user", content: op.text, timestamp: at() }];
       // prompt.submit: an idle session runs it at once (`running`, its

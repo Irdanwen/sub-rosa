@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { promptWords } from "../lib/agent-chat-runtime";
+import { promptWords, visiblePromptText } from "../lib/agent-chat-runtime";
 import {
   attachment,
   file,
@@ -16,12 +16,17 @@ import {
 // prompt Hermes 0.19 stored from it, through `promptWords` on both sides.
 // Every way the app sends a prompt, and every way Hermes rewrites what it
 // stores, must leave the two equal; a turn's own prompt otherwise reads as
-// another turn's, and the turn draws twice while it runs.
+// another turn's, and the turn draws twice while it runs. A folder's command
+// is told by what it submits (lib/sent-prompts.ts).
 
 describe("promptWords: what the app sent and what Hermes 0.19 stored", () => {
   it.each(sendPaths)("%s", (_name, partial) => {
-    const { display, stored } = sendAndStore({ ...none, ...partial });
-    expect(promptWords(display)).toBe(promptWords(stored));
+    const { display, submitted, stored } = sendAndStore({ ...none, ...partial });
+    // What was submitted always reads as stored; what was shown too, but for
+    // a folder's command, which shows what was typed and submits its template.
+    expect(promptWords(submitted)).toBe(promptWords(stored));
+    if (partial.command === undefined) expect(promptWords(display)).toBe(promptWords(stored));
+    else expect(promptWords(display)).not.toBe(promptWords(stored));
     expect(promptWords(display)).not.toBe("");
   });
 
@@ -105,6 +110,16 @@ describe("promptWords: what the app sent and what Hermes 0.19 stored", () => {
     );
     expect(promptWords("Le texte [Image attached at: /x.png] au milieu")).toContain(
       "image attached",
+    );
+    // Without the image Hermes stores with it ("[screenshot]"), a line a
+    // person writes at the end stays, in the words and in the bubble.
+    const written = "Lis ceci.\n\n[Image attached at: /x.png]";
+    expect(promptWords(written)).toContain("image attached");
+    expect(visiblePromptText(written)).toContain("[Image attached at: /x.png]");
+    expect(visiblePromptText(`${written}\n[screenshot]`)).toBe("Lis ceci.");
+    // Two hints with one image are not Hermes' either.
+    expect(visiblePromptText(`${written}\n[Image attached at: /y.png]\n[screenshot]`)).toContain(
+      "/y.png",
     );
   });
 

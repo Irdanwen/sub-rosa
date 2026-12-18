@@ -46,6 +46,7 @@ const HERO_GREETING = new RegExp(
 );
 
 const mocks = vi.hoisted(() => ({
+  projectCommand: vi.fn(async (..._args: unknown[]): Promise<unknown> => null),
   cancelAgentTask: vi.fn(),
   councilBindSession: vi.fn(),
   councilCycleForSession: vi.fn(),
@@ -177,6 +178,11 @@ vi.mock("../lib/council", async (importOriginal) => ({
   councilCycleForSession: (...args: unknown[]) => mocks.councilCycleForSession(...(args as [])),
   councilDrafts: () => Promise.resolve([]),
   councilBindSession: (...args: unknown[]) => mocks.councilBindSession(...(args as [])),
+}));
+
+vi.mock("../lib/code/project-commands", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/code/project-commands")>()),
+  projectCommandSubmission: (...args: unknown[]) => mocks.projectCommand(...args),
 }));
 
 // jsdom has no Tauri IPC: the artifact download flow opens a native save
@@ -5613,6 +5619,46 @@ describe("AgentWorkspace", () => {
     expect(screen.getAllByText("Answer A.")).toHaveLength(1);
     await answer(inFlight);
   }, 15000);
+
+  it("shows a folder's command as typed, before and after Hermes stores its template", async () => {
+    // A trusted folder's command: the bubble shows "/review src", the app
+    // submits the template it expands to, and Hermes stores that. The stored
+    // copy takes the bubble's place and shows what was typed; the reply is
+    // drawn once.
+    const template =
+      "Relis le code du dossier src et liste les défauts, du plus grave au moins grave.";
+    mocks.projectCommand.mockImplementationOnce(async (...args: unknown[]) => {
+      const [message, decorate] = args as [string, (text: string) => string];
+      return {
+        displayContent: decorate(message),
+        runtimeContent: decorate(template),
+        titleContent: message,
+        typedMessage: message,
+      };
+    });
+    const user = userEvent.setup();
+    mocks.listHermesSessionMessages.mockResolvedValue([]);
+    render(<AgentWorkspace initialSession={existingSession} />);
+    await user.type(await screen.findByRole("textbox"), "/review src");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() =>
+      expect(mocks.gatewayRequest).toHaveBeenCalledWith("prompt.submit", {
+        session_id: "runtime-session-1",
+        text: template,
+      }),
+    );
+    expect(screen.getAllByText("/review src")).toHaveLength(1);
+    const at = new Date().toISOString();
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      { id: "m1", role: "user", content: template, timestamp: at },
+      { id: "m2", role: "assistant", content: "Deux défauts graves.", timestamp: at },
+    ]);
+    streamReply("Deux défauts graves.");
+    await flushDeferredSessionWork();
+    await waitFor(() => expect(screen.getAllByText("Deux défauts graves.")).toHaveLength(1));
+    expect(screen.getAllByText("/review src")).toHaveLength(1);
+    expect(screen.queryByText(template)).toBeNull();
+  }, 10000);
 
   it("draws a prompt with a context reference once, as Hermes stores it", async () => {
     // Hermes 0.19 takes `@diff` out of the prompt it stores and adds what it

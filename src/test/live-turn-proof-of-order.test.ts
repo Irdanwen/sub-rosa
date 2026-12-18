@@ -135,3 +135,127 @@ describe("the words guard's fallback to the prompt just before", () => {
     expect(place(stored, held)).not.toBe("u1");
   });
 });
+
+describe("the fallback to the prompt just before never takes another turn's", () => {
+  // The plan Code audit of pass 12 (essais12/zz-ob12): where the turn goes
+  // for a fetch that left after it ended, or none.
+  const prompt = (id: string, text = "Continue.") => row(id, "user", text);
+  const reply = (id: string, text: string, extra: Record<string, unknown> = {}) =>
+    ({ ...row(id, "assistant", text), ...extra }) as HermesSessionMessage;
+  const tool = (id: string, call: string) =>
+    ({ ...row(id, "tool", "ok"), tool_call_id: call }) as HermesSessionMessage;
+  const goal = prompt("g1", "[Objectif] Continue (1).");
+  const turn = (text: string, call?: string) => {
+    const base = { session_id: "s", epoch: 1, turn: "1:1", promptText: "Continue." };
+    const list: LiveHermesEvent[] = [
+      { ...base, type: "message.start", payload: {}, seq: 10, receivedAt: "10" },
+    ] as LiveHermesEvent[];
+    let seq = 10;
+    if (call) {
+      for (const type of ["tool.start", "tool.complete"]) {
+        seq += 1;
+        list.push({
+          ...base,
+          type,
+          payload: { tool_id: call, name: "read_file" },
+          seq,
+          receivedAt: `${seq}`,
+        } as LiveHermesEvent);
+      }
+    }
+    if (text) {
+      seq += 1;
+      list.push({
+        ...base,
+        type: "message.delta",
+        payload: { text },
+        seq,
+        receivedAt: `${seq}`,
+      } as LiveHermesEvent);
+    }
+    seq += 1;
+    list.push({
+      ...base,
+      type: "message.complete",
+      payload: { text, status: "complete" },
+      seq,
+      receivedAt: `${seq}`,
+    } as LiveHermesEvent);
+    return { events: list, end: seq };
+  };
+  const placed = (
+    stored: HermesSessionMessage[],
+    made: { events: LiveHermesEvent[]; end: number },
+  ) => placeOf(stored, made.events, made.end, "1:1");
+
+  it("a Continue. queued after it, whose prompt and reply quoting its words Hermes stored first", () => {
+    const stored = [
+      prompt("u-old"),
+      reply("a-old", "Bien."),
+      prompt("u1"),
+      reply("a1", "C'est fait."),
+      prompt("uq"),
+      reply("aq", "Oui. C'est fait."),
+      goal,
+    ];
+    expect(placed(stored, turn("C'est fait."))).not.toBe("uq");
+  });
+
+  it("the same, the turn with a tool", () => {
+    const stored = [
+      prompt("u-old"),
+      reply("a-old", "Bien."),
+      prompt("u1"),
+      reply("a1", "", { tool_calls: [{ id: "call_1" }] }),
+      tool("t1", "call_1"),
+      reply("af", "C'est fait."),
+      prompt("uq"),
+      reply("aq", "Oui. C'est fait."),
+      goal,
+    ];
+    expect(placed(stored, turn("C'est fait.", "call_1"))).not.toBe("uq");
+  });
+
+  it("a partial copy without the turn, two older prompts with its words", () => {
+    const stored = [
+      prompt("u-o1"),
+      reply("a-o1", "Bien. C'est fait."),
+      prompt("u-o2"),
+      reply("a-o2", "Oui. C'est fait."),
+      goal,
+    ];
+    expect(placed(stored, turn("C'est fait."))).toBeUndefined();
+  });
+
+  it("a partial copy without its prompt: an older one with its words, as pass 9 (by words, not this fallback)", () => {
+    const stored = [
+      prompt("u-old"),
+      reply("a-old", "Bien. C'est fait."),
+      reply("a1", "C'est fait."),
+      goal,
+    ];
+    expect(placed(stored, turn("C'est fait."))).toBe("u-old");
+  });
+
+  it("a turn with no text takes its own prompt by its tool call's id (N4), an older reuse of the id aside", () => {
+    const withText = [
+      prompt("u-old"),
+      reply("a-old", "Première suite."),
+      prompt("u1"),
+      reply("a1", "Étape 1.", { tool_calls: [{ id: "call_1" }] }),
+      tool("t1", "call_1"),
+      goal,
+      reply("rb", "Je continue."),
+    ];
+    expect(placed(withText, turn("", "call_1"))).toBe("u1");
+    const reused = [
+      prompt("u-old"),
+      tool("t-old", "call_1"),
+      prompt("u1"),
+      reply("a1", "Étape 1.", { tool_calls: [{ id: "call_1" }] }),
+      tool("t1", "call_1"),
+      goal,
+    ];
+    expect(placed(reused, turn("", "call_1"))).toBe("u1");
+  });
+});

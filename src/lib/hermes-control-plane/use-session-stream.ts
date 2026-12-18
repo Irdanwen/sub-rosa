@@ -258,7 +258,7 @@ export function useLiveEventBuffer({ initial, storedMessages }: LiveEventBufferO
   function dropFinishedLiveTurns(
     sessionId: string,
     turnInProgress: boolean,
-    sent?: { id: string; text: string },
+    sent?: { id: string; text: string; submitted?: string },
   ) {
     if (sent) ledgersRef.current[sessionId] = ledgerSend(ledgerOf(sessionId), sent);
     const events = liveEventsRef.current[sessionId] ?? [];

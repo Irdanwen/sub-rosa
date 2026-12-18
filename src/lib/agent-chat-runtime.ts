@@ -19,6 +19,11 @@ import {
   isScheduledRunPreamble,
   stripScheduledRunPreamble,
 } from "./hermes-adapter";
+import {
+  HERMES_ATTACHED_IMAGES,
+  withoutContextReferences,
+  withoutNativeImageHints,
+} from "./hermes-prompt-shapes";
 import { stripMentionPromptBlock } from "./agent-mentions";
 import { type HermesProcessNotice, parseHermesProcessNotice } from "./hermes-process-notice";
 import { displayedUserMessageText } from "./issue-report-prompt";
@@ -1702,55 +1707,20 @@ export function visiblePromptText(content: string): string {
   return displayedComposerUserMessageText(stripHermesContextMarkers(content));
 }
 
-// Hermes 0.19's context references (`REFERENCE_PATTERN`,
-// agent/context_references.py). When a prompt has any, Hermes takes the
-// tokens out of the whole text, folds every run of blanks to one space, and
-// puts what they name in an "Attached Context" block.
-const HERMES_CONTEXT_REFERENCE =
-  /(?<![\p{L}\p{N}_/])@(?:(?:diff|staged)(?![\p{L}\p{N}_])|(?:file|folder|git|url):(?:(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+')(?::\d+(?:-\d+)?)?|\S+))/gu;
-// What Hermes 0.19 puts before a prompt it reads an image for in text mode
-// (`_enrich_with_attached_images`, tui_gateway/server.py).
-const HERMES_ATTACHED_IMAGES =
-  /^\s*(?:\[The user attached an image(?::[\s\S]*?| but analysis failed\.)\]\n\[You can examine it with vision_analyze using image_url: [^\n]*\]\s*)+/;
-// What Hermes 0.19 stores after a prompt it sends with images in native mode
-// (the mode this app sets for a model that sees): `build_native_content_parts`
-// (agent/image_routing.py) adds one "[Image attached at: <path>]" (or
-// "[Image attached: <url>]") line per image after a blank line, and
-// `_flush_messages_to_session_db` (run_agent.py) stores the parts as their
-// texts joined by a line break, "[screenshot]" for each image.
-const HERMES_NATIVE_IMAGE_HINTS =
-  /\n\n\[Image attached(?: at)?: [^\n]*\](?:\n\[Image attached(?: at)?: [^\n]*\])*(?:\n\[screenshot\])*\s*$/;
-
-/** A stored prompt without the image hints Hermes 0.19 adds in native mode. */
-export function withoutNativeImageHints(content: string): string {
-  return content.replace(HERMES_NATIVE_IMAGE_HINTS, "");
-}
-
-/** `_remove_reference_tokens`, done to a text as Hermes does it, and again
- * until nothing is left to take out: a token Hermes took out can bring two
- * pieces together into one it did not see, and both sides must end alike. */
-function withoutContextReferences(content: string): string {
-  let current = content;
-  for (let pass = 0; pass < 8; pass += 1) {
-    const text = current.replace(HERMES_CONTEXT_REFERENCE, "");
-    if (text === current) return current;
-    current = text
-      .replace(/\s{2,}/g, " ")
-      .replace(/\s+([,.;:!?])/g, "$1")
-      .trim();
-  }
-  return current;
-}
-
 /**
- * A prompt's words, the same on both sides (sent, or stored by Hermes 0.19).
- * It takes off only what one side carries: Hermes' context references (out
- * of the whole text, as `_remove_reference_tokens` does) and the Attached
- * Context or warnings it adds, an image's description (text mode) or hints
- * (native mode), and what the app submits beyond the turn's words (a skill's
- * instructions, a report's wrapper). Attachment and mention blocks, stored as
- * sent, stay, and so do the person's words and punctuation; spacing, case and
- * accents are set aside. Every comparison of a prompt goes through it.
+ * A prompt's words, the same whichever side they come from: the text this
+ * app sent or the prompt Hermes 0.19 stored from it. It takes off only what
+ * one side carries: what Hermes adds or rewrites in the copy it stores (its
+ * context references, taken out of the whole text as `_remove_reference_tokens`
+ * does, and the "Attached Context" or warnings it adds; an image's
+ * description in text mode or its hints in native mode) and what the app
+ * submits beyond what it keeps as the turn's words (a skill's instructions,
+ * an issue report's wrapper, a model's image notice). The attachment and
+ * mention blocks the app sends are stored as sent, so they stay, and so do
+ * the person's own words and punctuation. Spacing, case and accents are set
+ * aside. The live turns' words guard, placing a turn by its words, the
+ * ledger and the retiring of a sent bubble compare prompts through this one
+ * function. Hermes' own shapes live in hermes-prompt-shapes.ts.
  */
 export function promptWords(content: string): string {
   const stored = withoutNativeImageHints(content.replace(HERMES_ATTACHED_IMAGES, ""));
