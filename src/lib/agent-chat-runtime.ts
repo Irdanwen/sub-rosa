@@ -1743,19 +1743,14 @@ function withoutContextReferences(content: string): string {
 }
 
 /**
- * A prompt's words, the same whichever side they come from: the text this
- * app sent or the prompt Hermes 0.19 stored from it. It takes off only what
- * one side carries: what Hermes adds or rewrites in the copy it stores (its
- * context references, taken out of the whole text as `_remove_reference_tokens`
- * does, and the "Attached Context" or warnings it adds; an image's
- * description in text mode or its hints in native mode) and what the app
- * submits beyond what it keeps as the turn's words (a skill's instructions,
- * an issue report's wrapper, a model's image notice). The attachment and
- * mention blocks the app sends are stored as sent, so they stay, and so do
- * the person's own words and punctuation. Spacing, case and accents are set
- * aside. The live turns' words guard, placing a turn by its words, the
- * ledger and the retiring of a sent bubble compare prompts through this one
- * function.
+ * A prompt's words, the same on both sides (sent, or stored by Hermes 0.19).
+ * It takes off only what one side carries: Hermes' context references (out
+ * of the whole text, as `_remove_reference_tokens` does) and the Attached
+ * Context or warnings it adds, an image's description (text mode) or hints
+ * (native mode), and what the app submits beyond the turn's words (a skill's
+ * instructions, a report's wrapper). Attachment and mention blocks, stored as
+ * sent, stay, and so do the person's words and punctuation; spacing, case and
+ * accents are set aside. Every comparison of a prompt goes through it.
  */
 export function promptWords(content: string): string {
   const stored = withoutNativeImageHints(content.replace(HERMES_ATTACHED_IMAGES, ""));
