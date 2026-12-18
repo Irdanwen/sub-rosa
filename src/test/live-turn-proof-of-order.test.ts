@@ -216,6 +216,22 @@ describe("the fallback to the prompt just before never takes another turn's", ()
     expect(placed(stored, turn("C'est fait.", "call_1"))).not.toBe("uq");
   });
 
+  it("the same, the queued turn ran a tool of its own: only the turn's own call ids count", () => {
+    const stored = [
+      prompt("u-old"),
+      reply("a-old", "Bien."),
+      prompt("u1"),
+      reply("a1", "", { tool_calls: [{ id: "call_1" }] }),
+      tool("t1", "call_1"),
+      reply("af", "C'est fait."),
+      prompt("uq"),
+      reply("aq", "", { tool_calls: [{ id: "call_9" }] }),
+      tool("tq", "call_9"),
+      goal,
+    ];
+    expect(placed(stored, turn("C'est fait.", "call_1"))).not.toBe("uq");
+  });
+
   it("a partial copy without the turn, two older prompts with its words", () => {
     const stored = [
       prompt("u-o1"),
