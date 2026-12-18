@@ -23,7 +23,7 @@ function run(
     | [string, Record<string, unknown>?]
     | { resync: ResumePayload | null }
     | { end: "stopped" | "runtime" }
-    | { send: string }
+    | { send: string; submitted?: string }
     | { forget: true }
   )[],
   options: { working?: boolean; state?: State } = {},
@@ -54,7 +54,11 @@ function run(
     } else if ("forget" in step) {
       ledger = ledgerSend(ledger, null);
     } else {
-      ledger = ledgerSend(ledger, { id: `pending:${step.send}`, text: step.send });
+      ledger = ledgerSend(ledger, {
+        id: `pending:${step.send}`,
+        text: step.send,
+        ...(step.submitted ? { submitted: step.submitted } : {}),
+      });
     }
   }
   return { ledger, frames, refreshes };
@@ -697,6 +701,29 @@ describe("a reconnection", () => {
     // Another prompt waits (or none): the one this app sent may have run.
     expect(nextStart("Autre chose.")?.prompt).toBeUndefined();
     expect(nextStart(null)?.prompt).toBeUndefined();
+  });
+
+  it("keeps a folder's command Hermes holds queued, read as the template it submitted", () => {
+    // "/review src" shown, its template submitted: `queued.user` is the
+    // template, which the words of what was shown never name.
+    const template = "Relis le code du dossier src et liste les défauts.";
+    const nextStart = run(
+      [
+        { send: "/review src", submitted: template },
+        {
+          resync: {
+            running: true,
+            message_count: 2,
+            inflight: { user: "Résume la note.", assistant: "Voici le résumé : trois " },
+            queued: { user: template },
+          },
+        },
+        ["message.complete", { text: "Voici le résumé : trois points." }],
+        ["message.start"],
+      ],
+      { state: opened() },
+    ).frames.at(-1);
+    expect(nextStart?.prompt).toBe("pending:/review src");
   });
 
   it("never binds the running turn to a sent prompt that waits queued behind it", () => {
