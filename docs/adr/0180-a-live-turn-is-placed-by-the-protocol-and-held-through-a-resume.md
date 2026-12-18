@@ -63,7 +63,11 @@ and a resume may word a prompt otherwise than the stored row.
    do the person's words and punctuation. Spacing, case and accents are set
    aside. A property test holds every send path, native images included,
    against what Hermes 0.19 stores (`prompt-words.test.ts`), and a replay of
-   each path draws its turn once. The ledger reads a resume's words as
+   each path draws its turn once, but one: a trusted folder's own command
+   in Code mode (`projectCommandSubmission`) shows "/review src" and
+   submits the template it expands to, which no comparison of words can
+   tie together. That turn draws twice until the next send, as in the base
+   and every earlier pass; left to the plan's pilot. The ledger reads a resume's words as
    submitted (`inflight.user`) and compares prompts by containment of their
    `promptWords` (`samePrompt`: a context block may still hold the other),
    where the guard asks for equality.
@@ -151,6 +155,11 @@ and no other seed of the 50 000 changes; it is pinned at zero.
   the prompt just before takes the turn to its own prompt: 0, and 8 where
   Hermes stored the goal's reply too (pass 9 30). Punctuation keeps words
   apart.
+- A turn that ends with no text (a tool only) and words sent again, then a
+  goal whose prompt and reply Hermes stored before its frames: nothing can
+  prove its place, the guard stands, and it draws twice during the goal
+  turn (19 anomalies in the replay, as pass 9; the base 9). The screen ends
+  right. Declared as worse than the base.
 - The proof of order reads content: when the next goal's reply repeats
   the first turn's last words ("Voici." then "Voici. Je continue..."), a
   fetch that left before the goal's starts places the first turn under the

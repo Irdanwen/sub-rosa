@@ -85,3 +85,53 @@ describe("the words guard's proof of order", () => {
     expect(placeOf(stored, events, 6, "1:2")).not.toBe("px");
   });
 });
+
+describe("the words guard's fallback to the prompt just before", () => {
+  // "Continue." sent again; it said "Voici."; a fetch after its end already
+  // reads the next goal's prompt, which the protocol gives it. Refused there,
+  // the turn takes the stored prompt just before, under three guards.
+  const goal = row("g1", "user", "[Objectif] Continue (1).");
+  const events = frames("1:1", "Continue.", "Voici.", 10);
+  const place = (stored: HermesSessionMessage[], more: LiveHermesEvent[] = []) =>
+    placeOf(stored, [...more, ...events], 12, "1:1");
+
+  it("takes its own prompt, the one just before", () => {
+    const stored = [
+      row("u-old", "user", "Continue."),
+      row("a-old", "assistant", "C'est fait."),
+      row("u1", "user", "Continue."),
+      row("a1", "assistant", "Voici."),
+      goal,
+    ];
+    expect(place(stored)).toBe("u1");
+  });
+
+  it("only a prompt with the turn's words", () => {
+    const stored = [row("u1", "user", "Autre chose."), row("a1", "assistant", "Voici."), goal];
+    expect(place(stored)).not.toBe("u1");
+  });
+
+  it("only when the turn's last words lie between that prompt and the refused row", () => {
+    const stored = [
+      row("u-old", "user", "Continue."),
+      row("a-old", "assistant", "Voici."),
+      row("u1", "user", "Continue."),
+      row("a1", "assistant", "Une autre réponse."),
+      goal,
+    ];
+    expect(place(stored)).not.toBe("u1");
+  });
+
+  it("never a prompt another turn holds", () => {
+    const stored = [
+      row("u-old", "user", "Continue."),
+      row("a-old", "assistant", "C'est fait."),
+      row("u1", "user", "Continue."),
+      row("a1", "assistant", "Voici."),
+      goal,
+    ];
+    // An earlier turn of another connection already runs that prompt.
+    const held = frames("0:1", "Continue.", "Voici.", 1, { epoch: 0, prompt: "u1" });
+    expect(place(stored, held)).not.toBe("u1");
+  });
+});
