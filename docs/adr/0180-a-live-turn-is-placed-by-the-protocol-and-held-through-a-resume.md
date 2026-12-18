@@ -44,28 +44,49 @@ and a resume may word a prompt otherwise than the stored row.
    protocol gives does not stand against the words a turn is known to run.
    Both sides of that comparison, and every other comparison of a prompt
    (placing a turn by its words, the ledger's resume, retiring the bubble a
-   send left), go through `promptWords` (`agent-chat-runtime.ts`): the words
-   the person wrote, whichever side they come from. On the app's side, the
-   send adds blocks the transcript hides (attachments, mentions, a skill's
-   instructions, an issue report's wrapper, a model's image notice); on
-   Hermes' side, the stored prompt loses its context references (`@diff`,
-   `@staged`, `@file:`, `@folder:`, `@git:`, `@url:`, with every run of
-   blanks folded, as `_remove_reference_tokens` does) and gains their
-   "Attached Context", or gains the description of an image read in text
-   mode. `promptWords` undoes all of it the same way on both sides, and sets
-   accents, case and spacing aside. A property test holds every send path
-   against what Hermes 0.19 stores from it (`prompt-words.test.ts`), and a
-   replay of each path draws its turn once.
-3. **The guard's fallback is decided fetch by fetch, on a proof of order.**
-   For one fetch only, a place stands whatever the words when the turn ended
-   before that fetch left, no later turn had started by then, and the turn's
-   own last words (its `message.complete` text) are stored after the row,
-   before any later prompt (Hermes stores a reply before its end). Rows
-   alone after the row prove nothing: Hermes can store the next goal's
-   prompt and reply before their frames arrive. Without that proof the guard stands, and the
-   turn waits for a fetch that can place it: nothing is remembered from one
-   fetch to the next. Pass 10's fallback, without the proof, placed a
-   finished turn on the next turn's prompt when a fetch already read it.
+   send left), go through `promptWords` (`agent-chat-runtime.ts`). It takes
+   off only what one side carries:
+   - in the copy Hermes 0.19 stores: its context references (`@diff`,
+     `@staged`, `@file:`, `@folder:`, `@git:`, `@url:`), taken out of the
+     whole text with every run of blanks folded (`_remove_reference_tokens`,
+     done to both sides alike), and the "Attached Context" or warnings it
+     adds; the description of an image it reads in text mode
+     (`_enrich_with_attached_images`); the hints of images it sends in native
+     mode, the mode this app sets for a model that sees: "\n\n[Image
+     attached at: <path>]" (or "[Image attached: <url>]") per image, then
+     "[screenshot]" per image (`build_native_content_parts`,
+     `_flush_messages_to_session_db`). The bubble takes the native hints off
+     too;
+   - in what the app submits beyond the words it keeps for the turn: a
+     skill's instructions, an issue report's wrapper, a model's image notice.
+   The attachment and mention blocks are stored as sent: they stay, and so
+   do the person's words and punctuation. Spacing, case and accents are set
+   aside. A property test holds every send path, native images included,
+   against what Hermes 0.19 stores (`prompt-words.test.ts`), and a replay of
+   each path draws its turn once. The ledger reads a resume's words as
+   submitted (`inflight.user`) and compares prompts by containment of their
+   `promptWords` (`samePrompt`: a context block may still hold the other),
+   where the guard asks for equality.
+3. **The guard's fallbacks are decided fetch by fetch, on a proof of order.**
+   Both need a turn that ended before that fetch left, with no later turn
+   started by then, and its own last words (its `message.complete` text),
+   which Hermes stores before the turn ends. Rows alone prove nothing:
+   Hermes can store the next goal's prompt and reply before their frames
+   arrive, and a reply that ended after the fetch left may be echoed by the
+   next turn's.
+   - The refused row stands, whatever the words (a resume may word them
+     otherwise), when the turn's last words follow it before any later
+     prompt.
+   - Else the turn takes the stored prompt just before the refused row,
+     when that prompt has the turn's words, no other turn holds it, and the
+     turn's last words lie between the two. A prompt sent again (the same
+     words, or the same once case, accents or a context reference are set
+     aside) takes its own place so: never a later prompt's, and an open
+     turn never moves.
+   - Without either, the guard stands and the turn waits for a fetch that
+     can place it: nothing is remembered from one fetch to the next. Pass
+     10's fallback, without the proof, placed a finished turn on the next
+     turn's prompt when a fetch already read it.
 4. **Frames are held through a resume.** From the new socket to the resume's
    answer, a session's frames are held (`use-session-stream.ts`); a fetch
    that answers meanwhile is settled again when they play, binding no prompt
@@ -75,9 +96,10 @@ and a resume may word a prompt otherwise than the stored row.
 5. **Every fetch settles through the buffer**, with the mark it left with:
    `refreshHermesSession`, and the fetch a session's selection makes. A fetch
    a chained turn's start asks for (`keepLiveFrames`) settles finished turns
-   like any other. No test tells the selection's settling apart: in every
-   case built, the other fetches settle the same frames; it goes through
-   the buffer so that it cannot take another mark or skip a resume's hold.
+   like any other. The selection's own settling shows when a person comes
+   back to a conversation whose reply no fetch brought yet (a test holds
+   it); its mark is the one it left with, as `refreshHermesSession`'s, though
+   no case built tells it from the mark at its answer.
 
 ## Arbitration of 2026-12-17: the class of seed 511 is accepted as low
 
@@ -107,28 +129,35 @@ and no other seed of the 50 000 changes; it is pinned at zero.
 ## Consequences
 
 - The tests are the contract: `chat-live-scenarios.test.ts` (the audits'
-  attacks of passes 8, 9 and 10, pinned case by case, every send path
-  replayed, the proof of order held case by case), `prompt-words.test.ts`
+  attacks and cases of passes 8 to 11, pinned case by case, every send
+  path replayed, the proof of order held case by case), `prompt-words.test.ts`
   (every send path against what Hermes 0.19 stores),
+  `live-turn-proof-of-order.test.ts` (the proof's conditions on the place
+  they give),
   `chat-live-hooks.test.ts` (the audit's generators, the five seeds
   pinned), `hermes-session-hooks.test.tsx` (the wait's 5 s, both sides) and
-  `agent-workspace.test.tsx` (a keeping fetch through a reconnection).
+  `agent-workspace.test.tsx` (a keeping fetch through a reconnection, a
+  context reference and a native image drawn once, the selection's
+  settling).
 - A resume that names the second of two goals while the first's frames
   arrive after it ends on a wrong screen; Hermes 0.19 never sends it (it
   reads `inflight` under the lock that binds the new socket). Pinned as is.
-- Words that name no single prompt (a person sends "ok" again) leave a
-  turn to the protocol alone. If a fetch that left after it ended already
-  reads the next goal's prompt, the first reply draws twice for the whole
-  goal turn, then the screen is right: 24 anomalies in the replay, as at
-  pass 9, where the base counts 2. A narrow race, declared as worse than the
-  base.
+- Words that name no single prompt: the same text sent again, or the same
+  once `promptWords` sets case, accents or a context reference aside
+  (pass 11 widened the class so, against pass 9). A goal chained after it,
+  and a fetch that left after the turn ended already reading the goal's
+  prompt, drew the first turn twice for the whole goal turn (24 anomalies in
+  the replay; the base 2, pass 9 0 for case and accents). The fallback to
+  the prompt just before takes the turn to its own prompt: 0, and 8 where
+  Hermes stored the goal's reply too (pass 9 30). Punctuation keeps words
+  apart.
 - The proof of order reads content: when the next goal's reply repeats
   the first turn's last words ("Voici." then "Voici. Je continue..."), a
   fetch that left before the goal's starts places the first turn under the
   goal's prompt for one step; the screen ends right (28 anomalies in the
-  replay, 64 at pass 9). Two of its conditions, "the turn ended before the
-  fetch left" and "stop at a later prompt", show no measured effect: the
-  turn's own last words already imply both. They stay, as the order the
-  proof states.
+  replay, 64 at pass 9). Its two quieter conditions, "the turn ended before
+  the fetch left" and "stop at a later prompt", show nothing on a replayed
+  screen; unit tests hold them on the place they give
+  (`live-turn-proof-of-order.test.ts`).
 - A Hermes that tagged frames with the stored row they show would make the
   placement a lookup, and this ADR would be superseded.
