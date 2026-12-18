@@ -1712,6 +1712,19 @@ const HERMES_CONTEXT_REFERENCE =
 // (`_enrich_with_attached_images`, tui_gateway/server.py).
 const HERMES_ATTACHED_IMAGES =
   /^\s*(?:\[The user attached an image(?::[\s\S]*?| but analysis failed\.)\]\n\[You can examine it with vision_analyze using image_url: [^\n]*\]\s*)+/;
+// What Hermes 0.19 stores after a prompt it sends with images in native mode
+// (the mode this app sets for a model that sees): `build_native_content_parts`
+// (agent/image_routing.py) adds one "[Image attached at: <path>]" (or
+// "[Image attached: <url>]") line per image after a blank line, and
+// `_flush_messages_to_session_db` (run_agent.py) stores the parts as their
+// texts joined by a line break, "[screenshot]" for each image.
+const HERMES_NATIVE_IMAGE_HINTS =
+  /\n\n\[Image attached(?: at)?: [^\n]*\](?:\n\[Image attached(?: at)?: [^\n]*\])*(?:\n\[screenshot\])*\s*$/;
+
+/** A stored prompt without the image hints Hermes 0.19 adds in native mode. */
+export function withoutNativeImageHints(content: string): string {
+  return content.replace(HERMES_NATIVE_IMAGE_HINTS, "");
+}
 
 /** `_remove_reference_tokens`, done to a text as Hermes does it, and again
  * until nothing is left to take out: a token Hermes took out can bring two
@@ -1730,18 +1743,23 @@ function withoutContextReferences(content: string): string {
 }
 
 /**
- * A prompt's words as the person wrote them, the same whichever side they come
- * from: the text this app sent (with the attachment, mention, skill or report
- * scaffolding it adds) or the prompt Hermes 0.19 stored from it (its context
- * references taken out and their "Attached Context" added, the images it
- * described put before). Both sides go through the same steps, so what Hermes
- * folds on one it folds on the other. Accents and case are set aside too: a
- * resume never words a prompt otherwise in Hermes 0.19, and two prompts told
- * apart by them alone are not worth a turn drawn twice. The live turns' words
- * guard and the ledger compare prompts through this one function.
+ * A prompt's words, the same whichever side they come from: the text this
+ * app sent or the prompt Hermes 0.19 stored from it. It takes off only what
+ * one side carries: what Hermes adds or rewrites in the copy it stores (its
+ * context references, taken out of the whole text as `_remove_reference_tokens`
+ * does, and the "Attached Context" or warnings it adds; an image's
+ * description in text mode or its hints in native mode) and what the app
+ * submits beyond what it keeps as the turn's words (a skill's instructions,
+ * an issue report's wrapper, a model's image notice). The attachment and
+ * mention blocks the app sends are stored as sent, so they stay, and so do
+ * the person's own words and punctuation. Spacing, case and accents are set
+ * aside. The live turns' words guard, placing a turn by its words, the
+ * ledger and the retiring of a sent bubble compare prompts through this one
+ * function.
  */
 export function promptWords(content: string): string {
-  return visiblePromptText(withoutContextReferences(content.replace(HERMES_ATTACHED_IMAGES, "")))
+  const stored = withoutNativeImageHints(content.replace(HERMES_ATTACHED_IMAGES, ""));
+  return displayedUserPromptText(stripHermesContextMarkers(withoutContextReferences(stored)))
     .replace(/\s+/g, " ")
     .trim()
     .normalize("NFD")
@@ -1753,7 +1771,11 @@ export function displayedComposerUserMessageText(content: string): string {
   // The mention block is scaffolding the send path appends, exactly like the
   // attachment block: the user typed "@report.md", not a list of paths.
   return stripMentionPromptBlock(
-    stripAttachmentPromptBlock(displayedUserPromptText(stripImageAnalysisFailureNotice(content))),
+    stripAttachmentPromptBlock(
+      displayedUserPromptText(
+        stripImageAnalysisFailureNotice(withoutNativeImageHints(content.trimEnd())),
+      ),
+    ),
   );
 }
 

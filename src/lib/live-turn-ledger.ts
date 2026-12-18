@@ -4,7 +4,6 @@ import {
   type LiveHermesEvent,
   promptWords as wordsOf,
   turnRunning,
-  visiblePromptText,
 } from "./agent-chat-runtime";
 import { liveFramesForNewPrompt } from "./post-turn-refresh";
 import type { HermesSessionMessage } from "./tauri";
@@ -478,7 +477,7 @@ export function ledgerResync(
   // The prompt this app submitted still waits behind the running turn
   // (`queued`): no turn has run it yet, so the next one will.
   const waiting = resumed.queued?.user;
-  if (ledger.sent && waiting?.trim() && samePrompt(ledger.sent.text, visiblePromptText(waiting))) {
+  if (ledger.sent && waiting?.trim() && samePrompt(ledger.sent.text, waiting)) {
     next.sent = ledger.sent;
   }
   const open = ledger.open;
@@ -577,7 +576,9 @@ export function ledgerResync(
     const step = inflight.includes("\n\n")
       ? inflight.slice(inflight.lastIndexOf("\n\n") + 2)
       : inflight;
-    const words = runningWords ? visiblePromptText(runningWords) : "";
+    // As submitted (`inflight.user`): the words guard reads them through
+    // `promptWords`, as it reads what this app sent.
+    const words = runningWords?.trim() ?? "";
     // The open turn showed no text and runs the same words: it may be this
     // very turn, whose current step the stored copy may already hold. The
     // step's text is then not given back (it would be drawn twice).

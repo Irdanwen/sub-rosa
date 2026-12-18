@@ -362,33 +362,62 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
     // A place the protocol gives never stands against the words a turn is
     // known to run: a fetch may not hold its prompt yet (a goal's, written
     // late), and the newest stored one is then another turn's. Words are
-    // compared as `promptWords` gives them, the same on both sides. The guard
-    // fails closed only with a proof of order, fetch by fetch: the turn ended
-    // before the fetch left, no later turn had started by then, and the
-    // turn's own last words are stored after the row, before any later
-    // prompt (Hermes stores a reply before its end). Then the row is the
-    // turn's own, whatever the words (a resume may word them otherwise);
-    // without the proof, the guard stands.
-    const ordered = (index: number, row: number) => {
+    // compared as `promptWords` gives them, the same on both sides. Both of
+    // the fallbacks below are decided fetch by fetch, and only for a turn
+    // that ended before the fetch left, with no later turn started by then:
+    // its own last words (its `message.complete` text) are then stored, and
+    // the stored rows tell where. A turn that ended after the fetch left may
+    // have its words echoed by a later turn's reply the copy already holds.
+    const lastWords = (index: number): string | undefined => {
       const turn = turns[index] as LiveTurn;
       if (!mark || !turn.closed || turn.endSeq === undefined || turn.endSeq > mark.seq) {
-        return false;
+        return undefined;
       }
       for (let later = index + 1; later < turns.length; later += 1) {
         const start = turns[later]?.frames[0]?.seq;
-        if (turns[later]?.key && start !== undefined && start <= mark.seq) return false;
+        if (turns[later]?.key && start !== undefined && start <= mark.seq) return undefined;
       }
       const end = [...turn.frames].reverse().find((frame) => deps.isTerminal(frame.type));
       const said = (end?.payload as Record<string, unknown> | undefined)?.text;
       const words = typeof said === "string" ? squashed(said) : "";
-      if (!words) return false;
+      return words || undefined;
+    };
+    const isStoredPrompt = (message: HermesSessionMessage) =>
+      deps.isPrompt(message) && !deps.isPending(message);
+    // The row stands, whatever the words (a resume may word them otherwise),
+    // when the turn's last words follow it before any later prompt.
+    const ordered = (index: number, row: number) => {
+      const last = lastWords(index);
+      if (!last) return false;
       for (let at = row + 1; at < messages.length; at += 1) {
         const message = messages[at] as HermesSessionMessage;
         if (deps.isPending(message)) continue;
         if (deps.isPrompt(message)) return false;
-        if (squashed(deps.storedText(message)).includes(words)) return true;
+        if (squashed(deps.storedText(message)).includes(last)) return true;
       }
       return false;
+    };
+    // Else the turn's own prompt is the one just before the row: the stored
+    // prompt before it, when it has the turn's words, no other turn holds it,
+    // and the turn's last words are stored between the two. A turn whose
+    // words name no single prompt (sent again) takes its own place so, never
+    // a later prompt's, and an open turn never moves.
+    const ownBefore = (index: number, row: number, words: string) => {
+      const last = lastWords(index);
+      if (!last) return undefined;
+      let before = row - 1;
+      while (before >= 0 && !isStoredPrompt(messages[before] as HermesSessionMessage)) before -= 1;
+      if (before < 0) return undefined;
+      if (deps.promptWords(messages[before] as HermesSessionMessage) !== words) return undefined;
+      if (taken.has(before) || resolved.some((other, at) => at !== index && other === before)) {
+        return undefined;
+      }
+      for (let at = before + 1; at < row; at += 1) {
+        const message = messages[at] as HermesSessionMessage;
+        if (deps.isPending(message)) continue;
+        if (squashed(deps.storedText(message)).includes(last)) return before;
+      }
+      return undefined;
     };
     turns.forEach((turn, index) => {
       const row = resolved[index];
@@ -397,7 +426,7 @@ export function createLiveTurnOverlap(deps: LiveTurnOverlapDeps) {
       const words = deps.sentWords(turn.promptText);
       const stored = deps.promptWords(messages[row] as HermesSessionMessage);
       if (words && stored && words !== stored && !ordered(index, row)) {
-        resolved[index] = NOT_STORED;
+        resolved[index] = ownBefore(index, row, words) ?? NOT_STORED;
       }
     });
     return resolved.map((row) => row ?? NOT_STORED);

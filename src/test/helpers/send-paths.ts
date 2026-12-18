@@ -6,7 +6,11 @@ import { promptWithAttachments } from "../../lib/agent-attachment-prompt";
 import { type ComposerMention, promptWithMentions } from "../../lib/agent-mentions";
 import { categoryPrompt } from "../../lib/issue-report-prompt";
 import { explicitSkillInvocationPrompt } from "../../lib/skill-slash-commands";
-import { hermesStoredWithImages, hermesStoredWithReferences } from "./hermes-019-prompts";
+import {
+  hermesStoredWithImages,
+  hermesStoredWithNativeImages,
+  hermesStoredWithReferences,
+} from "./hermes-019-prompts";
 
 export type Send = {
   typed: string;
@@ -17,6 +21,8 @@ export type Send = {
   unsupportedImage: boolean;
   references: "expanded" | "warned" | "blocked";
   images: { path: string; description?: string }[];
+  /** Images a model that sees reads (native mode, the mode this app sets). */
+  nativeImages: { path?: string; url?: string }[];
 };
 
 /** What the ledger keeps as the turn's words (`displayContent`), and what
@@ -43,9 +49,9 @@ export function sendAndStore(send: Send) {
   if (send.unsupportedImage) {
     runtime = `${runtime}\n\n--- Attached Context ---\nThe selected model does not support image input in Sub Rosa.`;
   }
-  const stored = hermesStoredWithImages(
-    hermesStoredWithReferences(runtime, send.references),
-    send.images,
+  const stored = hermesStoredWithNativeImages(
+    hermesStoredWithImages(hermesStoredWithReferences(runtime, send.references), send.images),
+    send.nativeImages,
   );
   return { display, stored };
 }
@@ -59,6 +65,7 @@ export const none: Send = {
   unsupportedImage: false,
   references: "expanded",
   images: [],
+  nativeImages: [],
 };
 export const note: ComposerMention = { kind: "note", label: "Réunion du lundi", noteId: "n-1" };
 export const file: ComposerMention = { kind: "file", label: "plan.md", path: "/Users/x/plan.md" };
@@ -72,6 +79,11 @@ export const attachment = {
   name: "note.md",
   rootLabel: "Documents",
   path: "/Users/x/Documents/note.md",
+};
+export const capture = {
+  name: "capture.png",
+  rootLabel: "Bureau",
+  path: "/Users/x/Desktop/capture.png",
 };
 
 export const sendPaths: [string, Partial<Send>][] = [
@@ -98,6 +110,37 @@ export const sendPaths: [string, Partial<Send>][] = [
   [
     "empty text with an image",
     { typed: "", mentions: [image], images: [{ path: "/Users/x/capture.png" }] },
+  ],
+  [
+    "an image a model sees (native)",
+    { attachments: [capture], nativeImages: [{ path: capture.path }] },
+  ],
+  [
+    "a mentioned image a model sees (native)",
+    {
+      typed: "Décris @capture.png.",
+      mentions: [image],
+      nativeImages: [{ path: "/Users/x/capture.png" }],
+    },
+  ],
+  [
+    "a pasted image alone, a model sees (native)",
+    { typed: "", attachments: [capture], nativeImages: [{ path: capture.path }] },
+  ],
+  [
+    "two images and a link a model sees (native)",
+    {
+      attachments: [capture, { ...capture, name: "plan.png", path: "/Users/x/Desktop/plan.png" }],
+      nativeImages: [
+        { path: capture.path },
+        { path: "/Users/x/Desktop/plan.png" },
+        { url: "https://exemple.fr/a.png" },
+      ],
+    },
+  ],
+  [
+    "an image a model sees, with a reference",
+    { typed: "Compare @diff.", attachments: [capture], nativeImages: [{ path: capture.path }] },
   ],
   ["@diff", { typed: "Compare @diff avec la note." }],
   ["@staged at the end", { typed: "Relis @staged" }],

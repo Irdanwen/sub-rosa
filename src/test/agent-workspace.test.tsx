@@ -5413,6 +5413,207 @@ describe("AgentWorkspace", () => {
     await answer(pending.splice(0));
   }, 10000);
 
+  // A tool turn on a dropped file, the session polled at every step as the
+  // runtime reports it working; Hermes stores the prompt as `stored` makes it.
+  const turnOnDroppedFile = async (path: string, stored: (submitted: string) => string) => {
+    const user = userEvent.setup();
+    let transcript: Record<string, unknown>[] = [];
+    mocks.listHermesSessionMessages.mockImplementation(async () => transcript);
+    const previous = mocks.gatewayRequest.getMockImplementation();
+    mocks.gatewayRequest.mockImplementation((method: string, params?: unknown) =>
+      method === "session.active_list"
+        ? Promise.resolve({
+            sessions: [{ id: "runtime-session-1", session_key: "session-1", status: "working" }],
+          })
+        : previous
+          ? previous(method, params)
+          : Promise.resolve({}),
+    );
+    render(<AgentWorkspace />);
+    expect(await screen.findByText("Existing session")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mocks.listen).toHaveBeenCalledWith("tauri://drag-drop", expect.any(Function)),
+    );
+    mocks.eventHandlers.get("tauri://drag-drop")?.({ payload: { paths: [path] } });
+    expect(await screen.findByText(path.split("/").at(-1) as string)).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox"), "Résume la note.");
+    const send = screen.getByRole("button", { name: "Send message" });
+    await waitFor(() => expect(send).not.toBeDisabled());
+    await user.click(send);
+    await waitFor(() =>
+      expect(mocks.gatewayRequest).toHaveBeenCalledWith(
+        "prompt.submit",
+        expect.objectContaining({ text: expect.stringContaining("Attached files copied") }),
+      ),
+    );
+    const submitted = mocks.gatewayRequest.mock.calls.find(
+      ([method]) => method === "prompt.submit",
+    )?.[1] as {
+      text: string;
+      session_id: string;
+    };
+    const sid = submitted.session_id;
+    const at = new Date().toISOString();
+    const comm = "Je vais lire le fichier note.md pour voir.";
+    const fin = "Voici le résumé, en trois points.";
+    const seen = () => {
+      const body = document.body.textContent ?? "";
+      const count = (text: string) => body.split(text).length - 1;
+      return { comment: count(comm), prompt: count("Résume la note."), reply: count(fin) };
+    };
+    const polled = async () => {
+      const before = mocks.listHermesSessionMessages.mock.calls.length;
+      await waitFor(
+        () => expect(mocks.listHermesSessionMessages.mock.calls.length).toBeGreaterThan(before + 1),
+        { timeout: 8000 },
+      );
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      return seen();
+    };
+    const steps: ReturnType<typeof seen>[] = [];
+    emitGatewayEvent({ type: "message.start", session_id: sid });
+    transcript = [{ id: "m1", role: "user", content: stored(submitted.text), timestamp: at }];
+    steps.push(await polled());
+    for (const piece of ["Je vais ", "lire le ", "fichier ", "note.md ", "pour voir."]) {
+      emitGatewayEvent({ type: "message.delta", session_id: sid, payload: { text: piece } });
+    }
+    emitGatewayEvent({
+      type: "message.interim",
+      session_id: sid,
+      payload: { text: comm, already_streamed: true },
+    });
+    transcript = [
+      ...transcript,
+      {
+        id: "m2",
+        role: "assistant",
+        content: comm,
+        timestamp: at,
+        tool_calls: [
+          { id: "call_1", type: "function", function: { name: "read_file", arguments: "{}" } },
+        ],
+      },
+    ];
+    emitGatewayEvent({
+      type: "tool.start",
+      session_id: sid,
+      payload: { tool_id: "call_1", name: "read_file" },
+    });
+    steps.push(await polled());
+    emitGatewayEvent({
+      type: "tool.complete",
+      session_id: sid,
+      payload: { tool_id: "call_1", name: "read_file", result: "ok" },
+    });
+    transcript = [
+      ...transcript,
+      { id: "m3", role: "tool", content: "ok", timestamp: at, tool_call_id: "call_1" },
+    ];
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: sid,
+      payload: { text: "\n\nVoici le résumé" },
+    });
+    steps.push(await polled());
+    emitGatewayEvent({
+      type: "message.delta",
+      session_id: sid,
+      payload: { text: ", en trois points." },
+    });
+    transcript = [...transcript, { id: "m4", role: "assistant", content: fin, timestamp: at }];
+    emitGatewayEvent({
+      type: "message.complete",
+      session_id: sid,
+      payload: { text: fin, status: "complete" },
+    });
+    mocks.gatewayRequest.mockImplementation((method: string, params?: unknown) =>
+      method === "session.active_list"
+        ? Promise.resolve({ sessions: [] })
+        : previous
+          ? previous(method, params)
+          : Promise.resolve({}),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1500)));
+    steps.push(seen());
+    return steps;
+  };
+
+  it("draws an image a model sees once, as Hermes 0.19 stores it in native mode", async () => {
+    // build_native_content_parts and _flush_messages_to_session_db: the text,
+    // a hint per image, then "[screenshot]" per image.
+    mockGlmCapabilities(["functionCalling", "supportsVision"]);
+    const steps = await turnOnDroppedFile(
+      "/Users/alex/Desktop/capture.png",
+      (submitted) =>
+        `${submitted}\n\n[Image attached at: /Users/alex/Library/Application Support/Sub Rosa/hermes/workspace/uploads/capture.png]\n[screenshot]`,
+    );
+    expect(mocks.gatewayRequest).toHaveBeenCalledWith("image.attach_bytes", expect.anything());
+    for (const step of steps) {
+      expect(step.prompt).toBe(1);
+      expect(step.comment).toBeLessThanOrEqual(1);
+      expect(step.reply).toBeLessThanOrEqual(1);
+    }
+    expect(steps.at(-1)).toEqual({ comment: 1, prompt: 1, reply: 1 });
+    expect(screen.queryByText(/Image attached at/)).toBeNull();
+  }, 45000);
+
+  it("settles a finished turn on the fetch selecting its session makes", async () => {
+    // A reply whose stored copy no fetch has brought yet (they are still in
+    // flight); the person opens another conversation and comes back. The
+    // fetch that selecting it makes holds the reply: the turn's frames go,
+    // and the stored copy (the last reply, which can be regenerated) shows.
+    const user = userEvent.setup();
+    const secondSession = {
+      ...existingSession,
+      id: "session-2",
+      title: "Second session",
+      preview: "Second preview",
+      last_active: "2026-06-04T12:05:00Z",
+    };
+    mocks.listHermesSessions.mockResolvedValue([existingSession, secondSession]);
+    let transcript: Record<string, unknown>[] = [];
+    const pending: { id: string; answer: () => void }[] = [];
+    mocks.listHermesSessionMessages.mockImplementation(
+      (id: string) =>
+        new Promise((resolve) =>
+          pending.push({ id, answer: () => resolve(id === "session-1" ? transcript : []) }),
+        ),
+    );
+    const answer = async (pick: { answer: () => void }[]) => {
+      await act(async () => {
+        for (const one of pick) one.answer();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    const regenerate = () => screen.queryAllByRole("button", { name: /Regenerate/i });
+    const { rerender } = render(<AgentWorkspace initialSession={existingSession} />);
+    expect(await screen.findByText("Existing session")).toBeInTheDocument();
+    await answer(pending.splice(0));
+    await sendFirstTurn(user, "first question");
+    await answer(pending.splice(0));
+    const at = new Date().toISOString();
+    streamReply("Answer A.");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1200)));
+    const inFlight = pending.splice(0);
+    transcript = [
+      { id: "m1", role: "user", content: "first question", timestamp: at },
+      { id: "m2", role: "assistant", content: "Answer A.", timestamp: at },
+    ];
+    expect(regenerate()).toHaveLength(0);
+    rerender(<AgentWorkspace initialSession={secondSession} />);
+    expect(await screen.findByText("Second session")).toBeInTheDocument();
+    await answer(pending.splice(0));
+    rerender(<AgentWorkspace initialSession={existingSession} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    const selecting = pending.splice(0);
+    expect(selecting.map(({ id }) => id)).toEqual(["session-1"]);
+    await answer(selecting);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(regenerate()).toHaveLength(1);
+    expect(screen.getAllByText("Answer A.")).toHaveLength(1);
+    await answer(inFlight);
+  }, 15000);
+
   it("draws a prompt with a context reference once, as Hermes stores it", async () => {
     // Hermes 0.19 takes `@diff` out of the prompt it stores and adds what it
     // names in an "Attached Context" block: the bubble the send left must

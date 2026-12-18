@@ -72,6 +72,12 @@ describe("promptWords: what the app sent and what Hermes 0.19 stored", () => {
           rand() < 0.2
             ? [{ path: "/Users/x/i.png", description: rand() < 0.5 ? "Un chat." : undefined }]
             : [],
+        nativeImages:
+          rand() < 0.25
+            ? Array.from({ length: 1 + Math.floor(rand() * 3) }, (_, i) =>
+                rand() < 0.8 ? { path: `/Users/x/i${i}.png` } : { url: `https://x.fr/${i}.png` },
+              )
+            : [],
       };
       const { display, stored } = sendAndStore(send);
       // Words that come to nothing (references alone) never guard a place.
@@ -80,6 +86,26 @@ describe("promptWords: what the app sent and what Hermes 0.19 stored", () => {
       expect(promptWords(stored), JSON.stringify(send)).toBe(promptWords(display));
     }
     expect(checked).toBeGreaterThan(800);
+  });
+
+  it("takes off only what one side carries, never the person's words", () => {
+    // Punctuation is the person's.
+    expect(promptWords("Résume la note")).not.toBe(promptWords("Résume la note."));
+    // The attachment and mention blocks are stored as sent: two sends of the
+    // same words with other files stay apart.
+    const withFile = (name: string) =>
+      sendAndStore({ ...none, attachments: [{ ...attachment, name, path: `/Users/x/${name}` }] });
+    expect(promptWords(withFile("a.md").display)).not.toBe(promptWords(withFile("b.md").display));
+    expect(promptWords(sendAndStore({ ...none, mentions: [note] }).display)).not.toBe(
+      promptWords(sendAndStore({ ...none, mentions: [file] }).display),
+    );
+    // Hermes' native image hints are its own: a person who writes one keeps it.
+    expect(promptWords("Lis ceci.\n\n[Image attached at: /x.png]\n[screenshot]")).toBe(
+      promptWords("Lis ceci."),
+    );
+    expect(promptWords("Le texte [Image attached at: /x.png] au milieu")).toContain(
+      "image attached",
+    );
   });
 
   it("tells apart prompts that differ by more than accents, case or spacing", () => {

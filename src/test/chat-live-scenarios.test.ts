@@ -9,6 +9,7 @@ import {
   fallbackCases,
   sendCases,
 } from "./helpers/chat-live-audit-p10-cases";
+import { cases as auditP11Cases } from "./helpers/chat-live-audit-p11-cases";
 import { none, sendAndStore, sendPaths } from "./helpers/send-paths";
 import {
   A0,
@@ -1448,9 +1449,10 @@ describe("the words guard's fallback needs a proof of order", () => {
   // first turn ended already reads the goal's prompt. The fallback keeps a
   // place only when the turn ended before the fetch left, no later turn had
   // started, and stored rows follow the row before any later prompt:
-  // without that proof, F1c would end with the goal's reply gone. F1c draws
-  // the first turn twice until the goal's own fetch, and F3 loses the
-  // stopped turn's words at the send, both as pass 9.
+  // without that proof, F1c would end with the goal's reply gone. Refused
+  // there, the turn takes the stored prompt just before, which has its words
+  // and its last words after it: F1c draws nothing twice (24 at pass 9). F3
+  // loses the stopped turn's words at the send, as pass 9.
   const history: Row[] = [
     U0,
     A0,
@@ -1458,8 +1460,6 @@ describe("the words guard's fallback needs a proof of order", () => {
     { id: "a-old", role: "assistant", content: "C'est fait.", timestamp: 1_790_000_000 - 49 },
   ];
   const counts: Record<string, number> = {
-    "F1c-repete-seule-releve-apres-la-fin": 24,
-    "F1c-repete-seule-releve-apres-la-fin-async": 24,
     "F3-repete-objectif-arrete-puis-relance": 1,
     "F3-repete-objectif-arrete-puis-relance-async": 1,
   };
@@ -1485,9 +1485,10 @@ describe("the fallback holds no place once a later turn has started", () => {
   // and when the goal's reply repeats them ("Voici." then "Voici. Je
   // continue..."), a fetch that left after the goal's starts still meets
   // "a later turn had started". Without that check the first turn would
-  // take the goal's prompt for that fetch. Every count is pass 9's but the
-  // last (27, against 54): the first reply draws twice until the goal shows
-  // something, and the screen ends right.
+  // take the goal's prompt for that fetch. Where the turn's last words lie
+  // between its own prompt and the refused row, the turn takes its own
+  // prompt (8, against 19 at pass 9); elsewhere the counts are pass 9's but
+  // the last (27, against 54). The screen always ends right.
   const history: Row[] = [
     U0,
     A0,
@@ -1520,7 +1521,7 @@ describe("the fallback holds no place once a later turn has started", () => {
       "Voici le résumé.",
       "Je continue avec la deuxième partie.",
       "reply stored, fetch before the starts",
-      19,
+      8,
     ],
     ["Voici.", "Voici. Je continue avec la suite.", "reply stored before the starts", 48],
     ["Voici.", "Voici. Je continue avec la suite.", "reply stored after the starts", 48],
@@ -1581,9 +1582,9 @@ describe("the plan Code audit's holes in the proof of order (pass 11)", () => {
   // starts. N3: the proof needs the first turn's own words after the row.
   // N3b: the goal's reply repeats them (the first turn drawn under the
   // goal's prompt for one step, then right). N4: the first turn ends with
-  // no text, so nothing can prove its place and the guard stands. Counts
-  // as pass 9 (30, 64, 19) but N3b, better; the first reply draws twice
-  // until the goal shows something, and the screen ends right.
+  // no text, so nothing can prove its place and the guard stands. Counts:
+  // N3 8 (pass 9 30, the turn takes its own prompt), N3b 28 (64), N4 19
+  // (19); the screen always ends right.
   const BASE = 1_790_000_000;
   const history: Row[] = [
     U0,
@@ -1598,7 +1599,7 @@ describe("the plan Code audit's holes in the proof of order (pass 11)", () => {
       f("message.delta", { text: text.slice(i * 7, i * 7 + 7) }),
     );
   for (const [tag, ra, rb, count] of [
-    ["N3", "Deuxième suite.", "Je continue avec la troisième partie.", 30],
+    ["N3", "Deuxième suite.", "Je continue avec la troisième partie.", 8],
     ["N3b", "Voici.", "Voici. Je continue avec la suite.", 28],
     ["N4", "", "Je continue avec la troisième partie.", 19],
   ] as const) {
@@ -1649,4 +1650,25 @@ describe("the plan Code audit's holes in the proof of order (pass 11)", () => {
       });
     }
   }
+});
+
+describe("the plan Code audit's collisions of pass 11: words sent again", () => {
+  // helpers/chat-live-audit-p11-cases.ts: a prompt whose words are an older
+  // stored prompt's once `promptWords` reads them (the same text, another
+  // case, other accents, another attached file, another reference), then a
+  // goal Hermes chains, and a fetch after the first turn's end that already
+  // reads the goal's prompt. Refused there, the turn takes the stored prompt
+  // just before, which has its words and its last words after it: nothing
+  // draws twice, as pass 9 for case and accents and better for the rest (24
+  // at pass 9). Punctuation keeps the words apart: the witness.
+  it.each(auditP11Cases.map((sc) => [sc.name, sc] as const))("%s", async (_name, sc) => {
+    const res = await replay(sc.name, sc.history ?? [U0, A0], sc.ops, {
+      async: sc.async,
+      expect: sc.expect,
+    });
+    // N3 draws the goal's prompt once more for one step, as pass 9.
+    expect(realAnomalies(res.anomalies)).toHaveLength(sc.name.includes("-N3") ? 1 : 0);
+    expect(res.liveLeft).toBe(0);
+    expect(shownFinal(res.final)).toEqual(shownFinal(sc.expect));
+  });
 });

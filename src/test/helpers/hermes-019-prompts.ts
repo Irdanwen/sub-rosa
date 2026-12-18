@@ -62,3 +62,19 @@ export function hermesStoredWithImages(
   if (prefix) return text ? `${prefix}\n\n${text}` : prefix;
   return text || "What do you see in this image?";
 }
+
+/** `build_native_content_parts` (agent/image_routing.py) then
+ * `_flush_messages_to_session_db` (run_agent.py): the text part (a neutral
+ * default when empty) with one hint per image, stored with "[screenshot]"
+ * for each image. */
+export function hermesStoredWithNativeImages(
+  text: string,
+  images: { path?: string; url?: string }[],
+): string {
+  if (!images.length) return text;
+  const base = text.trim() || "What do you see in this image?";
+  const hints = images.map((image) =>
+    image.url ? `[Image attached: ${image.url}]` : `[Image attached at: ${image.path}]`,
+  );
+  return [`${base}\n\n${hints.join("\n")}`, ...images.map(() => "[screenshot]")].join("\n");
+}
