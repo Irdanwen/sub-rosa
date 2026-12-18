@@ -55,19 +55,26 @@ and a resume may word a prompt otherwise than the stored row.
      mode, the mode this app sets for a model that sees: "\n\n[Image
      attached at: <path>]" (or "[Image attached: <url>]") per image, then
      "[screenshot]" per image (`build_native_content_parts`,
-     `_flush_messages_to_session_db`). The bubble takes the native hints off
-     too;
+     `_flush_messages_to_session_db`), taken off only when there is one
+     "[screenshot]" per hint, so a line a person writes stays. The bubble
+     takes the native hints off too. Hermes' shapes live in
+     `hermes-prompt-shapes.ts`;
    - in what the app submits beyond the words it keeps for the turn: a
      skill's instructions, an issue report's wrapper, a model's image notice.
    The attachment and mention blocks are stored as sent: they stay, and so
    do the person's words and punctuation. Spacing, case and accents are set
-   aside. A property test holds every send path, native images included,
-   against what Hermes 0.19 stores (`prompt-words.test.ts`), and a replay of
-   each path draws its turn once, but one: a trusted folder's own command
-   in Code mode (`projectCommandSubmission`) shows "/review src" and
-   submits the template it expands to, which no comparison of words can
-   tie together. That turn draws twice until the next send, as in the base
-   and every earlier pass; left to the plan's pilot. The ledger reads a resume's words as
+   aside.
+   A trusted folder's own command in Code mode (`projectCommandSubmission`)
+   shows "/review src" and submits the template it expands to, which Hermes
+   stores: no comparison of words ties the two. The app keeps what it
+   submitted with the turn and its bubble (`sent-prompts.ts`): the bubble
+   gives way to a stored copy of what was shown or of what was submitted,
+   the ledger reads a resume against what was submitted, and the stored
+   copy of an expanded command shows, like the bubble, what the person
+   typed (kept for the app's run; after a restart it shows the template, as
+   Hermes stored it). A property test holds every send path, native images
+   and folder commands included, against what Hermes 0.19 stores
+   (`prompt-words.test.ts`), and a replay of each path draws its turn once. The ledger reads a resume's words as
    submitted (`inflight.user`) and compares prompts by containment of their
    `promptWords` (`samePrompt`: a context block may still hold the other),
    where the guard asks for equality.
@@ -82,11 +89,17 @@ and a resume may word a prompt otherwise than the stored row.
      otherwise), when the turn's last words follow it before any later
      prompt.
    - Else the turn takes the stored prompt just before the refused row,
-     when that prompt has the turn's words, no other turn holds it, and the
-     turn's last words lie between the two. A prompt sent again (the same
-     words, or the same once case, accents or a context reference are set
-     aside) takes its own place so: never a later prompt's, and an open
-     turn never moves.
+     when that prompt has the turn's words, no other turn holds it, and
+     what lies between the two is the turn's own: a tool row with one of its
+     calls' ids (`tool_call_id`), or, for a turn without tools, its last
+     words as the last stored text there, equal and not merely held (the
+     reply of a "Continue." queued after it may quote them). A prompt sent
+     again (the same words, or the same once case, accents or a context
+     reference are set aside) takes its own place so, a turn that ends with
+     no text included. It never takes a later prompt's place: the prompt
+     just before the refused row is never newer than the row; a queued
+     prompt stored before its frames is refused (unit tests hold each case,
+     `live-turn-proof-of-order.test.ts`); and an open turn never moves.
    - Without either, the guard stands and the turn waits for a fetch that
      can place it: nothing is remembered from one fetch to the next. Pass
      10's fallback, without the proof, placed a finished turn on the next
@@ -141,8 +154,8 @@ and no other seed of the 50 000 changes; it is pinned at zero.
   `chat-live-hooks.test.ts` (the audit's generators, the five seeds
   pinned), `hermes-session-hooks.test.tsx` (the wait's 5 s, both sides) and
   `agent-workspace.test.tsx` (a keeping fetch through a reconnection, a
-  context reference and a native image drawn once, the selection's
-  settling).
+  context reference, a native image and a folder's command drawn once, the
+  selection's settling).
 - A resume that names the second of two goals while the first's frames
   arrive after it ends on a wrong screen; Hermes 0.19 never sends it (it
   reads `inflight` under the lock that binds the new socket). Pinned as is.
@@ -156,10 +169,17 @@ and no other seed of the 50 000 changes; it is pinned at zero.
   Hermes stored the goal's reply too (pass 9 30). Punctuation keeps words
   apart.
 - A turn that ends with no text (a tool only) and words sent again, then a
-  goal whose prompt and reply Hermes stored before its frames: nothing can
-  prove its place, the guard stands, and it draws twice during the goal
-  turn (19 anomalies in the replay, as pass 9; the base 9). The screen ends
-  right. Declared as worse than the base.
+  goal whose prompt and reply Hermes stored before its frames (N4): its
+  tool call's id finds its prompt. 8 anomalies in the replay with no fetch
+  during the goal turn, 1 with a fetch at every frame (the app polls a
+  working session every 2.5 s, in between); the base 9 either way, pass 12
+  19 and 5.
+- A "Continue." queued while a turn runs, whose prompt and reply Hermes
+  stores before the queued turn's frames: the queued prompt is refused to
+  the first turn, which draws twice until a fetch places it (16 anomalies,
+  as pass 9; the base 6). The screen ends right. Declared as worse than the
+  base. A partial copy of a session, which this app never reads (Hermes
+  serves the whole transcript), would do the same (26; the base 4).
 - The proof of order reads content: when the next goal's reply repeats
   the first turn's last words ("Voici." then "Voici. Je continue..."), a
   fetch that left before the goal's starts places the first turn under the
