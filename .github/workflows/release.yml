@@ -90,7 +90,7 @@ jobs:
           ref: ${{ needs.resolve.outputs.tag }}
 
       - name: Setup Node + pnpm
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: corepack enable
@@ -100,7 +100,7 @@ jobs:
         uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+      - uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           workspaces: "src-tauri -> target\njune-api -> target"
 
@@ -309,7 +309,7 @@ jobs:
 
       - name: Build + sign app (tauri-action)
         id: tauri
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         env:
           SKIP_SIDECAR_BUILD: "1"
           # The connectors' client ids (option_env! in src-tauri/src/connectors/).
